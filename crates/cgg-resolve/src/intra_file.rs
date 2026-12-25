@@ -1022,6 +1022,25 @@ pub(crate) fn julia_module_sees(
         })
 }
 
+/// Whether an F# callable is a `let`, not a member: only its own scope or
+/// the path of its module names it, never a value (`x.f`).
+pub(crate) fn fsharp_let(signature: &str) -> bool {
+    let mut s = signature.trim_start();
+    while let Some((_, rest)) = s.strip_prefix("[<").and_then(|r| r.split_once(">]")) {
+        s = rest.trim_start();
+    }
+    matches!(s.split_whitespace().next(), Some("let" | "and"))
+}
+
+/// Whether the F# call `recv.f` can reach `callee_qn`, a `let` of module
+/// (or type) `M` named `M.f`: when `M` is what `recv` ends in.
+pub(crate) fn fsharp_let_through(receiver: &str, callee_qn: &str) -> bool {
+    let last = |p: &str| p.rsplit('.').next().unwrap_or(p).trim().to_string();
+    callee_qn
+        .rsplit_once('.')
+        .is_some_and(|(module, _)| last(module) == last(receiver))
+}
+
 /// F#: the byte at which the bare name of the function `callee_qn`, written
 /// at `written`, comes into scope for code of `caller_qn` at `site`: where
 /// it is written when its module is the caller's or one around it, else the
@@ -2417,6 +2436,13 @@ pub fn link_file_in(
                     Some(a) => *a == m.replace("::", "."),
                     None => nested(m) || m.replace("::", ".") == written,
                 }
+            });
+        }
+
+        if facts.language == "fsharp" && !rref.receiver_hint.is_empty() {
+            candidates.retain(|(_, d)| {
+                !fsharp_let(&d.signature_hint)
+                    || fsharp_let_through(&rref.receiver_hint, &d.qualified_name)
             });
         }
 

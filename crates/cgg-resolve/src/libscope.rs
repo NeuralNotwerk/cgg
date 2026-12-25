@@ -2732,14 +2732,26 @@ impl<'a> LibIndex<'a> {
             return None;
         }
         let named = self.fs_names.get(&r.name)?;
+        self.fs_through(caller_file, rh, r.site_byte, named)
+            .map(|at| at.ids.clone())
+    }
+
+    /// Of the callables of one name, `named`, those the module path `path`
+    /// written at `site` in `file` leads to.
+    fn fs_through<'n>(
+        &self,
+        file: FileId,
+        path: &str,
+        site: u32,
+        named: &'n HashMap<String, FsNamed>,
+    ) -> Option<&'n FsNamed> {
         // An abbreviation shadows a module of its name.
-        let rh = self.fs_expand_abbrev(caller_file, rh);
+        let path = self.fs_expand_abbrev(file, path);
         // The nearest scope wins, as F#'s name resolution does; the path
         // written whole is the outermost.
-        self.fs_scopes_at(caller_file, r.site_byte)
-            .find_map(|c| named.get(&format!("{}.{rh}", c.path)))
-            .or_else(|| named.get(rh.as_ref()))
-            .map(|at| at.ids.clone())
+        self.fs_scopes_at(file, site)
+            .find_map(|c| named.get(&format!("{}.{path}", c.path)))
+            .or_else(|| named.get(path.as_ref()))
     }
 
     /// A bare F# call the calling file does not answer: the function of the
@@ -2757,6 +2769,17 @@ impl<'a> LibIndex<'a> {
             return None;
         }
         let named = self.fs_names.get(&r.name)?;
+        // `let f = M.f` of this file.
+        if let Some(target) = self.fs_abbrevs.get(&(caller_file, r.name.clone()))
+            && let Some((path, name)) = target.rsplit_once('.')
+            && name == r.name
+            && let Some(at) = self.fs_through(caller_file, path, r.site_byte, named)
+        {
+            return Some(Scoped::Bound {
+                certain: at.ids.len() == 1,
+                cids: at.ids.clone(),
+            });
+        }
         let mut from: Option<Option<u32>> = None;
         let mut cids: Vec<CallableId> = Vec::new();
         for c in self.fs_scopes_at(caller_file, r.site_byte) {

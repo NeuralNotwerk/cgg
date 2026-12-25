@@ -5584,6 +5584,25 @@ pub fn resolve(
                 } else {
                     resolved
                 };
+                // F#: a member of a value is never a `let` function, and a
+                // module's is reached through the path of a module in scope
+                // (`LibIndex::resolve_fsharp`).
+                let resolved =
+                    if lang == "fsharp" && !r.receiver_hint.is_empty() && !module_certain
+                    {
+                        resolved
+                            .map(|mut cids| {
+                                cids.retain(|c| {
+                                    graph.callables.get(c).is_none_or(|n| {
+                                        !crate::intra_file::fsharp_let(&n.signature_hint)
+                                    })
+                                });
+                                cids
+                            })
+                            .filter(|cids| !cids.is_empty())
+                    } else {
+                        resolved
+                    };
                 // PowerShell: `$x.M()` runs a method, never a function.
                 let resolved = if lang == "powershell"
                     && !r.value_ref

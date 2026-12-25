@@ -3389,6 +3389,11 @@ pub(crate) fn fsharp_let_bindings<'n>(node: Node<'n>, src: &[u8]) -> Vec<FsharpL
             }
             j += 1;
         }
+        if node.has_error()
+            && let Some((e, row)) = fsharp_offside_end(node, seg_start, end, src)
+        {
+            (end, end_row) = (e, row);
+        }
         let lambda = kids[i + 1..j].iter().any(|(k, field)| {
             *field == Some("body")
                 && matches!(k.kind(), "fun_expression" | "function_expression")
@@ -3449,6 +3454,100 @@ pub(crate) fn fsharp_let_bindings<'n>(node: Node<'n>, src: &[u8]) -> Vec<FsharpL
         i = j.max(i + 1);
     }
     out
+}
+
+/// Whether byte `at` is in a string or a comment.
+pub(crate) fn fsharp_in_text(root: Node<'_>, at: usize) -> bool {
+    std::iter::successors(root.descendant_for_byte_range(at, at + 1), |n| n.parent())
+        .take(4)
+        .any(|n| n.kind().contains("string") || n.kind().contains("comment"))
+}
+
+/// The path of `let f = A.B.f`, a value naming the function of its own
+/// name in another module: another place for it, not another meaning.
+pub(crate) fn fsharp_alias_target<'s>(
+    b: &FsharpLet<'_>,
+    src: &'s [u8],
+) -> Option<&'s str> {
+    let name = b.pattern?.utf8_text(src).ok()?.trim();
+    let body = std::str::from_utf8(src.get(b.left_end..b.end)?).ok()?;
+    let path = body.trim_start().strip_prefix('=')?.trim();
+    let (_, last) = path.rsplit_once('.')?;
+    let ident = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '\''))
+    };
+    (last == name && path.split('.').all(ident)).then_some(path)
+}
+
+/// Where the declaration written at `start` ends by F#'s offside rule, as
+/// `(byte, row)`, when that is before `end`: a syntax error makes the
+/// grammar read the declarations after one as its body. The end is before
+/// the first line that opens a declaration no deeper than its own.
+fn fsharp_offside_end(
+    node: Node<'_>,
+    start: usize,
+    end: usize,
+    src: &[u8],
+) -> Option<(usize, usize)> {
+    let line = src[..start]
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |i| i + 1);
+    let indent_of = |at: usize| {
+        src[at..]
+            .iter()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count()
+    };
+    let own = indent_of(line);
+    let mut last = start;
+    let mut at = line;
+    let next = |at: usize| {
+        src[at..end]
+            .iter()
+            .position(|b| *b == b'\n')
+            .map(|i| at + i + 1)
+    };
+    while let Some(l) = next(at) {
+        at = l;
+        let from = l + indent_of(l);
+        let rest = &src[from.min(end)..end];
+        let text = rest.split(|b| *b == b'\n').next().unwrap_or_default();
+        if text.trim_ascii().is_empty() || text.starts_with(b"//") {
+            continue;
+        }
+        let opens = [
+            &b"let "[..],
+            b"and ",
+            b"type ",
+            b"module ",
+            b"open ",
+            b"member ",
+            b"static ",
+            b"override ",
+            b"[<",
+        ]
+        .iter()
+        .any(|k| text.starts_with(k));
+        if opens
+            && indent_of(l) <= own
+            // Attributes of the declaration itself.
+            && !src[start..from].ends_with(b">]")
+            && src[start..from].iter().any(|b| *b == b'=')
+            && !fsharp_in_text(node, from)
+        {
+            let row = node.start_position().row
+                + src[node.start_byte()..last]
+                    .iter()
+                    .filter(|b| **b == b'\n')
+                    .count();
+            return Some((last, row));
+        }
+        last = from + text.trim_ascii_end().len();
+    }
+    None
 }
 
 /// One `let` (`let!`, `let rec`, each binding of `let rec … and …`): its
@@ -3513,7 +3612,10 @@ fn fsharp_defn(
         ) || class_level && a.kind() == "anon_type_defn"
     });
     let Some(holder) = holder else { return };
-    for b in bindings.iter().filter(|b| b.name.is_none()) {
+    for b in bindings
+        .iter()
+        .filter(|b| b.name.is_none() && fsharp_alias_target(b, src).is_none())
+    {
         for n in b.pattern.iter().flat_map(|p| fsharp_pattern_vars(*p, src)) {
             starlark_push(
                 out,

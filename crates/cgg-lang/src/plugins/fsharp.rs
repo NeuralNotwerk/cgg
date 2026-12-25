@@ -48,6 +48,7 @@ impl LanguagePlugin for FsharpPlugin {
             bases: Vec::new(),
             reference_sites: ctx.reference_sites,
             modules: Vec::new(),
+            type_indents: Vec::new(),
             signature_file: path.extension().is_some_and(|e| e == "fsi"),
             layout: tree
                 .root_node()
@@ -55,7 +56,19 @@ impl LanguagePlugin for FsharpPlugin {
                 .then(|| layout_modules(tree.root_node(), source)),
         };
         w.walk(tree.root_node());
-        for m in w.layout.take().unwrap_or_default() {
+        let layout = w.layout.take().unwrap_or_default();
+        for (at, path) in layout.opens {
+            let row = source[..at].iter().filter(|b| **b == b'\n').count();
+            w.facts.imports.push(ImportRecord {
+                scope: layout_open_scope(&layout.modules, at),
+                kind: "open".into(),
+                path,
+                alias: String::new(),
+                site_line: (row as u32) + 1,
+                site_byte: at as u32,
+            });
+        }
+        for m in layout.modules {
             if m.auto_open {
                 w.record_auto_open(m.path.clone(), m.start, m.end);
             }
@@ -86,7 +99,18 @@ struct FsharpWalker<'a> {
     /// In a file with a syntax error, the modules as the text lays them
     /// out ([`layout_modules`]): the tree ends a module at the error and
     /// may lose its header.
-    layout: Option<Vec<LayoutModule>>,
+    layout: Option<Layout>,
+    /// The indentation of the line each type of `scope` starts on: what is
+    /// written no deeper is not the type's.
+    type_indents: Vec<usize>,
+}
+
+/// What [`layout_modules`] reads.
+#[derive(Default)]
+struct Layout {
+    modules: Vec<LayoutModule>,
+    /// Each `open M`: its byte and `M`.
+    opens: Vec<(usize, String)>,
 }
 
 /// A namespace or module read off the text of a file with a syntax error.
@@ -105,11 +129,12 @@ struct LayoutModule {
 /// `namespace A.B` or `module A.B` line reaches the next such line, and a
 /// `module Inner =` line reaches the next line indented no deeper.
 /// Comments, strings, `#` directives and `module L = A.B` abbreviations
-/// declare none.
-fn layout_modules(root: Node, source: &[u8]) -> Vec<LayoutModule> {
+/// declare none. The `open` lines are read with them.
+fn layout_modules(root: Node, source: &[u8]) -> Layout {
     let Ok(text) = std::str::from_utf8(source) else {
-        return Vec::new();
+        return Layout::default();
     };
+    let mut opens: Vec<(usize, String)> = Vec::new();
     let mut out: Vec<LayoutModule> = Vec::new();
     // The open modules: index into `out` and indentation.
     let mut open: Vec<(usize, usize)> = Vec::new();
@@ -117,8 +142,16 @@ fn layout_modules(root: Node, source: &[u8]) -> Vec<LayoutModule> {
     let mut auto_open = false;
     let mut at = 0;
     for line in text.split_inclusive('\n') {
-        let start = at;
+        let mut start = at;
         at += line.len();
+        // A byte order mark is no part of the first line.
+        let line = match line.strip_prefix('\u{feff}') {
+            Some(l) => {
+                start = at - l.len();
+                l
+            }
+            None => line,
+        };
         let body = line.trim_start();
         let indent = line.len() - body.len();
         let body = body.trim_end();
@@ -126,9 +159,7 @@ fn layout_modules(root: Node, source: &[u8]) -> Vec<LayoutModule> {
             continue;
         }
         let from = start + indent;
-        let quoted = root
-            .descendant_for_byte_range(from, from + 1)
-            .is_some_and(|n| n.kind().contains("comment") || n.kind().contains("string"));
+        let quoted = crate::locals::fsharp_in_text(root, from);
         if quoted {
             continue;
         }
@@ -155,10 +186,23 @@ fn layout_modules(root: Node, source: &[u8]) -> Vec<LayoutModule> {
         let Some((keyword, mut rest)) = rest.split_once(' ') else {
             continue;
         };
+        rest = rest.trim_start();
+        if keyword == "open" {
+            let path = rest.strip_prefix("type ").unwrap_or(rest).trim_start();
+            let path = path.split([' ', '\t', ';']).next().unwrap_or_default();
+            let module_path = path.split('.').all(|s| {
+                !s.is_empty()
+                    && s.chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '`'))
+            });
+            if module_path {
+                opens.push((from, path.to_string()));
+            }
+            continue;
+        }
         if !matches!(keyword, "namespace" | "module") {
             continue;
         }
-        rest = rest.trim_start();
         while let Some((_, after)) = rest
             .split_once(' ')
             .filter(|(w, _)| matches!(*w, "rec" | "private" | "internal" | "public"))
@@ -212,7 +256,10 @@ fn layout_modules(root: Node, source: &[u8]) -> Vec<LayoutModule> {
             open.push((m, indent));
         }
     }
-    out
+    Layout {
+        modules: out,
+        opens,
+    }
 }
 
 /// Whether an attribute's text is `AutoOpen`, however it is qualified.
@@ -275,8 +322,7 @@ fn fsharp_open_scope(node: Node) -> Option<(u32, u32)> {
 
 /// [`fsharp_open_scope`] of a file read by its layout: the innermost
 /// nested module around the `open`, or its header when there are several.
-fn layout_open_scope(modules: &[LayoutModule], open: Node) -> Option<(u32, u32)> {
-    let at = open.start_byte();
+fn layout_open_scope(modules: &[LayoutModule], at: usize) -> Option<(u32, u32)> {
     let holder = modules.iter().rev().find(|m| m.start <= at && at < m.end)?;
     let whole = holder.header && modules.iter().filter(|m| m.header).nth(1).is_none();
     (!whole).then_some((at as u32, holder.end as u32))
@@ -299,7 +345,8 @@ impl<'a> FsharpWalker<'a> {
     fn module_path(&self, at: usize) -> String {
         match &self.layout {
             // Declared in order, a nested one after what holds it.
-            Some(modules) => modules
+            Some(layout) => layout
+                .modules
                 .iter()
                 .rev()
                 .find(|m| m.start <= at && at < m.end)
@@ -389,6 +436,27 @@ impl<'a> FsharpWalker<'a> {
         if self.reference_sites {
             self.capture_value_positions(node);
         }
+        // The grammar may hold in a type what follows it, after a syntax it
+        // misreads. A declaration opening its line no deeper than the type
+        // does is outside it.
+        if let Some(&indent) = self.type_indents.last()
+            && matches!(
+                node.kind(),
+                "function_or_value_defn"
+                    | "member_defn"
+                    | "module_defn"
+                    | "import_decl"
+                    | "type_definition"
+            )
+            && node.start_position().column <= indent
+        {
+            let scope = std::mem::take(&mut self.scope);
+            let bases = std::mem::take(&mut self.bases);
+            let indents = std::mem::take(&mut self.type_indents);
+            self.walk(node);
+            (self.scope, self.bases, self.type_indents) = (scope, bases, indents);
+            return;
+        }
         match node.kind() {
             // Every kind of type holds members; `type T with …` extends the
             // type it names (`System.String`: `String`).
@@ -423,11 +491,13 @@ impl<'a> FsharpWalker<'a> {
                     let inherits = self.child_kind(node, "class_inherits_decl");
                     let bases = self.declared_bases(node, inherits);
                     self.scope.push(name);
+                    self.type_indents.push(line_indent(self.source, node));
                     self.bases.push(bases);
                     self.record_primary_constructor(node, inherits);
                     self.walk_children(node);
                     self.bases.pop();
                     self.scope.pop();
+                    self.type_indents.pop();
                 } else {
                     self.walk_children(node);
                 }
@@ -490,14 +560,13 @@ impl<'a> FsharpWalker<'a> {
                 }
                 return;
             }
+            // Read off the text with the modules.
+            "import_decl" if self.layout.is_some() => return,
             "import_decl" => {
                 if let Some(li) = self.child_kind(node, "long_identifier") {
                     let path = self.text(li).to_string();
                     if !path.is_empty() {
-                        let scope = match &self.layout {
-                            Some(modules) => layout_open_scope(modules, node),
-                            None => fsharp_open_scope(node),
-                        };
+                        let scope = fsharp_open_scope(node);
                         self.facts.imports.push(ImportRecord {
                             scope,
                             kind: "open".into(),
@@ -542,6 +611,7 @@ impl<'a> FsharpWalker<'a> {
             .enumerate()
         {
             let Some(ident) = b.name else {
+                self.record_function_alias(&b);
                 continue;
             };
             let name = self.text(ident).to_string();
@@ -582,6 +652,26 @@ impl<'a> FsharpWalker<'a> {
                 ..Default::default()
             });
         }
+    }
+
+    /// `let f = M.f` at module level: a bare `f` there is `M.f`. Recorded
+    /// as an abbreviation of the path, like a module's.
+    fn record_function_alias(&mut self, b: &crate::locals::FsharpLet) {
+        let Some(path) = crate::locals::fsharp_alias_target(b, self.source) else {
+            return;
+        };
+        if !self.scope.is_empty() || !path.starts_with(|c: char| c.is_uppercase()) {
+            return;
+        }
+        let alias = path.rsplit('.').next().unwrap_or_default().to_string();
+        self.facts.imports.push(ImportRecord {
+            scope: None,
+            kind: "module-abbrev".into(),
+            path: path.to_string(),
+            alias,
+            site_line: (b.start_row as u32) + 1,
+            site_byte: b.start as u32,
+        });
     }
 
     fn record_member(&mut self, node: Node) {
@@ -1173,6 +1263,15 @@ fn applies_to_block(app: Node) -> bool {
                 | "sequential_expression"
         )
     })
+}
+
+/// The indentation of the line `n` starts on.
+fn line_indent(source: &[u8], n: Node) -> usize {
+    let start = n.start_byte() - n.start_position().column;
+    source[start..]
+        .iter()
+        .take_while(|b| matches!(b, b' ' | b'\t'))
+        .count()
 }
 
 /// The last named child of `n`.
