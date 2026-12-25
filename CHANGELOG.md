@@ -127,7 +127,33 @@ do the node ids of functions with several clauses** (see Compatibility).
 
 ### Performance
 
-PERFORMANCE_TBD
+Release comparison against v0.22.6 (`scripts/compare-release.py`, all 500
+corpus repos, one at a time, cgg on its default threads; 0.22.6's timings
+read from the cache, only 0.22.7 timed): **776.4 s → 795.7 s (+2.5%), median
+per-repo delta +0.6%**. Other builds shared the machine during both runs. The
+20 repos whose graph changes take 28.2 s → 28.3 s; the rest of the difference
+is in repos whose graph does not change.
+
+Instructions executed do not depend on the load, so development builds of both
+versions were counted with `valgrind --tool=cachegrind` at `--jobs 1`:
+
+| Repositories | 0.22.6 | 0.22.7 | Change |
+| --- | ---: | ---: | ---: |
+| 4 Lua projects | 76.0 G | 88.0 G | +15.8% |
+| 3 Elixir projects | 66.7 G | 73.6 G | +10.3% |
+| 2 Erlang projects | 13.2 G | 12.9 G | −2.2% |
+| 8 whose graph does not change | 1332.6 G | 1310.4 G | −1.7% |
+
+The most any of them pays is 19.6% (koreader, 4.0 s → 4.8 s of CPU time). The
+8 include the five repos that read more than 10% and a second slower
+(app-keepassxc-qttest, app-kori-ktorclient, app-metabase-compojure,
+app-ocamlorg-dream and dart-flutter): each executes fewer instructions than
+before.
+
+Edges go from 14,774,322 to 14,813,561 and unresolved calls from 6,698,402 to
+6,670,790. 11 repos gain edges, erlang-otp 29,797 of them, and five lose some,
+213 between them. Merged clauses take callables from 6,043,729 to 5,943,921,
+and dead-code findings go from 1,581,474 to 1,526,286.
 
 ### Compatibility
 

@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(14634 callables, 48233 edges, 12306 cross-file, 2892ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(14634 callables, 48233 edges, 12306 cross-file, 4509ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -1425,15 +1425,17 @@ everything after it. Quote the labels, not the ids. `--node-ids hash`
 gives back the content-derived form described below, which is what you
 want to diff two revisions' diagrams or line one up against `-t json`.
 
-The qualified name is deliberately *not* the id, tempting as it looks. Qualified
-names are not unique — 282 of this repo's own 7,755 callables (0.17.0) share one
-with another callable, and 17.7% of callables corpus-wide share `(language,
-file, owner, qualified name)` because C++, C#, Java and Erlang have overloads in
-quantity — so naming the nodes would merge distinct functions and silently
-reroute their edges. It is also *larger*: this repo's own graph with each edge's
-ids replaced by the two names is 2,464,688 bytes against 1,089,052 for the
-hashed form it would replace, because a name repeated on every edge costs more
-than a short handle plus one label line.
+The qualified name is deliberately *not* the id, tempting as it looks.
+Qualified names are not unique — 282 of this repo's own 7,755 callables
+(0.17.0) share one with another callable, and 17.7% of callables corpus-wide
+shared `(language, file, owner, qualified name)` when last measured (before
+0.22.7 made the clauses of an Erlang or Elixir function one callable), because
+C++, C#, Java and Erlang have overloads in quantity — so naming the nodes would
+merge distinct functions and silently reroute their edges. It is also *larger*:
+this repo's own graph with each edge's ids replaced by the two names is
+2,464,688 bytes against 1,089,052 for the hashed form it would replace, because
+a name repeated on every edge costs more than a short handle plus one label
+line.
 
 Everything below describes the **hashed** form: what `-t json`, `-t dot`
 and `-t graphml` use by default, and what `--node-ids hash` restores for
@@ -2465,7 +2467,10 @@ for Dart widgets and Riverpod notifiers declared with a primary
 constructor, and for Scala handlers named in a SAM template. 0.22.5
 changed it for Grape endpoints without a path, Rails actions that are
 private or that no route reaches, and Ruby routes and callbacks written in
-a mixed-in module.
+a mixed-in module. 0.22.7 changed it for Phoenix channel, socket and
+LiveView callbacks, entered only in a module that carries the contract,
+for raw `Phoenix.Socket.Transport` modules, entered by `connect` and
+`handle_in`, and for a Common Test suite's `group/1`.
 The table has not been regenerated.
 
 Those numbers are what cgg could see, not what exists. crates.io
