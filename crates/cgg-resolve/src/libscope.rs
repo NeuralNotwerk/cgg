@@ -290,8 +290,6 @@ type ScopedAlias = (Option<(u32, u32)>, String);
 /// A function of an Elixir module.
 #[derive(Debug)]
 struct ExFunc {
-    /// Full name (`A.B.C`).
-    module: String,
     id: CallableId,
     /// Parameters and how many have a default; `None` when unread.
     params: Option<(u32, u32)>,
@@ -505,7 +503,7 @@ pub(crate) struct LibIndex<'a> {
     /// export chain leaves the tree.
     ns_cache: Mutex<HashMap<FileId, (Arc<Namespace>, bool)>>,
     /// Elixir: function name → every function of that name.
-    ex_names: HashMap<String, Vec<ExFunc>>,
+    ex_names: HashMap<String, HashMap<String, Vec<ExFunc>>>,
     /// Elixir: file → what its `import`s and `use`s bring in.
     ex_imports: HashMap<FileId, Vec<ExImport>>,
     /// Elixir: every module the tree defines, by full name (`A.B.C`).
@@ -2359,7 +2357,6 @@ impl<'a> LibIndex<'a> {
             outer.push((c.file, c.end_byte));
             if let Some((owner, name)) = c.qualified_name.rsplit_once("::") {
                 let f = ExFunc {
-                    module: owner.replace("::", "."),
                     id: c.id,
                     params: crate::intra_file::clause_params(
                         &c.signature_hint,
@@ -2368,7 +2365,12 @@ impl<'a> LibIndex<'a> {
                     private: cgg_lang::plugins::elixir::is_private(&c.signature_hint),
                     quoted,
                 };
-                self.ex_names.entry(name.to_string()).or_default().push(f);
+                self.ex_names
+                    .entry(name.to_string())
+                    .or_default()
+                    .entry(owner.replace("::", "."))
+                    .or_default()
+                    .push(f);
             }
         }
         for f in facts.iter().filter(|f| f.language == "elixir") {
@@ -2435,13 +2437,16 @@ impl<'a> LibIndex<'a> {
         let Some(uses) = self.ex_uses.get(module) else {
             return Vec::new();
         };
-        self.ex_names
-            .get(name)
-            .into_iter()
-            .flatten()
-            .filter(|f| f.quoted && f.takes(arity) && uses.contains(&f.module))
-            .map(|f| f.id)
-            .collect()
+        let Some(named) = self.ex_names.get(name) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for f in uses.iter().filter_map(|m| named.get(m)).flatten() {
+            if f.quoted && f.takes(arity) && !found.contains(&f.id) {
+                found.push(f.id);
+            }
+        }
+        found
     }
 
     /// A bare Elixir call (or `&f/1`): a function of a module an `import` in
@@ -2463,38 +2468,43 @@ impl<'a> LibIndex<'a> {
         }
         let (own, _) = caller_qn?.rsplit_once("::")?;
         let named = self.ex_names.get(&r.name)?;
-        let own_module = own.replace("::", ".");
         if named
-            .iter()
-            .any(|f| f.module == own_module && f.takes(r.arity))
+            .get(own.replace("::", ".").as_str())
+            .into_iter()
+            .flatten()
+            .any(|f| f.takes(r.arity))
         {
             return None;
         }
         // A template is compiled into the module it imports first, whose
         // private functions it may call.
         let template = own.starts_with(cgg_core::EEX_CLASS_PREFIX);
-        let brought = self.ex_imports.get(&caller_file);
         let mut modules: Vec<&str> = Vec::new();
         let mut cids: Vec<CallableId> = Vec::new();
-        for f in named.iter().filter(|f| f.takes(r.arity)) {
-            let visible = brought.into_iter().flatten().any(|i| {
-                i.module == f.module
-                    && i.from <= r.site_byte
-                    && i.scope
-                        .is_none_or(|(s, e)| s <= r.site_byte && r.site_byte < e)
-                    && if i.used {
-                        f.quoted
-                    } else {
-                        (template || !f.private)
-                            && i.list
-                                .as_ref()
-                                .is_none_or(|l| elixir_list_admits(l, &r.name, r.arity))
+        for i in self.ex_imports.get(&caller_file).into_iter().flatten() {
+            let in_effect = i.from <= r.site_byte
+                && i.scope
+                    .is_none_or(|(s, e)| s <= r.site_byte && r.site_byte < e);
+            let Some(funcs) = in_effect.then(|| named.get(&i.module)).flatten() else {
+                continue;
+            };
+            if i.list
+                .as_ref()
+                .is_some_and(|l| !elixir_list_admits(l, &r.name, r.arity))
+            {
+                continue;
+            }
+            for f in funcs.iter().filter(|f| f.takes(r.arity)) {
+                let brings = if i.used {
+                    f.quoted
+                } else {
+                    template || !f.private
+                };
+                if brings && !cids.contains(&f.id) {
+                    cids.push(f.id);
+                    if !modules.contains(&i.module.as_str()) {
+                        modules.push(&i.module);
                     }
-            });
-            if visible {
-                cids.push(f.id);
-                if !modules.contains(&f.module.as_str()) {
-                    modules.push(&f.module);
                 }
             }
         }
@@ -2695,12 +2705,11 @@ impl<'a> LibIndex<'a> {
         let cids: Vec<CallableId> = self
             .ex_names
             .get(&r.name)
+            .and_then(|named| named.get(&full))
             .into_iter()
             .flatten()
             .filter(|f| {
-                f.module == full
-                    && f.takes(r.arity)
-                    && (!f.private || own.as_deref() == Some(full.as_str()))
+                f.takes(r.arity) && (!f.private || own.as_deref() == Some(full.as_str()))
             })
             .map(|f| f.id)
             .collect();

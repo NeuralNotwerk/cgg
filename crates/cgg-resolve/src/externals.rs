@@ -306,12 +306,17 @@ impl TreeNames {
             }
             // An Elixir `defimpl Jason.Encoder, for: T` is named by its
             // protocol, which makes neither the tree's.
+            let impls: Vec<&str> = f
+                .imports
+                .iter()
+                .filter(|i| i.kind == "elixir-impl")
+                .map(|i| i.alias.as_str())
+                .collect();
             let in_impl = |d: &cgg_core::DefRecord| {
-                f.imports.iter().any(|i| {
-                    i.kind == "elixir-impl"
-                        && d.qualified_name
-                            .strip_prefix(&i.alias)
-                            .is_some_and(|r| r.starts_with("::"))
+                impls.iter().any(|m| {
+                    d.qualified_name
+                        .strip_prefix(m)
+                        .is_some_and(|r| r.starts_with("::"))
                 })
             };
             for d in f.definitions.iter().filter(|d| !in_impl(d)) {

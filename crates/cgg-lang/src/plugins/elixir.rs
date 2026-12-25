@@ -111,6 +111,7 @@ impl LanguagePlugin for ElixirPlugin {
             modules: Vec::new(),
             attr_modules: Vec::new(),
             def_names: Vec::new(),
+            piped: Vec::new(),
         };
         w.walk(tree.root_node());
         mark_quoted_calls(&mut facts, tree.root_node(), source);
@@ -291,16 +292,20 @@ pub fn expand_uses(facts: &mut [&mut FileFacts]) {
     }
 }
 
-/// Whether [`expand_uses`] put this import there: it stands where a `use`
-/// does.
-pub fn from_expansion(f: &FileFacts, imp: &ImportRecord) -> bool {
-    f.language == "elixir"
-        && f.imports
-            .iter()
-            .find(|i| i.site_byte == imp.site_byte)
-            .is_some_and(|u| {
-                u.kind == "use" && (u.kind != imp.kind || u.path != imp.path)
-            })
+/// A file's imports, each with whether [`expand_uses`] put it there: it
+/// follows a `use` and stands where that does.
+pub fn expansions(f: &FileFacts) -> impl Iterator<Item = (&ImportRecord, bool)> {
+    let mut at = None;
+    f.imports.iter().map(move |i| {
+        if f.language != "elixir" {
+            return (i, false);
+        }
+        let brought = at == Some(i.site_byte);
+        if i.kind == "use" && !brought {
+            at = Some(i.site_byte);
+        }
+        (i, brought)
+    })
 }
 
 /// The functions of the used module a `use` runs: `__using__`, and the one
@@ -500,6 +505,9 @@ struct ElixirWalker<'a> {
     attr_modules: Vec<(String, String)>,
     /// The names of the definitions being walked, innermost last.
     def_names: Vec<String>,
+    /// The right-hand sides of the pipes being walked, by node id: each
+    /// takes the piped value as its first argument.
+    piped: Vec<usize>,
 }
 
 impl<'a> ElixirWalker<'a> {
@@ -512,6 +520,12 @@ impl<'a> ElixirWalker<'a> {
         } else {
             format!("{}::{simple}", self.scope.join("::"))
         }
+    }
+
+    /// The arity a call reaches: its arguments, plus one when it is the
+    /// right-hand side of a pipe (`x |> f(a)` calls `f/2`).
+    fn call_arity(&self, call: Node) -> u32 {
+        written_arity(call) + u32::from(self.piped.contains(&call.id()))
     }
 
     /// The full name of the module being walked (`Outer.Inner`); empty
@@ -901,7 +915,21 @@ impl<'a> ElixirWalker<'a> {
         match node.kind() {
             // `x |> f` calls `f/1`: the one place a bare name with no
             // arguments is always a call.
-            "identifier" if is_piped(node) => self.push_piped_name(node),
+            "binary_operator" => {
+                if let Some(right) = node.child_by_field_name("right")
+                    && node
+                        .child_by_field_name("operator")
+                        .is_some_and(|o| o.kind() == "|>")
+                {
+                    if right.kind() == "identifier" {
+                        self.push_piped_name(right);
+                    }
+                    self.piped.push(right.id());
+                    self.walk_children(node);
+                    self.piped.pop();
+                    return;
+                }
+            }
             "tuple" => self.record_mfa_tuple(node),
             "sigil" => self.record_template_sigil(node),
             _ => {}
@@ -1038,7 +1066,7 @@ impl<'a> ElixirWalker<'a> {
         let arity = arguments(node)
             .and_then(|a| a.named_child(0))
             .filter(|h| h.kind() == "call")
-            .map_or(0, call_arity);
+            .map_or(0, written_arity);
         self.push_module_ref(to, module, name, Some(arity), false);
     }
 
@@ -1189,6 +1217,7 @@ impl<'a> ElixirWalker<'a> {
             impl_name: None,
             attr_modules: self.attr_modules.clone(),
             def_names: Vec::new(),
+            piped: Vec::new(),
         };
         w.walk(tree.root_node());
         // The rewrite keeps lines, not columns.
@@ -1250,6 +1279,8 @@ impl<'a> ElixirWalker<'a> {
             {
                 head = first;
             }
+            // Guard included.
+            let whole = head;
             if head.kind() == "binary_operator"
                 && let Some(left) = head.child_by_field_name("left")
             {
@@ -1285,7 +1316,7 @@ impl<'a> ElixirWalker<'a> {
             // The clauses of one function are one function. One that takes a
             // literal string first (`handle_event("save", …)`) stays its
             // own: a template's event names it.
-            let shape = (qn.clone(), call_arity(head));
+            let shape = (qn.clone(), written_arity(head));
             let literal = matches!(head.kind(), "call")
                 && arguments(head)
                     .and_then(|a| a.named_child(0))
@@ -1309,7 +1340,7 @@ impl<'a> ElixirWalker<'a> {
                 m.open_clauses =
                     (!literal).then_some((self.facts.definitions.len(), shape));
             }
-            let signature_hint = self.signature(node, head);
+            let signature_hint = self.signature(node, whole, head);
             self.facts.definitions.push(DefRecord {
                 simple_name: name.clone(),
                 qualified_name: qn,
@@ -1339,12 +1370,7 @@ impl<'a> ElixirWalker<'a> {
     /// hold a comma or bracket that is no part of the parameter list, so
     /// each is written out of it; keyword parameters (`f(a, from: x, to: y)`),
     /// which are one list, get its brackets.
-    fn signature(&self, node: Node, head: Node) -> String {
-        // `f(a) when a > 0` is the head's parent.
-        let whole = head
-            .parent()
-            .filter(|p| p.kind() == "binary_operator" && p.id() != node.id())
-            .unwrap_or(head);
+    fn signature(&self, node: Node, whole: Node, head: Node) -> String {
         let base = node.start_byte();
         let text = &self.text(node)[..whole.end_byte() - base];
         let collapse =
@@ -1553,7 +1579,7 @@ impl<'a> ElixirWalker<'a> {
                     context: SUPER_CONTEXT.into(),
                     site_line: (node.start_position().row as u32) + 1,
                     site_byte: node.start_byte() as u32,
-                    arity: Some(call_arity(node)),
+                    arity: Some(self.call_arity(node)),
                     ..Default::default()
                 });
                 return;
@@ -1585,7 +1611,7 @@ impl<'a> ElixirWalker<'a> {
                 receiver_hint,
                 site_line: (node.start_position().row as u32) + 1,
                 site_byte: node.start_byte() as u32,
-                arity: Some(call_arity(node)),
+                arity: Some(self.call_arity(node)),
                 path_receiver,
                 ..Default::default()
             });
@@ -1626,7 +1652,7 @@ impl<'a> ElixirWalker<'a> {
         // argument, so its leading string is its second: `params |>
         // Map.put("url", u)` and a test's `conn |> get("/x")` are no route
         // declarations, which are never piped.
-        if is_piped(node) {
+        if self.piped.contains(&node.id()) {
             return;
         }
         let Some(args) = super::registrar::arguments_of(node) else {
@@ -1955,10 +1981,8 @@ fn is_function_name(s: &str) -> bool {
         && s.chars().any(|c| c.is_alphanumeric())
 }
 
-/// The arity an Elixir call reaches: its arguments, one for a `do` block,
-/// plus one when it is the right-hand side of a pipe (`x |> f(a)` calls
-/// `f/2`).
-fn call_arity(call: Node) -> u32 {
+/// The arguments an Elixir call writes, one for a `do` block included.
+fn written_arity(call: Node) -> u32 {
     let mut n = 0;
     let mut c = call.walk();
     for child in call.named_children(&mut c) {
@@ -1976,18 +2000,7 @@ fn call_arity(call: Node) -> u32 {
             _ => {}
         }
     }
-    n + u32::from(is_piped(call))
-}
-
-/// Whether a node is written right of `|>`, so that it receives the piped
-/// value as its first argument.
-fn is_piped(node: Node) -> bool {
-    node.parent().is_some_and(|p| {
-        p.kind() == "binary_operator"
-            && p.child_by_field_name("operator")
-                .is_some_and(|o| o.kind() == "|>")
-            && p.child_by_field_name("right").map(|r| r.id()) == Some(node.id())
-    })
+    n
 }
 
 /// A call's argument list.
