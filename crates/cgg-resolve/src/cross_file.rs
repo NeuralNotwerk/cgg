@@ -15280,6 +15280,9 @@ fn try_resolve_ref(
         // A quoted module (`'my.mod':f()`) too; `Mod:f()`, `?M:f()` and
         // `(expr):f()` name none.
         let qn = format!("{m}:{simple}");
+        if !by_qn.contains_key(&(lang.to_string(), qn.clone())) {
+            return None;
+        }
         let exact: Vec<CallableId> = by_simple
             .get(&(lang.to_string(), simple.to_string()))
             .map(|v| {
@@ -15294,9 +15297,6 @@ fn try_resolve_ref(
                     .collect()
             })
             .unwrap_or_default();
-        if exact.is_empty() {
-            return None;
-        }
         let found = narrow_copies(
             graph,
             &exact,
