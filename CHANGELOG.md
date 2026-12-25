@@ -116,7 +116,32 @@ recorded. **Default graphs change in these languages** (see Compatibility).
 
 ### Performance
 
-PERFORMANCE_TBD
+Release comparison against v0.22.5 (`scripts/compare-release.py`, all 500
+corpus repos, one at a time, cgg on its default threads; 0.22.5's timings
+read from the cache, only 0.22.6 timed): **818.0 s → 776.4 s (−5.1%), median
+per-repo delta +1.7%**. That is not a speedup: 0.22.5 was timed while other
+builds shared the machine (see its entry), which inflated its last 200 repos,
+and this run shared it too.
+
+Instructions executed do not depend on the load, so both builds were counted
+with `valgrind --tool=cachegrind` at `--jobs 1`:
+
+| Repositories | 0.22.5 | 0.22.6 | Change |
+| --- | ---: | ---: | ---: |
+| 3 Bash projects | 18.5 G | 18.9 G | +1.9% |
+| 2 projects with SQL | 19.3 G | 19.3 G | −0.2% |
+| 3 Groovy projects | 381.9 G | 377.2 G | −1.2% |
+| 2 Kotlin projects | 108.7 G | 109.0 G | +0.2% |
+| 11 whose graph does not change | 1176.5 G | 1176.0 G | −0.0% |
+
+The most any of them pays is 3.1% (acme.sh). The 11 include the three repos
+that read more than 10% and a second slower: app-bamboobsc-struts (+0.2%),
+app-druid-jaxrs (−0.9%) and app-equibles-mcp (+0.5%).
+
+Edges go from 14,783,012 to 14,774,322 and unresolved calls from 6,710,712 to
+6,698,402. 37 repos gain edges and four lose some: Gradle 11,460 and
+app-openboxes-grails 2,778, by-name guesses for bare calls, and two others 33
+between them.
 
 ### Compatibility
 
@@ -126,7 +151,9 @@ PERFORMANCE_TBD
 - Default graphs with SQL files change: more edges into table functions, and
   fewer duplicate callables from `ALTER FUNCTION`. A T-SQL routine's
   `end_line` can be later and a trigger's earlier. Some host-to-SQL edges move
-  from `high` to `medium`.
+  from `high` to `medium`. A function that is only dropped, or that a later
+  migration replaces, can now be a dead-code finding below `high`: six corpus
+  repositories gain 12 between them.
 - The default Groovy graph changes. By-name guesses are fewer and `high`
   edges more: over five repositories with Groovy, about 37,500 edges are
   dropped, nearly all `medium`, and 23,000 added. Framework calls such as Grails

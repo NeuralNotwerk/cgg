@@ -547,14 +547,14 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Go | package imports | params, `var T`, `New*()`, struct fields, call and method results, slice elements and `range` values, channel values, type assertions and type switch cases | Interface methods, func literals | `.go` |
 | Java | import, import static | params, `Type var`, `new Foo()` | Local variable types; Lombok and record members as synthetic call targets, named by the `lombok.config` chain's accessor, `noIsPrefix` and builder-class defaults; `@Delegate` fields expanded into the delegate type's public methods | `.java`, JSP `.jsp` `.jspf` `.jspx` `.tag` `.tagx` |
 | Apex | none (classes are global) | params, `Type var`, `new Foo()` | Local variable types | `.cls` (not LaTeX), `.trigger` |
-| SQL (procedural) | none (a call's schema, else the caller's, `dbo`/`public`) | — | Db2 SQL PL, PL/pgSQL, T-SQL, MySQL `CREATE PROCEDURE`/`FUNCTION`/`TRIGGER` (a trigger calls its function); `CALL`, `EXEC`, `PERFORM`, function calls; `dynamic-sql` attribute (`:parameter` when built from a parameter); top-level script calls under `--module-scope-calls`; reached from C/C++ `EXEC SQL CALL` (`embedded-sql` FFI edge) and from a labelled SQL call in any host language that names the procedure or function (`host-sql` FFI edge, names compared ignoring case; see [SQL labelling](#sql-labelling)) | `.sql` `.db2` `.sqlsp` |
-| Kotlin | import, as alias | params, `val x: T`, `Foo()`, call results, property chains, lambda receivers | Class-as-constructor | `.kt` `.kts` |
+| SQL (procedural) | none (a call's schema, else the caller's, `dbo`/`public`) | — | Db2 SQL PL, PL/pgSQL, T-SQL, MySQL `CREATE PROCEDURE`/`FUNCTION`/`TRIGGER` (a trigger calls its function); `CALL`, `EXEC`, `PERFORM`, function calls, including table functions (`FROM f(x)`, `JOIN f(x)`); a function redefined by more migrations than `--fanout-cap` binds the last numbered one at `medium`; `dynamic-sql` attribute (`:parameter` when built from a parameter); top-level script calls under `--module-scope-calls`; reached from C/C++ `EXEC SQL CALL` (`embedded-sql` FFI edge) and from a labelled SQL call in any host language that names the procedure or function (`host-sql` FFI edge, names compared ignoring case; see [SQL labelling](#sql-labelling)) | `.sql` `.db2` `.sqlsp` |
+| Kotlin | import, as alias | params, `val x: T`, `Foo()`, call results, property chains, lambda receivers | Class-as-constructor, including a superclass written with arguments (`class Mid : Base()`); a property of a function type hides same-named functions | `.kt` `.kts` |
 | Lean 4 | import, open | — | def/theorem/abbrev/instance, structures/inductives, tactic lemma refs; macro/typeclass edges need the kernel | `.lean` |
 | C | `#include` transitive (depth 8) | — | Macros as callables; embedded SQL (`EXEC SQL CALL p` → the SQL procedure, `PREPARE` → `dynamic-sql`) | `.c` `.h` `.sqc` `.pgc` |
 | C++ | `#include` transitive | params, locals, field chains, results of functions called by name (not of methods called on an object), lambda captures, `new T()`, object-like macro receivers | Templates, operators; `T x;`, `T x(1);`, `T x{1};` and `T x[2];` call the constructor; namespaces the tree's own macros open; prototypes unify with out-of-line bodies; virtual and member-pointer-table fan-out with `--dynamic-dispatch`; a `.h` is parsed as C++ when it has C++-only syntax (`namespace`, `template<`, `::`, a struct with a member function, a reference parameter, a C++ standard header, `__global__`…) or a same-stem C++, CUDA or HIP file sits beside it, otherwise as Objective-C when it has an `@interface` or `@protocol` outside an `__OBJC__` guard, otherwise as C; CUDA/HIP `__global__` kernels are entries and their launches (`k<<<…>>>`, `hipLaunchKernelGGL`, `cudaLaunchKernel`, loads by name) link host to kernel; SYCL kernel lambdas and functors handed to `parallel_for`/`single_task` are entries | `.cc` `.cpp` `.cxx` `.C` `.hpp` `.hh` `.hxx` `.sqC` `.sqx` `.cu` `.cuh` `.hip`, C++ `.h` |
 | GLSL | `#include` (`GL_GOOGLE_include_directive`) | — | OpenGL/Vulkan shaders, read by the C walker over the GLSL grammar; each shader's `main` is an entry, reached from host code in any language that names the shader file (`"particle.comp.spv"`, `'shaders/x.frag'`) | `.glsl` `.comp` `.vert` `.frag` `.geom` `.tesc` `.tese` `.rgen` `.rint` `.rahit` `.rchit` `.rmiss` `.rcall` |
 | C# | using, using static, alias | params, `Type var`, `new Foo()` | Accessors; a program's top-level statements read as `Program.<Main>`; Razor views read as a class `Razor_<stem>` whose `Execute()` holds the view's code, `View()` in an MVC controller linked to the view it renders (`dispatch`, low) | `.cs` `.csx`, Razor `.cshtml` |
-| Bash | `source ./file.sh`, `source "$DIR/file.sh"`, a loop over `lib/*.sh`, bats `load helper` | — | Builtin filter; calls inside `$(…)`; bats `@test` blocks are test-case callables | `.sh` `.bash` `.bats`, `PKGBUILD` |
+| Bash | `source ./file.sh`, `source "$DIR/file.sh"`, a loop over `lib/*.sh`, bats `load helper` | — | Builtin filter (a function the file defines under a builtin's name takes the file's own calls); calls inside `$(…)`; a command handed to a same-file function that runs it (`retry 3 work`, `eval "work x"`); a function defined twice binds the last definition, or each arm at `medium` when a condition decides; bats `@test` blocks are test-case callables | `.sh` `.bash` `.bats`, `PKGBUILD` |
 | Ruby | require/require_relative | locals, instance variables, constants, attribute readers and method results by what they are built with (`Foo.new`); `include`/`prepend`/`extend`, concerns | initialize → Constructor; HAML and ERB views read as a class `Haml_<stem>` / `Erb_<stem>` whose `_render_template` holds the view's Ruby, calling the application's `app/helpers` modules (low, `rails-view-helper`) and the partials `render 'x'` names (`dispatch`, low, `rails-partial`), `!=`/`<%==`/`raw` lines flagged `unencoded-output` | `.rb` `.rake` `.gemspec`, `Gemfile`, `Rakefile`, `config.ru`, HAML `.haml`, ERB `.erb` `.rhtml` |
 | PHP | require_once/include | params (closures included), `$x = new Foo()` locals, `catch` variables | — | `.php` `.phtml` |
 | Objective-C | #import, `@import` | typed locals, params, instance variables, properties, `[Foo shared]`, `[[Foo alloc] init]`; `id<P>` | Messages bind by receiver class and whole selector, inherited and category methods included; a protocol in a header has a callable per requirement; members of a C++ class in an `.mm` file are callables of language `cpp`; superclass, protocol and category fan-out with `--dynamic-dispatch` (`@interface` relations read from `.h` headers too) | `.m` `.mm`, Objective-C `.h` |
@@ -565,7 +565,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Scala | import pkg.Class, wildcards | params, fields and locals, by annotation or value (`new T`, `T(…)`, `make()`) | Object declarations; a class body calls from its constructor, an object body from `<clinit>` | `.scala` `.sc` |
 | HCL | — | — | Block labels as definitions | `.tf` `.hcl` `.tfvars` |
 | Zig | @import("std") | params, `x: T` locals, `@This()`, values of a generic's instance (`List(u8){}`) | — | `.zig` |
-| Groovy | import (`as`, `.*`, static) | params | Closures, methods | `.groovy` `.gradle` |
+| Groovy | import (`as`, `.*`, static) | params, closure params, `for (T x in …)`, `catch`, `try` resources, `x as T` | Closures, methods; a bare call is read in the scope of its class (an inherited method `high`, `medium` inside a closure); `@Delegate` and `@SelfType` members (`medium`); Jenkins shared-library steps (`vars/<step>.groovy`) | `.groovy` `.gradle` |
 | Julia | using, import, `include` inside a module, `Mod.f()` paths | — | Multiple dispatch | `.jl` |
 | Perl | use, require | — | Subs and packages | `.pl` `.pm` `.t` |
 | Elixir | alias, import, require | — | def/defp/defmacro; EEx/HEEx/LEEx templates read as a module `Eex_<stem>` whose `_render_template(assigns)` holds the template's Elixir (`<% %>` tags, HEEx `{…}` and `<.component>` / `<Mod.component>` tags), in the scope of the view module Phoenix's conventions give it (`…PageView` for `templates/page/`, `…UserHTML` for `user_html/`, a LiveView's colocated `.html.heex`; its imports and one hop of `use`), its calls never above medium; `render "x.html"` linked to the template (`dispatch`, low, `phoenix-render`) | `.ex` `.exs`, templates `.eex` `.heex` `.leex` |
@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(14438 callables, 47539 edges, 12190 cross-file, 2433ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(14438 callables, 47539 edges, 12190 cross-file, 2488ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -1976,11 +1976,12 @@ The SQL is read with the same token grammar as `.sql` files. A procedure
 or function it calls (`CALL p`, `EXEC p`, `{call p(?)}`, `callproc("p")`,
 `SELECT f(x)`) that the tree defines in SQL is an edge from the host
 function, `Via::Ffi("host-sql")` (names compared ignoring case, a written
-schema respected; builtins
-and system schemas bind nothing; copies narrow to the nearest at
-`medium`), so a migration's functions are reached from the code that
-calls them. `EXEC SQL` statements of C/C++ embedded-SQL hosts are
-labelled `sql-call:embedded-sql`. Under `--externals` each labelled call
+schema respected; a call without a schema that finds only a
+schema-qualified routine binds at `medium`, `name-only`; builtins and
+system schemas bind nothing; copies narrow to the nearest at `medium`),
+so a migration's functions are reached from the code that calls them.
+`EXEC SQL` statements of C/C++ embedded-SQL hosts are labelled
+`sql-call:embedded-sql`. Under `--externals` each labelled call
 is a `sql` site (see the kinds above).
 
 **Statement groups.** The function also carries the statement groups its
