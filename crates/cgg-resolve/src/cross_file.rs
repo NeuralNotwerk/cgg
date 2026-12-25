@@ -15251,8 +15251,31 @@ fn try_resolve_ref(
     // Erlang `m:f(…)` names module `m` (FINDINGS R14): its `f`, the copy
     // the evidence singles out when the module is vendored more than once
     // — never another module's `f`.
-    if lang == "erlang" && !r.receiver_hint.trim().is_empty() {
-        let m = r.receiver_hint.trim();
+    // A bare `f(…)` no function of the file answers is one an `-import`
+    // list names, one an included header defines (read below), or a
+    // built-in: never a function another module happens to have.
+    let erlang_module = if lang != "erlang" {
+        None
+    } else if !r.receiver_hint.trim().is_empty() {
+        Some(r.receiver_hint.trim())
+    } else if let Some(paths) = direct_imports.get(&r.name) {
+        paths
+            .iter()
+            .find_map(|p| p.strip_suffix(&format!(":{}", r.name)))
+    } else {
+        // An `-import` recorded without its list may name it.
+        let listed = unqualified_prefixes
+            .iter()
+            .any(|m| by_qn.contains_key(&(lang.to_string(), format!("{m}:{}", r.name))));
+        if !listed
+            && cgg_core::stdlib::stdlib_names(lang)
+                .is_some_and(|s| s.contains(r.name.as_str()))
+        {
+            return None;
+        }
+        (!listed).then_some(cgg_core::stdlib::ERLANG_BIF_MODULE)
+    };
+    if let Some(m) = erlang_module {
         let simple = r.name.rsplit(':').next().unwrap_or(&r.name);
         // A quoted module (`'my.mod':f()`) too; `Mod:f()`, `?M:f()` and
         // `(expr):f()` name none.

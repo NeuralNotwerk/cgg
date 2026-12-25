@@ -298,3 +298,37 @@ other(_) -> ok.
     );
     assert!(!edges(&files).iter().any(|e| e.contains("x_SUITE:one")));
 }
+
+/// `-import(imp, [f/1])` is `imp:f/1`, the copy of `imp` nearest the
+/// caller; a bare built-in is no other module's function of its name.
+#[test]
+fn a_bare_call_is_an_import_a_header_or_a_built_in() {
+    let a = "-module(a).
+-import(imp, [f/1]).
+-import(lists, [map/2]).
+-include(\"u.hrl\").
+-export([run/1]).
+run(X) -> f(X), map(X, X), map_get(X, X), round(X), hf(X).
+";
+    let imp = "-module(imp).\n-export([f/2, f/1]).\nf(X, _) -> X.\nf(X) -> X.\n";
+    let b = "-module(b).
+-export([map/2, map_get/2, round/1, hf/1]).
+map(X, _) -> X.
+map_get(X, _) -> X.
+round(X) -> X.
+hf(X) -> X.
+";
+    let c = "-module(c).\n-export([map_get/2]).\nmap_get(X, _) -> X.\n";
+    let files = [
+        ("x/a.erl", a),
+        ("x/imp.erl", imp),
+        ("y/imp.erl", imp),
+        ("x/u.hrl", "hf(X) -> X.\n"),
+        ("x/b.erl", b),
+        ("x/c.erl", c),
+    ];
+    assert_eq!(
+        callees(&files, "a:run", &[]),
+        set(&["hf@1 high", "imp:f@4 high"])
+    );
+}
