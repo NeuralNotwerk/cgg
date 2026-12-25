@@ -38542,6 +38542,8 @@ mod tests {
                     // and mkinitcpio's `run_*hook` functions.
                     | "love2d"
                     | "mkinitcpio"
+                    // Julia runs a module's `__init__` itself.
+                    | "julia-module-init"
                     // Apex has no imports: annotations, the `webservice`
                     // modifier, triggers and platform interfaces are the
                     // evidence.
