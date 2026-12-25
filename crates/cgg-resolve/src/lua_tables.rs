@@ -45,8 +45,9 @@ enum Value {
     Table(TableId),
     /// One of these functions.
     Funcs(Vec<Func>),
-    /// What a module outside the tree makes.
-    Outside(String),
+    /// What a module outside the tree makes: the module, and the path from it
+    /// (`tasty.assert`), empty when several.
+    Outside(String, String),
 }
 
 /// A question whose answer is remembered.
@@ -65,6 +66,9 @@ enum Ask<'a> {
     MetaOf(usize, usize),
     /// A table's member, as a file sees it. `None`: it has none.
     Member(usize, TableId, &'a str),
+    /// What a member is given, when written onto a value from outside
+    /// ([`LuaFacts::fields`]).
+    Patch(usize, usize),
     /// Where a table's members are looked up after its own. `None`: nowhere.
     Base(TableId),
 }
@@ -366,6 +370,9 @@ impl<'a> Tree<'a> {
                     Value::Funcs(a)
                 }
                 (o, v) if o == v => o,
+                (Value::Outside(a, _), Value::Outside(b, _)) if a == b => {
+                    Value::Outside(a, String::new())
+                }
                 _ => return Value::Unknown,
             };
         }
@@ -430,14 +437,14 @@ impl<'a> Tree<'a> {
                     })
                     .unwrap_or(Value::Unknown)
                 }
-                Err(true) => Value::Outside(module.clone()),
+                Err(true) => Value::Outside(module.clone(), module.clone()),
                 Err(false) => Value::Unknown,
             },
             LuaExpr::Member(on, key) => match self.eval(fi, on, depth + 1) {
                 Value::Table(id) => self
                     .member(fi, id, key, depth + 1)
                     .unwrap_or(Value::Unknown),
-                Value::Outside(m) => Value::Outside(m),
+                Value::Outside(m, path) => self.outside_member(fi, m, &path, key, depth),
                 _ => Value::Unknown,
             },
             LuaExpr::Meta { target, at, .. } => match self.eval(fi, target, depth + 1) {
@@ -511,7 +518,7 @@ impl<'a> Tree<'a> {
                 }
                 v
             }
-            Value::Outside(m) => {
+            Value::Outside(m, path) => {
                 let takes_ours = args.iter().any(|a| {
                     matches!(
                         self.eval(fi, a, depth + 1),
@@ -520,7 +527,8 @@ impl<'a> Tree<'a> {
                 });
                 match takes_ours {
                     true => Value::Unknown,
-                    false => Value::Outside(m),
+                    false if path.is_empty() => Value::Outside(m, path),
+                    false => Value::Outside(m, path + "()"),
                 }
             }
             _ => Value::Unknown,
@@ -572,7 +580,7 @@ impl<'a> Tree<'a> {
                     Value::Table(mt) => {
                         found.extend(t.member(id.0, mt, key, depth + 1));
                     }
-                    Value::Outside(m) => found.push(Value::Outside(m)),
+                    v @ Value::Outside(..) => found.push(v),
                     _ => return Some(Value::Unknown),
                 }
             }
@@ -637,15 +645,97 @@ impl<'a> Tree<'a> {
             }
             let below = match t.base(id, depth + 1) {
                 Some(Value::Table(b)) => t.member(from, b, key, depth + 1),
+                Some(Value::Outside(m, path)) => {
+                    Some(t.outside_member(from, m, &path, key, depth + 1))
+                }
                 other => other,
             };
             match below {
-                None | Some(Value::Outside(_)) if t.open.contains(&id) => {
+                None | Some(Value::Outside(..)) if t.open.contains(&id) => {
                     Some(Value::Unknown)
                 }
                 v => v,
             }
         })
+    }
+
+    /// What the files `of` accepts write as `key` onto the outside value at
+    /// `path`: the functions, and whether anything else is given too.
+    fn patches(
+        &mut self,
+        path: &str,
+        key: &str,
+        depth: usize,
+        of: impl Fn(usize) -> bool,
+    ) -> (Vec<Func>, Vec<Value>) {
+        let (mut funcs, mut others) = (Vec::new(), Vec::new());
+        let all = self.members.get(key).cloned().unwrap_or_default();
+        if path.is_empty() || all.len() > MAX_MEMBERS {
+            return (funcs, others);
+        }
+        let facts = self.facts;
+        for (f, i) in all.into_iter().filter(|(f, _)| of(*f)) {
+            let field = &lua(&facts[f]).expect("a Lua member").fields[i];
+            let on = self.ask(Ask::Holder(f, i), depth, None, |t| {
+                Some(t.eval(f, &field.on, depth + 1))
+            });
+            if !matches!(on, Some(Value::Outside(_, p)) if p == path) {
+                continue;
+            }
+            let itself = Some(Value::Itself);
+            match self.ask(Ask::Patch(f, i), depth, itself, |t| {
+                Some(t.eval(f, &field.value, depth + 1))
+            }) {
+                Some(Value::Funcs(given)) => funcs.extend(given),
+                other => others.push(other.unwrap_or(Value::Unknown)),
+            }
+        }
+        funcs.sort_unstable();
+        funcs.dedup();
+        (funcs, others)
+    }
+
+    /// `key` of the outside value at `path`: what the file itself writes
+    /// there, else the module's own.
+    fn outside_member(
+        &mut self,
+        from: usize,
+        module: String,
+        path: &str,
+        key: &str,
+        depth: usize,
+    ) -> Value {
+        let (funcs, mut others) = self.patches(path, key, depth, |f| f == from);
+        if !funcs.is_empty() {
+            others.push(Value::Funcs(funcs));
+        }
+        if !others.is_empty() {
+            return match others.contains(&Value::Itself) {
+                true => Value::Unknown,
+                false => Self::agree(others),
+            };
+        }
+        let path = match path {
+            "" => String::new(),
+            path => format!("{path}.{key}"),
+        };
+        Value::Outside(module, path)
+    }
+
+    /// The functions the tree writes over the outside value at `path`, where
+    /// which one a call of file `from` reaches is not certain: beside the
+    /// module's own that is put back, or from another file. A test's are its
+    /// own.
+    fn doubtful_patches(&mut self, from: usize, on: &Value, key: &str) -> Vec<Func> {
+        let Value::Outside(_, path) = on else {
+            return Vec::new();
+        };
+        let (own, _) = self.patches(path, key, 0, |f| f == from);
+        if !own.is_empty() {
+            return own;
+        }
+        let test = self.test.clone();
+        self.patches(path, key, 0, |f| !test[f]).0
     }
 
     /// `o.key = value` where the file makes `o` an object of table `id`.
@@ -729,10 +819,18 @@ impl<'a> Tree<'a> {
                 };
                 let on_self = matches!(root(callee), LuaExpr::Var(v)
                     if l.selves.contains(v));
+                let mut patched = false;
                 let found = self.read(|t| match callee {
                     LuaExpr::Member(on, key) => match t.eval(fi, on, 0) {
                         Value::Table(id) => t.member(fi, id, key, 0),
-                        Value::Outside(m) => Some(Value::Outside(m)),
+                        on @ Value::Outside(..) => match t.eval(fi, callee, 0) {
+                            v @ (Value::Unknown | Value::Outside(..)) => {
+                                let funcs = t.doubtful_patches(fi, &on, key);
+                                patched = !funcs.is_empty();
+                                Some(if patched { Value::Funcs(funcs) } else { v })
+                            }
+                            v => Some(v),
+                        },
                         _ => Some(Value::Unknown),
                     },
                     e => Some(t.eval(fi, e, 0)),
@@ -762,9 +860,10 @@ impl<'a> Tree<'a> {
                         // Another file's global may be another program's,
                         // unless this file loads that one.
                         let global = matches!(callee, LuaExpr::Global(_));
-                        let doubtful = funcs.iter().any(|(file, _)| {
-                            *file != fi && !self.loads(fi, *file).unwrap_or(!global)
-                        });
+                        let doubtful = patched
+                            || funcs.iter().any(|(file, _)| {
+                                *file != fi && !self.loads(fi, *file).unwrap_or(!global)
+                            });
                         calls.push((
                             fi,
                             ri,
@@ -788,7 +887,7 @@ impl<'a> Tree<'a> {
                     // The library of that name may have it.
                     None if self.misplaced(fi, callee) => {}
                     None => calls.push((fi, ri, NsCall::new(name(), Vec::new()))),
-                    Some(Value::Outside(module)) => outside.push((fi, ri, module)),
+                    Some(Value::Outside(module, _)) => outside.push((fi, ri, module)),
                     _ => {}
                 }
             }

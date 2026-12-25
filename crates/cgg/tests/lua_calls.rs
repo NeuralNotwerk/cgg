@@ -62,6 +62,133 @@ fn edges(files: &[(&str, &str)], want: &[&str]) {
     assert_eq!(got, want);
 }
 
+/// What a file writes onto a module from outside the tree is that member in
+/// the file, and a guess in another; the module's own members have no edge.
+#[test]
+fn members_written_onto_an_outside_module() {
+    edges(
+        &[
+            (
+                "far.lua",
+                "local tasty = require 'tasty'
+local function f() tasty.helper() tasty.nothere() end
+f()
+",
+            ),
+            (
+                "noise.lua",
+                "local N = {}
+function N.other() end
+function N.close() end
+function N.nothere() end
+return N
+",
+            ),
+            (
+                "t.lua",
+                "local tasty = require 'tasty'
+local assert = tasty.assert
+assert.is_function = function(x) return x end
+function tasty.helper() end
+local function patched() assert.is_function(1) tasty.helper() assert.other(2) end
+patched()
+local s = require(\"socket\")
+s.connect = function() end
+local function later() s.connect() s.close() end
+later()
+",
+            ),
+        ],
+        &[
+            "far.lua:2 -> t.lua:4 tasty.helper medium",
+            "t.lua:5 -> t.lua:3 assert.is_function high",
+            "t.lua:5 -> t.lua:4 tasty.helper high",
+            "t.lua:9 -> t.lua:8 s.connect high",
+        ],
+    );
+    edges(
+        &[
+            (
+                "more.lua",
+                "local M = require(\"ext\")
+function M.extra() end
+M.dup = function() end
+M.dup = function() end
+local old = M.log
+M.log = function() old() end
+M.log = old
+local function near() M.extra(); M.dup(); M.log(); M.sub.extra(); M.new().extra() end
+local e = M.extra
+local function al() e() end
+M.self = M.self
+local function cyc() M.self() end
+return M
+",
+            ),
+            (
+                "via.lua",
+                "local m = require(\"more\")
+local function via() m.extra(); m.zilch() end
+",
+            ),
+            (
+                "fix_spec.lua",
+                "local M = require(\"ext\")
+function M.stub() end
+M.stub()
+",
+            ),
+            (
+                "use.lua",
+                "local M = require(\"ext\")
+local function use() M.stub() end
+",
+            ),
+        ],
+        &[
+            "more.lua:10 -> more.lua:2 M.extra high",
+            "more.lua:8 -> more.lua:2 M.extra high",
+            "more.lua:8 -> more.lua:3 M.dup medium",
+            "more.lua:8 -> more.lua:4 M.dup medium",
+            "more.lua:8 -> more.lua:6 M.log medium",
+            "via.lua:2 -> more.lua:2 M.extra medium",
+        ],
+    );
+}
+
+/// `string.trim = function` and the like.
+#[test]
+fn members_written_onto_a_host_table() {
+    edges(
+        &[
+            ("a.lua", "function string.trim(s) end
+table.copy = function(t) end
+function math.round(x) end
+vim.foo = function() end
+ngx.x = function() end
+function vim.api.mine() end
+local function go() string.trim(\"a\"); table.copy({}); math.round(1); vim.foo(); ngx.x(); vim.api.mine(); string.format(\"x\"); vim.bar(); (\"x\"):trim() end
+"),
+            ("b.lua", "local function far() string.trim(\"a\"); table.copy({}); math.round(1); vim.foo(); ngx.x(); vim.api.mine(); table.insert({}, 1); vim.bar() end
+"),
+        ],
+        &[
+            "a.lua:7 -> a.lua:1 string.trim high",
+            "a.lua:7 -> a.lua:2 table.copy high",
+            "a.lua:7 -> a.lua:3 math.round high",
+            "a.lua:7 -> a.lua:4 vim.foo high",
+            "a.lua:7 -> a.lua:5 ngx.x high",
+            "a.lua:7 -> a.lua:6 vim.api.mine medium",
+            "b.lua:1 -> a.lua:1 string.trim high",
+            "b.lua:1 -> a.lua:2 table.copy high",
+            "b.lua:1 -> a.lua:3 math.round high",
+            "b.lua:1 -> a.lua:4 vim.foo medium",
+            "b.lua:1 -> a.lua:5 ngx.x medium",
+            "b.lua:1 -> a.lua:6 vim.api.mine medium",
+        ],
+    );
+}
+
 /// A module's functions through a local, `require` in place, `self` and `:`.
 #[test]
 fn a_module_tables_functions() {
@@ -867,7 +994,7 @@ host.log = seen
 local function go() host.log(\"y\") end
 ",
         )],
-        &[],
+        &["a.lua:6 -> a.lua:3 host.log medium"],
     );
 }
 
