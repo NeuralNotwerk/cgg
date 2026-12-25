@@ -310,6 +310,18 @@ impl<'a> JuliaWalker<'a> {
                     self.leave();
                     return;
                 }
+                // `a ⊗ b = …` defines the operator.
+                if let Some(lhs) = node.named_child(0).map(short_form_head)
+                    && let Some(op) = self.operator(lhs).map(str::to_string)
+                {
+                    self.record_def(node, &op, DefVariant::FreeFunction);
+                    self.enter(node);
+                    if let Some(rhs) = node.named_child(2) {
+                        self.walk(rhs);
+                    }
+                    self.leave();
+                    return;
+                }
                 self.record_named_closure(node);
                 self.walk_children(node);
                 self.assigned(node);

@@ -1070,7 +1070,18 @@ pub fn settle(facts: &mut [FileFacts]) {
                         })
                         .collect();
                     let answer = agreed(found);
-                    if script && !matches!(answer, Some(Bare::Found(..))) {
+                    // `using Other: f` of a module outside the tree names
+                    // that one's.
+                    let elsewhere = || {
+                        answer == Some(Bare::Absent)
+                            && f.imports.iter().any(|i| {
+                                i.alias == name
+                                    && i.kind == "import-name"
+                                    && !i.path.starts_with('.')
+                            })
+                    };
+                    if script && !matches!(answer, Some(Bare::Found(..))) && !elsewhere()
+                    {
                         continue;
                     }
                     (name, answer)

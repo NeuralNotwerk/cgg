@@ -4815,7 +4815,9 @@ pub fn resolve(
                         },
                     );
                 // What a Lua local holds may be known (`lua_tables`).
-                let local_known = lang == "lua" && facts.ns_calls.contains_key(&ri);
+                // Nor a Julia one whose type is known (`m::Model`, `m(x)`).
+                let local_known = matches!(lang.as_str(), "lua" | "julia")
+                    && facts.ns_calls.contains_key(&ri);
                 if locals.shadows_bare_call(r) && !names_a_macro && !local_known {
                     // A local whose type is known is an instance: calling
                     // it enters its type's call operator (step 7's
