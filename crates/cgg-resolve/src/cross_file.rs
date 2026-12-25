@@ -5274,9 +5274,10 @@ pub fn resolve(
                         module_certain = cids.len() == 1;
                         if cids.is_empty() {
                             let path = ns.qn.rsplit_once('.').map_or("", |(p, _)| p);
-                            // A bare Lua name is no module's.
-                            refused_module = (lang != "lua" || !path.is_empty())
-                                .then(|| path.to_string());
+                            // A bare Lua or R name is no module's.
+                            refused_module = (!matches!(lang.as_str(), "lua" | "r")
+                                || !path.is_empty())
+                            .then(|| path.to_string());
                             None
                         } else if cids.len() > 1
                             && cids.len() > fanout_cap
@@ -12052,7 +12053,7 @@ fn bare_call_reaches(
     };
     match lang {
         "python" | "rust" | "javascript" | "typescript" | "php" | "fsharp" | "lua"
-        | "powershell" | "objc" => !member,
+        | "powershell" | "objc" | "r" => !member,
         // Zig: the calling file's own declarations are `intra_file`'s to
         // weigh (it judges by container span; a qualified name carries
         // no container); another file's function keeps the by-name

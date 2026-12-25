@@ -1841,6 +1841,11 @@ pub fn propagate_types_with_fields(
     macros: &HashMap<String, String>,
     aliases: &HashMap<String, String>,
 ) {
+    // R's receivers are read by `r_packages`; a name spelled like a class
+    // says nothing more.
+    if facts.language == "r" {
+        return;
+    }
     let copied = read_through_copies(facts);
     let go = crate::go_fields::open(facts, &return_types.go_types);
     propagate_file_types(facts, return_types, fields, macros, aliases);

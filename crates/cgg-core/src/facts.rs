@@ -1848,6 +1848,10 @@ pub struct FileFacts {
     /// R: the package the file belongs to, read by the driver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r_package: Option<RPackage>,
+    /// R: the classes, objects, dispatches and aliases of the file
+    /// (`cgg_resolve::r_packages`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r: Option<Box<crate::RFacts>>,
     /// Go: the calls whose receiver's declared type is a dependency's
     /// (`s.hc.Do()`, `hc *http.Client`), by index in
     /// [`Self::references`], with the import path. No callable of the tree
@@ -3399,6 +3403,7 @@ impl FileFacts {
             ruby: None,
             lua: None,
             r_package: None,
+            r: None,
             dep_receivers: HashMap::new(),
             field_values: Vec::new(),
             ts_hiding: Vec::new(),

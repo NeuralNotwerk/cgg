@@ -146,6 +146,7 @@ pub mod python_callables;
 pub mod python_framework_rows;
 pub mod python_frameworks;
 pub mod python_typing;
+pub mod r_calls;
 pub mod razor;
 pub mod receiver_copies;
 pub mod receiver_scope;

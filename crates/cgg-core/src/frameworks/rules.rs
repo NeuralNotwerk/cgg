@@ -17915,23 +17915,7 @@ pub const SPECS: &[RuleSpec] = &[
         id: "r-package-hooks",
         language: "r",
         kind: TrustKind::Lifecycle,
-        detect: &[
-            "methods",
-            "utils",
-            "stats",
-            "tools",
-            "grid",
-            "graphics",
-            "grDevices",
-            "testthat",
-            "rlang",
-            "vctrs",
-            "glue",
-            "withr",
-            "R6",
-            "data.table",
-            "tidyverse",
-        ],
+        detect: NONE,
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
@@ -17942,7 +17926,6 @@ pub const SPECS: &[RuleSpec] = &[
             ".onAttach",
             ".onUnload",
             ".onDetach",
-            ".First.lib",
             ".Last.lib",
         ],
         string_targets: false,
@@ -17998,7 +17981,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "plumber routes are declared in `#* @get /path` / `#* @post /path` / `#* @serializer` roxygen-style COMMENT blocks immediately above the handler function. The R plugin records no comment annotations as definition attributes, so the route-to-function binding is invisible and every handler reads as unreferenced. Read the `#*` blocks in plumber.R / entrypoint.R.",
+        gap: "plumber routes are declared in `#* @get /path` / `#* @post /path` / `#* @serializer` roxygen-style COMMENT blocks immediately above the handler function. cgg does not read the route, so a handler has no entry node; it is not reported dead (an anonymous one is named `handler_at_<line>`). Read the `#*` blocks in plumber.R / entrypoint.R.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -18052,7 +18035,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "S3/S4/S7 methods are invoked by dispatch, never by a call naming them: `print.myclass <- function(x, ...)` is reached through `UseMethod(\"print\")`, `setMethod(\"show\", ...)` through `standardGeneric`, and `S7::method(generic, class) <- function(...)` through S7 dispatch registered at load time. ggplot2 registers these in .onLoad via `registerS3method(\"+\", \"gg\", add_gg)` and `S7::methods_register()`. Grep for `UseMethod(`, `registerS3method(`, `setMethod(`, `S7::method(` to enumerate.",
+        gap: "S3/S4/S7 methods are invoked by dispatch, never by a call naming them. A generic of the tree (`UseMethod(\"area\")`, `standardGeneric(\"area\")`) has a `medium` edge to each of its methods up to `--fanout-cap`, but a method of a generic from outside the tree (`print.myclass`, `setMethod(\"show\", ...)`, `S7::method(print, cls) <- function(...)`) has no caller in the graph, and neither has one registered by `registerS3method(\"+\", \"gg\", add_gg)`. Grep for `registerS3method(`, `setMethod(`, `S7::method(` to enumerate.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -38557,6 +38540,8 @@ mod tests {
                     | "apex-test"
                     // `#[interrupt]` comes from any HAL crate's re-export.
                     | "embedded-interrupt"
+                    // R runs the `.onLoad` of every package it loads.
+                    | "r-package-hooks"
             );
             assert!(
                 detectable || marker_is_the_evidence,

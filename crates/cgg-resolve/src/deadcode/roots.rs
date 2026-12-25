@@ -674,6 +674,7 @@ pub(crate) fn discover_with(
                 .find_map(|a| a.strip_prefix(cgg_core::CLOJURE_PROTOCOL_ATTR))
         })
         .collect();
+    let r_run = crate::r_packages::run_from_outside(graph, facts);
     let haskell_classes: HashSet<&str> = facts
         .iter()
         .filter_map(|f| f.haskell.as_deref())
@@ -1392,6 +1393,20 @@ pub(crate) fn discover_with(
                 RootKind::LifecycleCallback,
                 "haskell:external-contract",
                 format!("an instance of `{class}`, declared outside the tree"),
+                &mut seen,
+            );
+            continue;
+        }
+        // R: a `print` method, an exported function, a class's method.
+        if lang == "r"
+            && let Some(why) = r_run.get(&(node.file, node.start_byte))
+        {
+            set.push(
+                graph,
+                *id,
+                RootKind::LifecycleCallback,
+                "r:run-from-outside",
+                why.clone(),
                 &mut seen,
             );
             continue;

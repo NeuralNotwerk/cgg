@@ -8840,7 +8840,6 @@ with_flag <- function(num = TRUE, now = now()) {
         ("cb", 12),
         ("handler", 13),
         ("made", 22),
-        ("step", 26),
         ("later", 29),
         ("handler", 48),
     ] {
@@ -8858,6 +8857,9 @@ with_flag <- function(num = TRUE, now = now()) {
             .iter()
             .any(|(s, d, dl, l)| s == src && d == dst && *dl == def && *l == site)
     };
+    // `(function(x) x) -> step` defines the local `step` it calls.
+    assert!(has("with_arrow", "step", 25, 26), "{edges:?}");
+    assert!(!has("with_arrow", "step", 5, 26), "{edges:?}");
     // The local function, not the file's `helper` on line 4.
     assert!(has("with_local", "helper", 17, 18), "{edges:?}");
     // A literal number does not hide the function.

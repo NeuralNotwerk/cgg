@@ -1196,6 +1196,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         }
         cgg_lang::plugins::r::expand_source_dirs(&mut r_facts);
         cgg_lang::plugins::r::settle_packages(&mut r_facts, &tree_files);
+        cgg_lang::plugins::r::drop_undefined(&mut r_facts);
     }
     // Apex names are case-insensitive: each takes its declaration's
     // spelling.
@@ -1612,7 +1613,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             .par_iter_mut()
             .for_each(cgg_resolve::js_objects::settle);
     }
-    cgg_resolve::r_packages::settle(&mut all_facts);
+    cgg_resolve::r_packages::settle(&mut all_facts, opts.fanout_cap as usize);
     cgg_resolve::julia_modules::settle(&mut all_facts);
     cgg_resolve::ocaml_modules::settle(&mut all_facts);
     {
