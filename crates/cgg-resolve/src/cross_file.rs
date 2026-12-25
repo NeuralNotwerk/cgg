@@ -15242,9 +15242,13 @@ fn try_resolve_ref(
     }
     // WS34: F# `Mod.f` through the module path the file can see.
     if lang == "fsharp"
-        && let Some((cids, certain)) = libix.resolve_fsharp(caller_file, r)
+        && let Some((cids, certain, extension)) = libix.resolve_fsharp(caller_file, r)
     {
         *module_certain = certain;
+        // Two extensions of one type are no copies of each other.
+        if extension {
+            return Some(cids);
+        }
         return Some(nearest_module_copy(graph, cids, caller_file));
     }
     // A bare F# name reaches the modules opened before it.

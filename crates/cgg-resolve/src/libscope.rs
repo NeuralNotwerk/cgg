@@ -2791,13 +2791,13 @@ impl<'a> LibIndex<'a> {
     /// and modules or its `open`s — and, for a type's static member,
     /// `T.M`. `None` when no in-tree module of that path declares `f`,
     /// which leaves the call to the ordinary steps (a library module such
-    /// as `List` or `Seq` stays external). The flag says the answer is
-    /// certain.
+    /// as `List` or `Seq` stays external). The flags say the answer is
+    /// certain, and that it is a member an extension adds.
     pub(crate) fn resolve_fsharp(
         &self,
         caller_file: FileId,
         r: &RefRecord,
-    ) -> Option<(Vec<CallableId>, bool)> {
+    ) -> Option<(Vec<CallableId>, bool, bool)> {
         let rh = r.receiver_hint.trim();
         if rh.is_empty()
             || r.typed_receiver
@@ -2810,7 +2810,13 @@ impl<'a> LibIndex<'a> {
         }
         let named = self.fs_names.get(&r.name)?;
         self.fs_through(caller_file, rh, r.site_byte, named)
-            .map(|at| (at.ids.clone(), at.ids.len() == 1 && !at.extension))
+            .map(|at| {
+                (
+                    at.ids.clone(),
+                    at.ids.len() == 1 && !at.extension,
+                    at.extension,
+                )
+            })
     }
 
     /// Of the callables of one name, `named`, those the module path `path`

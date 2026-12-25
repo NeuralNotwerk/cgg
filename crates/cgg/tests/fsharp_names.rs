@@ -254,6 +254,29 @@ fn a_module_two_projects_declare_is_the_callers_own_copy() {
     assert_eq!(targets(&files, "T.q"), ["A medium", "B medium"]);
 }
 
+#[test]
+fn two_extensions_of_one_type_are_not_copies() {
+    let files = [
+        (
+            "lib/T.fs",
+            "namespace L\ntype T() =\n    member _.A() = 1\n",
+        ),
+        (
+            "app/X/E.fs",
+            "module EX\nopen L\ntype T with\n    static member from(x: int) = x\n",
+        ),
+        (
+            "app/Y/E.fs",
+            "module EY\nopen L\ntype T with\n    static member from(x: string) = x\n",
+        ),
+        (
+            "app/Y/sub/U.fs",
+            "module U\nopen L\nopen EX\nopen EY\nlet r () = T.from 1\n",
+        ),
+    ];
+    assert_eq!(targets(&files, "U.r"), ["X medium", "Y medium"]);
+}
+
 /// The callables a rule enters.
 fn entered(src: &str, rule: &str) -> BTreeSet<String> {
     let doc = run(&[("A.fs", src)], &["-t", "json"]);
