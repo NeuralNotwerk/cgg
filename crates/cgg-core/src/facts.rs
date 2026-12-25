@@ -910,7 +910,7 @@ pub struct FieldValue {
 
 /// The modules a Julia file declares and the files it includes
 /// ([`FileFacts::julia_scopes`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct JuliaScopes {
     /// In source order, so an enclosing module comes first.
     pub modules: Vec<JuliaModule>,
@@ -925,6 +925,28 @@ pub struct JuliaScopes {
     /// around it exports as well.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reexports: Vec<(u32, u32)>,
+    /// The `struct`s and `abstract type`s of the file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<JuliaType>,
+    /// The functions declared without a method (`function f end`), and
+    /// where: other modules add the methods.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generics: Vec<(String, u32)>,
+    /// What each definition of the file takes, in source order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub methods: Vec<JuliaMethod>,
+    /// What each call of the file passes, by where it is written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<JuliaCall>,
+    /// Uses of macros (`@m x`) and of operators that are not Base's
+    /// (`a ⊕ b`): references only when the tree defines the name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deferred: Vec<RefRecord>,
+    /// Definitions written by their bare name that add a method to a
+    /// function of a module outside the tree (`import Base: show`, then
+    /// `show(io, x::T) = …`): the start byte and that module.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extends: Vec<(u32, String)>,
 }
 
 /// `module M … end` in a Julia file.
@@ -933,6 +955,62 @@ pub struct JuliaModule {
     pub name: String,
     pub start_byte: u32,
     pub end_byte: u32,
+}
+
+/// `struct T <: S … end` or `abstract type T <: S end` in a Julia file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JuliaType {
+    pub name: String,
+    pub start_byte: u32,
+    pub is_abstract: bool,
+    /// The supertype's last name; empty when none is written.
+    pub parent: String,
+    /// How many arguments the constructor Julia writes takes: one per
+    /// field. `None` when the fields could not all be read.
+    pub fields: Option<u32>,
+    /// It declares a constructor itself, and so gets none from Julia.
+    pub inner_constructor: bool,
+    /// `@kwdef`: it can be built from keyword arguments alone.
+    pub keywords: bool,
+}
+
+/// What a Julia method takes ([`JuliaScopes::methods`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JuliaMethod {
+    pub start_byte: u32,
+    /// The positional arguments it needs, and the most it takes (`None`
+    /// with a varargs parameter). Keyword arguments choose no method.
+    pub required: u32,
+    pub max: Option<u32>,
+    /// The declared type of each positional parameter, as written; empty
+    /// for one with none.
+    pub types: Vec<String>,
+    /// Written `T{X}(…)`: only a call that names the parameters reaches it.
+    pub braces: bool,
+    /// `(m::T)(x) = …`: the type whose values are called.
+    pub called_type: String,
+}
+
+/// What a Julia call passes ([`JuliaScopes::calls`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JuliaCall {
+    /// The site byte of its reference.
+    pub site_byte: u32,
+    /// The callee is itself a call (`T(1)(x)`), not a name: another call
+    /// starts at the same byte.
+    pub computed: bool,
+    /// The positional arguments, a `do` block's function included.
+    pub args: u32,
+    /// There may be more (`f(xs...)`).
+    pub open: bool,
+    /// Written `T{X}(…)`.
+    pub braces: bool,
+    /// The type of each argument whose type is certain, empty for the
+    /// others; empty when none is.
+    pub types: Vec<String>,
+    /// The type of the value called, when it is one: a parameter declared
+    /// `m::T`, a local set once to `T(…)`, or `T(…)` itself.
+    pub callee_type: String,
 }
 
 /// One thing an OCaml file binds, and where its name is in scope

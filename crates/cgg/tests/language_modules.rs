@@ -283,21 +283,24 @@ fn julia_includes_and_packages() {
         ),
         ("other/x.jl", "go(x) = 9\nz() = Router.go(1)\n"),
     ]);
-    expect(&g, "Pkg.start", &["router.jl:2 Router.go high"]);
-    expect(&g, "more", &["router.jl:3 Router.helper high"]);
-    expect(&g, "t", &["more.jl:1 more high"]);
-    expect(&g, "u", &["router.jl:2 Router.go high"]);
-    // The default constructor may be the one called.
-    expect(&g, "v", &["more.jl:3 T medium"]);
+    expect(&g, "Pkg.start", &["router.jl:2 Pkg.Router.go high"]);
+    expect(&g, "Pkg.more", &["router.jl:3 Pkg.Router.helper high"]);
+    expect(&g, "t", &["more.jl:1 Pkg.more high"]);
+    expect(&g, "u", &["router.jl:2 Pkg.Router.go high"]);
+    // The constructor Julia writes for `T` takes no argument.
+    expect(&g, "v", &["more.jl:3 Pkg.T high"]);
     // Two methods of one function.
     expect(
         &g,
         "w",
-        &["more.jl:4 added medium", "runtests.jl:5 Pkg.added medium"],
+        &[
+            "more.jl:4 Pkg.added medium",
+            "runtests.jl:5 Pkg.added medium",
+        ],
     );
     expect(&g, "z", &[]);
     // `Pkg` is not a name inside `Router`.
-    expect(&g, "Router.back", &[]);
+    expect(&g, "Pkg.Router.back", &[]);
 }
 
 #[test]
@@ -334,7 +337,7 @@ end
         ("other/oth.jl", "module Oth\nhid() = 9\nend\n"),
     ]);
     // The module's own function, in whichever file.
-    expect(&g, "subf", &["Foo.jl:5 Foo.hid high"]);
+    expect(&g, "Foo.subf", &["Foo.jl:5 Foo.hid high"]);
     expect(&g, "Foo.a", &["Foo.jl:5 Foo.hid high"]);
     // A submodule sees nothing of the module around it.
     expect(&g, "Foo.In.k", &["Foo.jl:7 Foo.In.hid high"]);
@@ -422,7 +425,8 @@ fn julia_methods_of_one_function_are_all_reached() {
         ("b.jl", &more),
     ]);
     let reached = calls(&g, "A.size_of");
-    assert_eq!(reached.len(), 7, "{reached:?}");
+    // All that take two arguments, more than `--fanout-cap`.
+    assert_eq!(reached.len(), 6, "{reached:?}");
     assert!(reached.iter().all(|c| c.ends_with("medium")), "{reached:?}");
 }
 
