@@ -351,8 +351,20 @@ impl<'a> KtWalker<'a, '_> {
                 self.bases.push(object_bases.clone());
                 if !name.is_empty() {
                     self.scope.push(name);
+                    let before = self.facts.references.len();
                     self.walk_children(node);
                     self.record_object_initializer(node, &object_bases);
+                    // An object with no initializer of its own, inside a
+                    // class: the call would be read as the class's.
+                    if self.initializer_calls || !inside_a_class(node) {
+                        let mut c = node.walk();
+                        let call = node
+                            .children(&mut c)
+                            .find_map(|s| self.super_construction(s));
+                        if let Some(call) = call {
+                            self.facts.references.insert(before, call);
+                        }
+                    }
                     self.scope.pop();
                 } else {
                     self.walk_children(node);
@@ -421,6 +433,14 @@ impl<'a> KtWalker<'a, '_> {
             "type_alias" => {
                 self.record_type_alias(node);
                 return;
+            }
+            // An object's is recorded with the object.
+            "delegation_specifier"
+                if node
+                    .parent()
+                    .is_none_or(|p| p.kind() != "object_declaration") =>
+            {
+                self.facts.references.extend(self.super_construction(node));
             }
             "call_expression" => {
                 self.record_call(node);
@@ -793,6 +813,27 @@ impl<'a> KtWalker<'a, '_> {
                 }
             }
         }
+    }
+
+    /// `class Mid : Base(1)`, `object : Base() { … }`: the call of the
+    /// superclass's constructor `spec` is, when written with arguments.
+    fn super_construction(&self, spec: Node) -> Option<RefRecord> {
+        let call = spec
+            .named_child(0)
+            .filter(|_| spec.kind() == "delegation_specifier")
+            .filter(|c| c.kind() == "constructor_invocation")?;
+        let ty = call.named_child(0).filter(|t| t.kind() == "user_type")?;
+        let written = collapse_ws(self.text(ty));
+        let path = written.split('<').next().unwrap_or(&written).trim();
+        let (recv, name) = path.rsplit_once('.').unwrap_or(("", path));
+        (!name.is_empty()).then(|| RefRecord {
+            name: name.to_string(),
+            receiver_hint: recv.to_string(),
+            site_line: (call.start_position().row as u32) + 1,
+            site_byte: call.start_byte() as u32,
+            arity: arguments_arity(call),
+            ..Default::default()
+        })
     }
 
     fn record_call(&mut self, node: Node) {
@@ -1520,6 +1561,12 @@ pub(crate) fn misparsed_object<'t>(
         .filter(|(n, _)| !n.is_empty())
 }
 
+/// Whether `node` is written inside a class's declaration.
+fn inside_a_class(node: Node) -> bool {
+    std::iter::successors(node.parent(), |n| n.parent())
+        .any(|n| n.kind() == "class_declaration")
+}
+
 /// A call's argument count: its value arguments (named ones too) plus a
 /// trailing lambda (`g(1) { … }` is two). `None` with a spread (`*xs`),
 /// whose count the source does not show.
@@ -1527,8 +1574,13 @@ fn call_arity(call: Node) -> Option<u32> {
     let suffix = call
         .named_children(&mut call.walk())
         .find(|c| c.kind() == "call_suffix")?;
+    arguments_arity(suffix)
+}
+
+/// [`call_arity`] of the node holding the arguments.
+fn arguments_arity(args: Node) -> Option<u32> {
     let mut n = 0u32;
-    for part in suffix.named_children(&mut suffix.walk()) {
+    for part in args.named_children(&mut args.walk()) {
         match part.kind() {
             "value_arguments" => {
                 for a in part.named_children(&mut part.walk()) {

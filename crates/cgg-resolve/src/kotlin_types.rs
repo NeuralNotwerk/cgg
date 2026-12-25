@@ -86,6 +86,13 @@ struct Declared<'a> {
     nested: HashSet<&'a str>,
     /// The paths of Kotlin's `class`es, interfaces left out.
     classes: HashSet<&'a str>,
+    /// Those declared `inner`.
+    inner: HashSet<&'a str>,
+    /// The names of the functions classes declare.
+    method_names: HashSet<&'a str>,
+    /// The names of the properties and constructor parameters some class
+    /// declares of a function type, or of one it writes by an alias's name.
+    callable_values: HashSet<&'a str>,
 }
 
 /// What a reading was of: a call written in the source, by address, or the
@@ -143,6 +150,33 @@ enum LambdaReceiver {
     Unknown,
 }
 
+/// Whether the type `ty`, as written, is a function's: `(A) -> B`,
+/// `suspend T.() -> B`, `((A) -> B)?`, but not `List<() -> B>`.
+fn is_function_type(ty: &str) -> bool {
+    let mut depth = 0i32;
+    let mut before = ' ';
+    for c in ty.chars() {
+        match c {
+            '>' if before == '-' => {
+                if depth == 0 {
+                    return true;
+                }
+            }
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            _ => {}
+        }
+        before = c;
+    }
+    false
+}
+
+/// Whether `target`, what [`KotlinNames::aliases`] keeps of an aliased
+/// type, is what is left of a function type: nothing before its `(`.
+fn is_function_alias(target: &str) -> bool {
+    matches!(target, "" | "suspend")
+}
+
 fn is_type_name(name: &str) -> bool {
     name.rsplit('.')
         .next()
@@ -164,7 +198,16 @@ impl<'a> Declared<'a> {
             overloaded: HashSet::new(),
             nested: HashSet::new(),
             classes: HashSet::new(),
+            inner: HashSet::new(),
+            method_names: HashSet::new(),
+            callable_values: HashSet::new(),
         };
+        let function_aliases: HashSet<&str> = names
+            .aliases
+            .iter()
+            .filter(|(_, (_, target))| is_function_alias(target))
+            .filter_map(|(path, _)| path.rsplit('.').next())
+            .collect();
         for path in names.classes.keys() {
             if let Some((owner, name)) = path.rsplit_once('.')
                 && names.classes.contains_key(owner)
@@ -188,6 +231,12 @@ impl<'a> Declared<'a> {
                         .any(|w| w == "interface")
                 {
                     t.classes.insert(d.qualified_name.as_str());
+                    if d.signature_hint
+                        .split_once("class ")
+                        .is_some_and(|(m, _)| m.split_whitespace().any(|w| w == "inner"))
+                    {
+                        t.inner.insert(d.qualified_name.as_str());
+                    }
                 }
                 if d.variant == DefVariant::Constructor
                     || f.local_functions.contains_key(&d.start_byte)
@@ -210,6 +259,7 @@ impl<'a> Declared<'a> {
                     .strip_suffix(name)
                     .map_or("", |o| o.trim_end_matches('.'));
                 if names.classes.contains_key(owner) {
+                    t.method_names.insert(name);
                     t.members
                         .entry(owner)
                         .or_default()
@@ -224,6 +274,14 @@ impl<'a> Declared<'a> {
                 }
             }
             for (i, v) in f.kotlin.iter().flat_map(|k| k.values.iter().enumerate()) {
+                if matches!(v.kind, KtValueKind::Property | KtValueKind::CtorParam)
+                    && (v.init == KtExpr::Lambda
+                        || is_function_type(&v.ty)
+                        || function_aliases
+                            .contains(v.ty.rsplit('.').next().unwrap_or("").trim()))
+                {
+                    t.callable_values.insert(v.name.as_str());
+                }
                 match v.kind {
                     KtValueKind::Property => {
                         t.properties
@@ -1308,6 +1366,8 @@ enum Found {
     Settled,
     /// A check may have narrowed its receiver.
     Narrowed,
+    /// It is a bare call of a property of a function type.
+    CallsValue,
     /// Its arguments rule out these overloads.
     Rejected(Vec<(cgg_core::ids::FileId, u32)>),
 }
@@ -1357,6 +1417,9 @@ pub fn settle(all_facts: &mut [FileFacts]) {
                     r.kotlin.get_or_insert_default().outside = Some(ty);
                 }
                 Found::Settled => r.loose_self = false,
+                Found::CallsValue => {
+                    r.kotlin.get_or_insert_default().calls_value = true;
+                }
                 Found::Rejected(of) => r.kotlin.get_or_insert_default().rejected = of,
                 Found::Narrowed => r.kotlin.get_or_insert_default().narrowed = true,
             }
@@ -1400,9 +1463,16 @@ impl Types<'_, '_> {
             }
             let bare = r.receiver_hint.is_empty() && !r.dot_call;
             if bare || r.implicit_receiver {
-                if r.loose_self
-                    && let Some(found) = self.in_lambda(fi, r)
+                let found = r.loose_self.then(|| self.in_lambda(fi, r)).flatten();
+                let on_receiver =
+                    matches!(found, Some(Found::Receiver(_) | Found::OnOutside(_)));
+                if bare
+                    && !on_receiver
+                    && self.callable_values.contains(r.name.as_str())
+                    && self.calls_value(fi, r, r.loose_self && found.is_none())
                 {
+                    out.push((i, Found::CallsValue));
+                } else if let Some(found) = found {
                     out.push((i, found));
                 }
                 continue;
@@ -1659,6 +1729,13 @@ impl Types<'_, '_> {
                     }
                 };
                 v.is_none_or(|v| {
+                    // A type written by the name of one some class nests:
+                    // which it is takes the scopes around it.
+                    let ty = self.value(v).ty.split(['<', '?', ' ']).next();
+                    let ty = ty.and_then(|t| t.rsplit('.').next());
+                    if ty.is_some_and(|t| self.nested.contains(t)) {
+                        return true;
+                    }
                     let constructed = matches!(&self.value(v).init,
                         KtExpr::Call(c) if matches!(&c.callee,
                             KtExpr::Name(f) if is_type_name(f)));
@@ -1667,6 +1744,90 @@ impl Types<'_, '_> {
             }
             // `a.b.C.f()`, `Foo.f()`: a path.
             _ => !dotted(e).is_some_and(|p| is_type_name(&p)),
+        }
+    }
+
+    /// Whether the bare call `r` calls a property (or, in the class's own
+    /// body, a constructor parameter) of a function type: the nearest scope
+    /// that has the name has it as one. `open`: a lambda around the call
+    /// may run against a receiver not known.
+    fn calls_value(&self, fi: usize, r: &cgg_core::RefRecord, open: bool) -> bool {
+        let name = r.name.as_str();
+        let at = self.place(fi, r.site_byte, "", DEPTH);
+        if let Some(local) = self.local(at, name) {
+            return local.is_some_and(|i| {
+                let v = self.value((fi, i));
+                v.kind == KtValueKind::CtorParam && self.holds_function((fi, i))
+            });
+        }
+        let nearer = self.scopes(fi).local_functions.get(name);
+        if nearer
+            .into_iter()
+            .flatten()
+            .any(|(s, e, _)| *s <= r.site_byte && r.site_byte < *e)
+        {
+            return false;
+        }
+        // An object expression's supertypes are not read here.
+        let id = self.facts[fi].file;
+        let expression = at.def.is_some_and(|d| {
+            let start = self.def((fi, d)).start_byte;
+            self.names.expression_bases.contains_key(&(id, start))
+        });
+        if (open || expression)
+            && (self.method_names.contains(name) || self.extensions.contains_key(name))
+        {
+            return false;
+        }
+        let extended = match at.def.and_then(|_| self.this(at)).map(|v| v.ty) {
+            Some(Named::Class(c)) if c != at.around => Some(c),
+            _ => None,
+        };
+        let mut up = extended.as_deref().or(Some(at.around));
+        let mut on_receiver = extended.is_some();
+        while let Some(c) = up.filter(|c| !c.is_empty()) {
+            let found = self.inherited(c, |k| {
+                let method = self.members.get(k).is_some_and(|m| m.contains_key(name));
+                let values = self.properties.get(k).and_then(|p| p.get(name));
+                (method || values.is_some()).then(|| {
+                    !method
+                        && values.is_some_and(|vs| {
+                            vs.iter().all(|&v| {
+                                (k == c && !on_receiver || !self.value(v).private)
+                                    && self.holds_function(v)
+                            })
+                        })
+                })
+            });
+            if let Some(found) = found {
+                return found;
+            }
+            up = if std::mem::take(&mut on_receiver) {
+                Some(at.around)
+            } else if self.inner.contains(c) {
+                self.names.class_above(c)
+            } else {
+                // Of what is around it a class that is not `inner` sees
+                // companions only.
+                None
+            };
+        }
+        false
+    }
+
+    /// Whether the value at `at` is declared of a function type, or given
+    /// a lambda.
+    fn holds_function(&self, at: At) -> bool {
+        let v = self.value(at);
+        if v.ty.is_empty() {
+            return v.init == KtExpr::Lambda;
+        }
+        is_function_type(&v.ty) || {
+            let id = self.facts[at.0].file;
+            self.names
+                .path_of(id, &v.owner, v.ty.trim())
+                .and_then(|p| self.names.aliases.get(&p))
+                .is_some_and(|(_, target)| is_function_alias(target))
         }
     }
 

@@ -578,14 +578,15 @@ impl MemberReach {
             return container.is_none_or(|t| t.start_byte <= site && site < t.end_byte);
         }
         // A definition nested in the calling one is in its lexical scope,
-        // whatever its qualified name says. A Scala constructor spans its
-        // class: what a type nested in the class declares is not in the
-        // class's scope.
+        // whatever its qualified name says. A Scala or Kotlin constructor
+        // spans its class: what a type nested in the class declares is not
+        // in the class's scope.
         if callers.iter().any(|c| {
             c.start_byte <= d.start_byte
                 && d.end_byte <= c.end_byte
                 && !c.is_object_initializer()
-                && !(facts.language == "scala" && c.variant == DefVariant::Constructor)
+                && !(matches!(facts.language.as_str(), "scala" | "kotlin")
+                    && c.variant == DefVariant::Constructor)
         }) {
             return true;
         }
@@ -664,6 +665,11 @@ impl MemberReach {
             let qn = strip_anon(&c.qualified_name);
             if let Some((p, _)) = crate::names::split_last_segment(&qn) {
                 own_paths.push(p.to_string());
+            }
+            // A Kotlin constructor is recorded under its class's own path.
+            if facts.language == "kotlin" && c.variant == DefVariant::Constructor {
+                enclosing.push(bare_type_name(&qn).to_string());
+                own_paths.push(qn.clone());
             }
             let mut cut = qn.as_str();
             while let Some((prefix, _)) = crate::names::split_last_segment(cut) {
@@ -1888,7 +1894,10 @@ pub fn link_file_in(
         // function — still is (WS14).
         let mut shadowed_by_local = false;
         let c_family = matches!(facts.language.as_str(), "c" | "cpp" | "objc");
-        if locals.shadows_bare_call(rref)
+        if crate::scope::calls_kotlin_value(rref) {
+            shadowed_by_local = !candidates.is_empty();
+            candidates.clear();
+        } else if locals.shadows_bare_call(rref)
             && let Some(binding) = locals.binding_decl_at(&rref.name, rref.site_byte)
         {
             let (ls, le, decl) = (binding.start, binding.end, binding.decl);

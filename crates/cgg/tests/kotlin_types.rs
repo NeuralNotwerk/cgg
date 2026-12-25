@@ -658,7 +658,7 @@ class T {
     }
     only(&es, "q.Runs.<clinit>", "shut", &["p.Door.shut high"]);
     only(&es, "q.Runs.a", "shut", &["p.Door.shut high"]);
-    only(&es, "q.Runs.b", "hook", &["q.hook medium"]);
+    only(&es, "q.Runs.b", "hook", &[]);
     only(&es, "q.T.e", "hook", &["q.hook high"]);
 }
 
@@ -825,4 +825,191 @@ fn graph_dead(files: &[(&str, &str)]) -> String {
         out.push('\n');
     }
     out
+}
+
+/// A bare call sees the members of the classes around it and what they
+/// inherit, not those of a class nested in one.
+#[test]
+fn a_bare_call_reaches_no_member_of_a_nested_class() {
+    let doc = graph(
+        &[
+            (
+                "a/Join.kt",
+                r##"package a
+class Join(val a: Int) : Plan() {
+  val first = own()
+  init { shared() }
+  fun exec() = metrics()
+  fun lost() = only()
+  fun own() = 1
+  class Manager { fun metrics() = 2 ; fun only() = 3 ; fun up() = shared() }
+  object Reg { fun only() = 4 }
+  inner class In { fun out() = own() }
+  companion object { fun shared() = 5 }
+}
+"##,
+            ),
+            (
+                "a/Plan.kt",
+                "package a\nopen class Plan { fun metrics() = 1 }\n",
+            ),
+        ],
+        &[],
+    );
+    let es = edges(&doc);
+    only(&es, "a.Join.exec", "metrics", &["a.Plan.metrics high"]);
+    only(&es, "a.Join.lost", "only", &[]);
+    only(&es, "a.Join", "own", &["a.Join.own high"]);
+    only(&es, "a.Join", "shared", &["a.Join.shared high"]);
+    only(&es, "a.Join.Manager.up", "shared", &["a.Join.shared high"]);
+    only(&es, "a.Join.In.out", "own", &["a.Join.own high"]);
+}
+
+/// A property of a function type is what a bare call of its name calls,
+/// before a function declared further out; a method of the class, a
+/// property of another type and one out of scope hide nothing.
+#[test]
+fn a_property_of_a_function_type_hides_an_outer_function() {
+    let doc = graph(
+        &[(
+            "c/A.kt",
+            r##"package c
+typealias Handler = suspend (Int) -> Unit
+class A(val hook: () -> Unit) { fun run() { hook() } }
+class B(hook: () -> Unit) { init { hook() } ; fun late() { hook() } }
+class C { var hook: ((Int) -> Unit)? = null ; fun run() { hook(1) } }
+class D(val hook: Handler) { suspend fun run() { launch { hook(1) } } }
+open class E(val hook: () -> Unit)
+class F : E({}) { fun run() { hook() } }
+class G(val hook: () -> Unit) {
+  inner class In { fun run() { hook() } }
+  class Nested { fun run() { hook() } }
+}
+class H(val poke: () -> Unit) { fun poke() {} ; fun run() { poke() } }
+class I(val hook: List<() -> Unit>) { fun run() { hook() } }
+class J { fun run() { hook() } }
+fun A.ext() { hook() }
+fun hook() {}
+"##,
+        )],
+        &[],
+    );
+    let es = edges(&doc);
+    for caller in [
+        "c.A.run",
+        "c.B",
+        "c.C.run",
+        "c.D.run",
+        "c.F.run",
+        "c.G.In.run",
+        "c.ext",
+    ] {
+        only(&es, caller, "hook", &[]);
+    }
+    for caller in ["c.G.Nested.run", "c.I.run", "c.B.late"] {
+        only(&es, caller, "hook", &["c.hook high"]);
+    }
+    only(&es, "c.H.run", "poke", &["c.H.poke high"]);
+    only(&es, "c.J.run", "hook", &["c.hook high"]);
+}
+
+/// A declared type is the class in scope of its name, or Kotlin's own when
+/// none is: a class nested elsewhere is neither.
+#[test]
+fn a_built_in_type_is_no_nested_class_of_its_name() {
+    let doc = graph(
+        &[
+            (
+                "a/T.kt",
+                r##"package a
+class T {
+  class Iterator { fun raw() {} }
+  class Result { fun raw() {} }
+  class Entry { fun raw() {} }
+  fun own(i: Iterator, r: Result, e: Entry) { i.raw() ; r.raw() ; e.raw() }
+}
+class U { fun path(e: T.Entry) { e.raw() } }
+open class V { class Result { fun raw() {} } }
+class W : V() { fun inherited(r: Result) { r.raw() } }
+"##,
+            ),
+            (
+                "b/F.kt",
+                r##"package b
+fun i(x: Iterator<Int>) { x.raw() }
+fun r(x: Result<Int>?) { x!!.raw() }
+fun e(x: Map.Entry<Int, Int>) { x.raw() }
+class P(val held: Iterator<Int>) { fun q() { held.raw() } }
+"##,
+            ),
+            (
+                "c/I.kt",
+                r##"package c
+import a.T.Result
+import a.T.*
+fun named(r: Result) { r.raw() }
+fun star(i: Iterator) { i.raw() }
+"##,
+            ),
+        ],
+        &[],
+    );
+    let es = edges(&doc);
+    only(
+        &es,
+        "a.T.own",
+        "raw",
+        &[
+            "a.T.Entry.raw high",
+            "a.T.Iterator.raw high",
+            "a.T.Result.raw high",
+        ],
+    );
+    only(&es, "a.U.path", "raw", &["a.T.Entry.raw high"]);
+    only(&es, "a.W.inherited", "raw", &["a.V.Result.raw high"]);
+    only(&es, "c.named", "raw", &["a.T.Result.raw high"]);
+    only(&es, "c.star", "raw", &["a.T.Iterator.raw high"]);
+    for caller in ["b.i", "b.r", "b.e", "b.P.q"] {
+        only(&es, caller, "raw", &[]);
+    }
+}
+
+/// `class Mid : Base()` and `object : Base() {}` call the constructor of
+/// `Base`; an `object` in a class body is not the class's own call.
+#[test]
+fn a_superclass_written_with_arguments_is_constructed() {
+    let files: &[(&str, &str)] = &[
+        (
+            "a/Base.kt",
+            r##"package a
+open class Base(val n: Int)
+open class Anon<T>
+open class Top
+sealed class State { object Load : State() ; class Bad : State() }
+interface Port
+"##,
+        ),
+        (
+            "b/Mid.kt",
+            r##"package b
+import a.Anon
+import a.Port
+import a.State
+import a.Top
+class Base : a.Base(size()), Port
+fun size() = 1
+fun main() { Base() ; State.Bad() ; object : Anon<Int>() {} }
+object O : Top()
+"##,
+        ),
+    ];
+    let es = edges(&graph(files, &[]));
+    only(&es, "b.Base", "Base", &["a.Base high"]);
+    only(&es, "b.main", "Anon", &["a.Anon high"]);
+    only(&es, "a.State.Bad", "State", &["a.State high"]);
+    only(&es, "a.State", "State", &[]);
+    let dead = graph_dead(files);
+    for t in ["a.Base", "a.Anon", "a.Top", "a.State\""] {
+        assert!(!dead.contains(t), "{t}: {dead}");
+    }
 }

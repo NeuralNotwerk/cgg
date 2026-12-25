@@ -687,7 +687,9 @@ pub fn kotlin_builtin_is(ty: &str, sup: &str) -> Option<bool> {
 
 /// Whether `name` is a type every Kotlin file names without an import.
 pub fn kotlin_default_type(name: &str) -> bool {
-    KOTLIN_VALUE_TYPES.contains(&name) || KOTLIN_DEFAULT.contains(&name)
+    KOTLIN_VALUE_TYPES.contains(&name)
+        || KOTLIN_DEFAULT.contains(&name)
+        || matches!(name, "Result" | "Sequence")
 }
 
 /// Whether `language` makes `name` (a type or annotation, its last
