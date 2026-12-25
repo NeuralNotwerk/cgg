@@ -2698,13 +2698,26 @@ pub const FORTRAN_PROGRAM_ATTR: &str = "program";
 /// can connect to it, so it is what a simulation starts from.
 pub const HDL_TESTBENCH_ATTR: &str = "testbench";
 
-/// An Erlang module others implement: its name and the functions they
-/// must have (`-callback handle(term()) -> ok.`, or the list an older
-/// module's `behaviour_info(callbacks)` returns), as name and arity.
+/// What an Erlang file declares about other modules.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErlangFacts {
     pub module: String,
+    /// The functions a module implementing this one must have (`-callback
+    /// handle(term()) -> ok.`, or the list an older module's
+    /// `behaviour_info(callbacks)` returns), as name and arity.
     pub callbacks: Vec<(String, u32)>,
+    pub imports: Vec<ErlangImport>,
+}
+
+/// One `-import(m, [f/1, g/2]).`
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErlangImport {
+    /// The `site_byte` of its import record.
+    pub site_byte: u32,
+    pub functions: Vec<(String, u32)>,
+    /// Every entry was read (none is a macro), so what `functions` does
+    /// not hold is not imported.
+    pub complete: bool,
 }
 
 /// The declarations of one VHDL file, for `cgg_resolve::vhdl`. Names are in

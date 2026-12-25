@@ -1938,7 +1938,11 @@ fn behaviour_callbacks(
     seen: &mut HashSet<CallableId>,
 ) {
     let mut declared: HashMap<&str, HashSet<(&str, u32)>> = HashMap::new();
-    for e in facts.iter().filter_map(|f| f.erlang.as_deref()) {
+    for e in facts
+        .iter()
+        .filter_map(|f| f.erlang.as_deref())
+        .filter(|e| !e.callbacks.is_empty())
+    {
         declared
             .entry(e.module.as_str())
             .or_default()

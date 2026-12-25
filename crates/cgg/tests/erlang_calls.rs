@@ -332,3 +332,68 @@ hf(X) -> X.
         set(&["hf@1 high", "imp:f@4 high"])
     );
 }
+
+/// The module a file imports from lends it the listed functions only, by
+/// name and arity.
+#[test]
+fn an_import_list_brings_only_what_it_names() {
+    let b = "-module(b).
+-export([imp/1, imp/2, other/1, round/1, map_get/2, get/2]).
+imp(X) -> X.
+imp(X, Y) -> {X, Y}.
+other(X) -> X.
+round(X) -> X.
+map_get(X, Y) -> {X, Y}.
+get(X, Y) -> {X, Y}.
+";
+    let z = "-module(z).
+-import(b, [imp/1]).
+-export([r/1, s/1]).
+r(X) -> imp(X, X), other(X), round(X), map_get(X, X), get(X).
+s(X) -> imp(X).
+";
+    let files = [("b.erl", b), ("z.erl", z)];
+    assert_eq!(callees(&files, "z:r", &[]), set(&[]));
+    assert_eq!(callees(&files, "z:s", &[]), set(&["b:imp@3 high"]));
+
+    // An empty list brings nothing; one holding a macro may bring more.
+    let empty = z.replace("[imp/1]", "[]");
+    let files = [("b.erl", b), ("z.erl", empty.as_str())];
+    assert_eq!(callees(&files, "z:s", &[]), set(&[]));
+    let open = z.replace("[imp/1]", "[imp/1, ?MORE/1]");
+    let files = [("b.erl", b), ("z.erl", open.as_str())];
+    assert!(callees(&files, "z:r", &[]).contains("b:other@5 medium"));
+}
+
+/// An included header's function is picked by arity, from the header the
+/// file includes.
+#[test]
+fn a_header_function_is_bound_by_arity() {
+    let files = [
+        (
+            "x/a.erl",
+            "-module(a).
+-include(\"h.hrl\").
+-import(b, [imp/1]).
+-export([r/1, s/1, t/1, u/1]).
+r(X) -> h(X).
+s(X) -> h(X, X).
+t(X) -> h(X, X, X).
+u(X) -> g(X, X).
+",
+        ),
+        ("x/h.hrl", "h(X) -> X.\nh(X, Y) -> {X, Y}.\n"),
+        (
+            "y/h.hrl",
+            "g(X, Y) -> {X, Y}.\n\nh(X, Y, Z) -> {X, Y, Z}.\n",
+        ),
+        (
+            "x/b.erl",
+            "-module(b).\n-export([imp/1, h/3]).\nimp(X) -> X.\nh(X, Y, Z) -> {X, Y, Z}.\n",
+        ),
+    ];
+    assert_eq!(callees(&files, "a:r", &[]), set(&["h@1 high"]));
+    assert_eq!(callees(&files, "a:s", &[]), set(&["h@2 high"]));
+    assert_eq!(callees(&files, "a:t", &[]), set(&[]));
+    assert_eq!(callees(&files, "a:u", &[]), set(&[]));
+}

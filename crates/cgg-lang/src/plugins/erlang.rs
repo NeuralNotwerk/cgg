@@ -253,13 +253,23 @@ impl<'a> ErlangWalker<'a> {
             // The functions the list names (`g/1`): a bare `g(…)` in this
             // module is `module_name:g`.
             let mut names: Vec<String> = Vec::new();
+            let mut functions: Vec<(String, u32)> = Vec::new();
+            let mut complete = !node.has_error();
             let mut stack = vec![node];
             while let Some(n) = stack.pop() {
                 if n.kind() == "fa" {
                     if let Some(a) =
                         n.child_by_field_name("fun").filter(|a| a.kind() == "atom")
                     {
-                        names.push(self.atom(a).to_string());
+                        let name = self.atom(a).to_string();
+                        if let Some(arity) = self.arity_of(n) {
+                            functions.push((name.clone(), arity));
+                        } else {
+                            complete = false;
+                        }
+                        names.push(name);
+                    } else {
+                        complete = false;
                     }
                     continue;
                 }
@@ -276,6 +286,11 @@ impl<'a> ErlangWalker<'a> {
                     names,
                 });
             }
+            self.erlang_facts().imports.push(cgg_core::ErlangImport {
+                site_byte: node.start_byte() as u32,
+                functions,
+                complete,
+            });
             self.facts.imports.push(ImportRecord {
                 scope: None,
                 kind: "import".to_string(),
@@ -530,10 +545,7 @@ impl<'a> ErlangWalker<'a> {
             Some(None)
         };
         if !callbacks.is_empty() {
-            self.facts.erlang = Some(Box::new(cgg_core::ErlangFacts {
-                module: self.module.clone(),
-                callbacks,
-            }));
+            self.erlang_facts().callbacks = callbacks;
         }
         // Modules first: a call in a replacement may go through one.
         for (name, _, body) in defines.iter().filter(|(_, p, _)| p.is_none()) {
@@ -643,6 +655,16 @@ impl ErlangWalker<'_> {
         fun.child_by_field_name("arity")
             .and_then(|a| a.child_by_field_name("value"))
             .and_then(|v| self.text(v).parse().ok())
+    }
+
+    fn erlang_facts(&mut self) -> &mut cgg_core::ErlangFacts {
+        let module = &self.module;
+        self.facts.erlang.get_or_insert_with(|| {
+            Box::new(cgg_core::ErlangFacts {
+                module: module.clone(),
+                ..Default::default()
+            })
+        })
     }
 
     fn push_value_ref(

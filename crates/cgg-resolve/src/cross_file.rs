@@ -3989,7 +3989,15 @@ pub fn resolve(
                                 } else {
                                     path
                                 };
-                                unqualified_prefixes.push(path.to_string());
+                                let erlang_list = facts
+                                    .erlang
+                                    .iter()
+                                    .flat_map(|e| &e.imports)
+                                    .find(|l| l.site_byte == imp.site_byte);
+                                // A list read in full brings no other name.
+                                if !erlang_list.is_some_and(|l| l.complete) {
+                                    unqualified_prefixes.push(path.to_string());
+                                }
                                 // A Haskell module imported without `as` is
                                 // named only by its full name (`A.B.f`), so
                                 // its last segment is no alias: it would
@@ -4002,18 +4010,14 @@ pub fn resolve(
                                         .insert(last.to_string(), path.to_string());
                                 }
                                 // Erlang `-import(m, [f/1])`: a bare `f(…)`
-                                // is `m:f`.
-                                if lang == "erlang" {
-                                    for list in facts.import_lists.iter().filter(|l| {
-                                        l.site_byte == imp.site_byte && l.path == path
-                                    }) {
-                                        for name in &list.names {
-                                            direct_imports
-                                                .entry(name.clone())
-                                                .or_default()
-                                                .push(format!("{path}:{name}"));
-                                        }
-                                    }
+                                // is `m:f`, and `f(…, …)` is not.
+                                for (name, arity) in
+                                    erlang_list.iter().flat_map(|l| &l.functions)
+                                {
+                                    direct_imports
+                                        .entry(name.clone())
+                                        .or_default()
+                                        .push(format!("{path}:{name}/{arity}"));
                                 }
                                 // Haskell `import Data.Map as M`: `M.f` too.
                                 // Several imports may share one alias
@@ -4202,6 +4206,16 @@ pub fn resolve(
                     module_files.push(m.replace('.', "/"));
                     module_files.push(m);
                 }
+            }
+            // Erlang: the headers whose functions are this file's.
+            if lang == "erlang" {
+                module_files.extend(
+                    include_visited
+                        .visited
+                        .keys()
+                        .filter_map(|f| graph.files.get(f))
+                        .map(|f| f.path.to_string_lossy().to_ascii_lowercase()),
+                );
             }
             module_files.sort();
             module_files.dedup();
@@ -15254,16 +15268,40 @@ fn try_resolve_ref(
     // A bare `f(…)` no function of the file answers is one an `-import`
     // list names, one an included header defines (read below), or a
     // built-in: never a function another module happens to have.
+    let brought = direct_imports.get(&r.name).filter(|_| lang == "erlang");
     let erlang_module = if lang != "erlang" {
         None
     } else if !r.receiver_hint.trim().is_empty() {
         Some(r.receiver_hint.trim())
-    } else if let Some(paths) = direct_imports.get(&r.name) {
-        paths
-            .iter()
-            .find_map(|p| p.strip_suffix(&format!(":{}", r.name)))
+    } else if let Some(m) = brought.into_iter().flatten().find_map(|p| {
+        let (path, arity) = p.rsplit_once('/')?;
+        r.arity
+            .is_none_or(|a| arity.parse() == Ok(a))
+            .then(|| path.strip_suffix(&format!(":{}", r.name)))?
+    }) {
+        Some(m)
+    } else if let Some(found) = brought
+        .and_then(|ps| Some((ps, by_simple.get(&(lang.to_string(), r.name.clone()))?)))
+        .map(|(ps, v)| {
+            let headers: Vec<CallableId> = v
+                .iter()
+                .copied()
+                .filter(|c| {
+                    graph
+                        .callables
+                        .get(c)
+                        .is_some_and(|n| ps.contains(&n.qualified_name))
+                })
+                .collect();
+            crate::intra_file::first_clause_per_arity(graph, &headers, r.arity)
+        })
+        .filter(|v| !v.is_empty())
+    {
+        // An included header's function of the call's arity.
+        return narrow_copies(graph, &found, caller_file, module_files, true)
+            .filter(|v| !v.is_empty());
     } else {
-        // An `-import` recorded without its list may name it.
+        // An `-import` whose list is not all read may name it.
         let listed = unqualified_prefixes
             .iter()
             .any(|m| by_qn.contains_key(&(lang.to_string(), format!("{m}:{}", r.name))));
