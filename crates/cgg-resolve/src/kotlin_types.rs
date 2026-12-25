@@ -1732,6 +1732,7 @@ impl Types<'_, '_> {
                     // A type written by the name of one some class nests:
                     // which it is takes the scopes around it.
                     let ty = self.value(v).ty.split(['<', '?', ' ']).next();
+                    let ty = ty.and_then(|t| t.rsplit('.').next());
                     if ty.is_some_and(|t| self.nested.contains(t)) {
                         return true;
                     }

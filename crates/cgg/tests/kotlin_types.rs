@@ -658,7 +658,7 @@ class T {
     }
     only(&es, "q.Runs.<clinit>", "shut", &["p.Door.shut high"]);
     only(&es, "q.Runs.a", "shut", &["p.Door.shut high"]);
-    only(&es, "q.Runs.b", "hook", &["q.hook medium"]);
+    only(&es, "q.Runs.b", "hook", &[]);
     only(&es, "q.T.e", "hook", &["q.hook high"]);
 }
 

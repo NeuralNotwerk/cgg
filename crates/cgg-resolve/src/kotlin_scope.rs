@@ -242,6 +242,12 @@ impl KotlinNames {
         let path = match self.files.get(&file)?.singles.get(head) {
             Some(p) if rest.is_empty() => p.clone(),
             Some(p) => format!("{p}.{rest}"),
+            // `Map.Entry`, where the tree declares no `Map` in scope.
+            None if matches!(name, "Map.Entry" | "MutableMap.MutableEntry")
+                && self.path_of(file, "", head).is_none() =>
+            {
+                format!("kotlin.collections.{name}")
+            }
             None if !rest.is_empty() && head.starts_with(char::is_lowercase) => {
                 name.to_string()
             }
