@@ -344,3 +344,112 @@ fn a_same_file_definition_wins_over_other_migrations() {
     let g = graph(tmp.path(), &[]);
     assert_eq!(callees(&g, "scaled"), pairs(&[("rank", "high")]));
 }
+
+#[test]
+fn a_bare_builtin_is_never_a_named_schemas_function() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "a.sql",
+        "CREATE FUNCTION app.count(a int) RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql;\n\
+         CREATE FUNCTION app.bare() RETURNS int AS $$ SELECT count(*) FROM t $$ LANGUAGE sql;\n\
+         CREATE FUNCTION app.named() RETURNS int AS $$ SELECT app.count(1) $$ LANGUAGE sql;\n",
+    );
+    let g = graph(tmp.path(), &[]);
+    assert_eq!(callees(&g, "app.bare"), pairs(&[]));
+    assert_eq!(callees(&g, "app.named"), pairs(&[("app.count", "high")]));
+}
+
+#[test]
+fn the_last_of_many_migrations_binds() {
+    let tmp = TempDir::new().unwrap();
+    let versions = |dir: &str, name: &dyn Fn(usize) -> String| {
+        for i in 1..=7 {
+            let params: Vec<String> =
+                (1..=i).map(|n| format!("p{n} int DEFAULT 1")).collect();
+            write(
+                tmp.path(),
+                &format!("{dir}/{}", name(i)),
+                &format!(
+                    "CREATE FUNCTION {dir}_f({}) RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql;\n",
+                    params.join(", ")
+                ),
+            );
+        }
+        write(
+            tmp.path(),
+            &format!("{dir}/caller.sql"),
+            &format!(
+                "CREATE FUNCTION {dir}_g() RETURNS int AS $$ SELECT {dir}_f(1) $$ LANGUAGE sql;\n"
+            ),
+        );
+    };
+    versions("m", &|i| format!("2020-0{i}-01_x/up.sql"));
+    versions("n", &|i| format!("part{}.sql", "x".repeat(i)));
+    write(
+        tmp.path(),
+        "app.py",
+        "import psycopg2\ndef run(cur):\n    cur.execute(\"SELECT m_f(1)\")\n",
+    );
+    let g = graph(tmp.path(), &[]);
+    let last = pairs(&[("m_f", "medium")]);
+    assert_eq!(callees(&g, "m_g"), last);
+    assert_eq!(callees(&g, "app.run"), last);
+    let dst: Vec<_> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let file = g["callables"][e["dst"].as_str().unwrap()]["file"].as_str();
+            g["files"][file.unwrap()]["path"].to_string()
+        })
+        .collect();
+    assert!(dst.iter().all(|p| p.contains("2020-07-01_x")), "{dst:?}");
+    // A statement of the third migration runs before the later ones.
+    write(tmp.path(), "m/2020-03-01_x/use.sql", "SELECT m_f(1);\n");
+    let scoped = graph(tmp.path(), &["--module-scope-calls"]);
+    let c = &scoped["callables"];
+    let bound: Vec<_> = scoped["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| c[e["src"].as_str().unwrap()]["simple_name"] == "<module>")
+        .map(|e| {
+            let file = c[e["dst"].as_str().unwrap()]["file"].as_str().unwrap();
+            let path = scoped["files"][file]["path"].as_str().unwrap();
+            path.replace('\\', "/")
+        })
+        .collect();
+    assert!(
+        matches!(&bound[..], [p] if p.ends_with("m/2020-03-01_x/up.sql")),
+        "{bound:?}"
+    );
+    // Names that give no order bind nothing.
+    assert_eq!(callees(&g, "n_g"), pairs(&[]));
+}
+
+#[test]
+fn a_bare_host_call_finds_another_schemas_routine_by_name_only() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "p.sql",
+        "CREATE PROCEDURE dbo.one AS SELECT 1\nGO\nCREATE PROCEDURE sales.two AS SELECT 1\nGO\n\
+         CREATE FUNCTION app.rows_of(a int) RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql;\n",
+    );
+    write(
+        tmp.path(),
+        "app.py",
+        "import psycopg2\ndef run(cur):\n    cur.callproc(\"one\")\n    \
+         cur.callproc(\"two\")\n    cur.execute(\"SELECT * FROM app.rows_of(1)\")\n",
+    );
+    let g = graph(tmp.path(), &[]);
+    assert_eq!(
+        callees(&g, "app.run"),
+        pairs(&[
+            ("app.rows_of", "high"),
+            ("dbo.one", "high"),
+            ("sales.two", "medium"),
+        ])
+    );
+}
