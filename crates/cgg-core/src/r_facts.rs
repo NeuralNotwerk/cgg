@@ -77,6 +77,8 @@ pub struct RField {
 pub struct RAlias {
     pub name: String,
     pub target: String,
+    /// Where it is written: `target` is what the name meant there.
+    pub site_byte: u32,
 }
 
 /// See the module.

@@ -430,9 +430,13 @@ impl<'a> Methods<'a> {
     }
 }
 
+/// Where a name stands: the file's place in its package's load order, and
+/// the byte.
+type At = (u32, u32);
+
 /// The names `g <- f` gives functions, by package root or, outside one, by
-/// file.
-type Aliases<'a> = HashMap<(&'a str, FileId), HashMap<&'a str, &'a str>>;
+/// file, each with where it is given.
+type Aliases<'a> = HashMap<(&'a str, FileId), HashMap<&'a str, (&'a str, At)>>;
 
 fn alias_scope(f: &FileFacts) -> (&str, FileId) {
     match root_of(f) {
@@ -445,13 +449,14 @@ fn aliases(facts: &[FileFacts]) -> Aliases<'_> {
     let mut out: Aliases<'_> = HashMap::new();
     let mut twice: HashSet<((&str, FileId), &str)> = HashSet::new();
     for f in facts {
+        let order = f.r_package.as_ref().and_then(|p| p.load_order).unwrap_or(0);
         for a in f.r.iter().flat_map(|r| &r.aliases) {
             let scope = alias_scope(f);
             if out
                 .entry(scope)
                 .or_default()
-                .insert(&a.name, &a.target)
-                .is_some_and(|t| t != a.target)
+                .insert(&a.name, (&a.target, (order, a.site_byte)))
+                .is_some()
             {
                 twice.insert((scope, &a.name));
             }
@@ -536,25 +541,34 @@ pub fn settle(facts: &mut [FileFacts], fanout_cap: usize) {
             let names = aliases.get(&alias_scope(f));
             // The functions of the name at the file's level, its package's
             // or those its helpers define.
-            let free = |name: &str, site: Option<u32>| -> (Vec<(FileId, u32)>, bool) {
-                let loaded = f.r_package.as_ref().is_some_and(|p| p.load_order.is_some());
+            // `before`: only what was assigned by then.
+            let loaded = f.r_package.as_ref().is_some_and(|p| p.load_order.is_some());
+            let free = |name: &str, before: Option<At>| -> (Vec<(FileId, u32)>, bool) {
+                let by_then = |all: Option<&Vec<Assigned>>| match (all, before) {
+                    (Some(all), Some(at)) => {
+                        let seen = all.iter().filter(|a| a.at < at).cloned().collect();
+                        in_force(Some(&seen))
+                    }
+                    (all, _) => in_force(all),
+                };
                 if !loaded && let Some(all) = own.get(name) {
-                    let before = |a: &&Assigned| site.is_none_or(|s| a.at.1 < s);
-                    let seen: Vec<Assigned> =
-                        all.iter().filter(before).cloned().collect();
-                    return in_force(Some(if seen.is_empty() { all } else { &seen }));
+                    return by_then(Some(all));
                 }
                 let Some(p) = &f.r_package else {
                     return (Vec::new(), false);
                 };
-                let mut got = (Vec::new(), false);
                 if !loaded {
-                    got = in_force(helpers.get(&(dir_of(f), name)));
+                    let got = in_force(helpers.get(&(dir_of(f), name)));
+                    if !got.0.is_empty() {
+                        return got;
+                    }
                 }
-                if got.0.is_empty() {
-                    got = in_force(package.get(&(p.root.as_str(), name)));
+                let of_package = package.get(&(p.root.as_str(), name));
+                if loaded {
+                    by_then(of_package)
+                } else {
+                    in_force(of_package)
                 }
-                got
             };
             let mut found: Vec<(usize, Answer)> = Vec::new();
             for (ri, r) in f.references.iter().enumerate() {
@@ -662,25 +676,30 @@ pub fn settle(facts: &mut [FileFacts], fanout_cap: usize) {
                     continue;
                 }
                 let top_level = !f.definitions.iter().any(|d| holds(d, r.site_byte));
-                let site = top_level.then_some(r.site_byte);
+                let site = (top_level && !loaded).then_some((0, r.site_byte));
                 let (mut defs, mut doubt) = free(name, site);
+                // Both a function and another's name: which came last, or
+                // under which condition, is not read.
+                doubt |= !defs.is_empty() && alias.is_some();
                 if defs.is_empty() {
-                    // Another name for a function, itself perhaps such.
                     let mut at = alias.copied();
                     for _ in 0..MAX_STEPS {
-                        let Some(target) = at else { break };
+                        let Some((target, given)) = at else { break };
                         (defs, doubt) = match target.split_once("::") {
                             Some((p, n)) => {
                                 let n = n.trim_start_matches(':');
                                 let root = roots.get(p).copied().unwrap_or("");
                                 in_force(package.get(&(root, n)))
                             }
-                            None => free(target, None),
+                            None => free(target, Some(given)),
                         };
                         if !defs.is_empty() {
                             break;
                         }
-                        at = names.and_then(|n| n.get(target)).copied();
+                        at = names
+                            .and_then(|n| n.get(target))
+                            .filter(|(_, earlier)| *earlier < given)
+                            .copied();
                     }
                 }
                 // Only a function some other function keeps to itself has

@@ -617,6 +617,7 @@ impl<'a> RWalker<'a> {
             self.r.aliases.push(RAlias {
                 name: name.to_string(),
                 target,
+                site_byte: value.start_byte() as u32,
             });
         }
     }

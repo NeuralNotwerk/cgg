@@ -38550,6 +38550,8 @@ mod tests {
                     | "apex-test"
                     // `#[interrupt]` comes from any HAL crate's re-export.
                     | "embedded-interrupt"
+                    // R runs the `.onLoad` of every package it loads.
+                    | "r-package-hooks"
             );
             assert!(
                 detectable || marker_is_the_evidence,
