@@ -572,7 +572,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Erlang | -include, -import | — | OTP modules; a function's clauses are one callable, `f/1` and `f/2` two; `apply`/`spawn` of a named function; macros defined in the same file | `.erl` `.hrl` |
 | Fortran | use module | — | Subroutines and functions | `.f90` `.f95` `.f03` `.f08` `.f` `.for` `.f77` `.ftn` `.fpp` |
 | Clojure | (ns :require ...) | — | defn/defmacro/deftype/defprotocol | `.clj` `.cljs` `.cljc` `.edn` |
-| Haskell | import | — | Top-level bindings | `.hs` `.lhs` |
+| Haskell | import lists, `hiding`, `qualified`/`as`, re-exports | class methods to their instances | Top-level, `let` and `where` bindings (equations as one), instance methods, calls in `hsx` and Shakespeare quasi-quotes | `.hs` `.lhs` |
 | OCaml | open, include, `Mod.f` paths, `module X = M` aliases, `dune` libraries | — | let/let rec, modules | `.ml` `.mli` |
 | PowerShell | Import-Module (lists too), `#Requires -Modules`, dot-source (`$PSScriptRoot\x.ps1` too), using, a manifest's `RootModule`/`NestedModules` | `[Foo]$x`, `[Foo]::new()`, `New-Object Foo`, class properties, casts | Cmdlets, classes, filters; names ignore case; `Set-Alias`/`New-Alias` at script level; `Export-ModuleMember`, `.psd1` `FunctionsToExport` | `.ps1` `.psm1` `.psd1` |
 | Solidity | import "./X.sol" | `T x` locals and state variables | Contracts, libraries, modifiers; overloads narrowed by argument count | `.sol` |
@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(14634 callables, 48233 edges, 12306 cross-file, 4509ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(14682 callables, 48395 edges, 12333 cross-file, 2316ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -815,10 +815,11 @@ flowchart LR
   N208["cgg_resolve::type_hints::kotlin_scoped_counts"]
   N209["cgg_resolve::unreachable::cap_unreachable_edges"]
   N210["cgg_resolve::value_refs::prune"]
-  N211["cgg_resolve::value_refs::prune_paren_less"]
-  N212["cgg_resolve::value_refs::tag_reference_edges"]
-  N213["cgg_walk::walk"]
-  N214["cgg_walk::gitignored_manifests"]
+  N211["cgg_resolve::value_refs::keep_data_reads"]
+  N212["cgg_resolve::value_refs::prune_paren_less"]
+  N213["cgg_resolve::value_refs::tag_reference_edges"]
+  N214["cgg_walk::walk"]
+  N215["cgg_walk::gitignored_manifests"]
   N3 --> N2
   N5 --> N6
   N6 --> N27
@@ -899,8 +900,8 @@ flowchart LR
   N6 --> N83
   N6 --> N81
   N6 --> N71
-  N6 --> N213
   N6 --> N214
+  N6 --> N215
   N6 --> N103
   N6 --> N86
   N6 --> N87
@@ -947,9 +948,10 @@ flowchart LR
   N6 --> N58
   N6 --> N66
   N6 --> N105
+  N6 --> N211
   N6 --> N210
   N6 --> N148
-  N6 --> N211
+  N6 --> N212
   N6 --> N170
   N6 --> N168
   N6 --> N150
@@ -1044,7 +1046,7 @@ flowchart LR
   N6 --> N122
   N6 --> N126
   N6 --> N113
-  N6 --> N212
+  N6 --> N213
   N6 --> N139
   N6 --> N104
   N10 --> N104

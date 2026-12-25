@@ -3848,7 +3848,9 @@ pub fn resolve(
                             imp.alias.as_str()
                         };
                         if !alias.is_empty() {
-                            insert_haskell_alias(&mut module_aliases, alias, path);
+                            module_aliases
+                                .entry(alias.to_string())
+                                .or_insert_with(|| path.to_string());
                         }
                     }
                     "import" => {
@@ -4020,19 +4022,6 @@ pub fn resolve(
                                         .entry(name.clone())
                                         .or_default()
                                         .push(format!("{path}:{name}/{arity}"));
-                                }
-                                // Haskell `import Data.Map as M`: `M.f` too.
-                                // Several imports may share one alias
-                                // (`import qualified B as U`, `import
-                                // qualified C as U`): the first keeps the
-                                // plain key, the others numbered keys
-                                // ([`HASKELL_ALIAS_SEP`]).
-                                if lang == "haskell" && !imp.alias.is_empty() {
-                                    insert_haskell_alias(
-                                        &mut module_aliases,
-                                        imp.alias.trim(),
-                                        path,
-                                    );
                                 }
                             }
                             _ => {
@@ -5481,9 +5470,7 @@ pub fn resolve(
                 } else {
                     resolved
                 };
-                // An import that does not bring the name: a Haskell module
-                // imported only `qualified`, or with a list leaving the name
-                // out (`hiding (f)`, `(g)`); a Fortran `use … only:` or
+                // An import that does not bring the name: a Fortran `use … only:` or
                 // rename; a Perl module whose `@EXPORT`/import list does not
                 // name it; a PowerShell module that does not export it.
                 // Julia: a bare name of another module is in scope only
@@ -5607,10 +5594,8 @@ pub fn resolve(
                     resolved
                 };
                 let resolved = if r.receiver_hint.is_empty()
-                    && matches!(
-                        lang.as_str(),
-                        "haskell" | "fortran" | "perl" | "powershell"
-                    ) {
+                    && matches!(lang.as_str(), "fortran" | "perl" | "powershell")
+                {
                     resolved.and_then(|cids| {
                         let mut hidden_from: Option<String> = None;
                         let kept: Vec<CallableId> = cids
@@ -13081,8 +13066,7 @@ impl ExportLists {
                 .any(|p| cgg_lang::plugins::powershell::wildcard_matches(p, name));
             return (!visible).then(|| module.clone());
         }
-        let sep = if lang == "haskell" { "." } else { "::" };
-        let (module, name) = n.qualified_name.rsplit_once(sep)?;
+        let (module, name) = n.qualified_name.rsplit_once("::")?;
         let fold = lang == "fortran";
         let same = |a: &str, b: &str| {
             if fold {
@@ -13106,14 +13090,8 @@ impl ExportLists {
             .iter()
             .filter(|i| i.visible_at(r.site_byte) && same(i.path.trim(), module))
         {
-            match (lang, imp.kind.as_str()) {
-                ("haskell", "import") | ("fortran" | "perl", "use") => {}
-                // `import qualified M`: no bare name of `M`.
-                ("haskell", "import qualified") => {
-                    imported = true;
-                    continue;
-                }
-                _ => continue,
+            if !matches!((lang, imp.kind.as_str()), ("fortran" | "perl", "use")) {
+                continue;
             }
             imported = true;
             let list = facts
@@ -13141,10 +13119,7 @@ impl ExportLists {
         // Another import may bring the name in re-exported. Fortran: a
         // module re-exports what it uses unless it says otherwise, so any
         // other module used without an `only` list (an intrinsic module
-        // aside), or one whose list names the name, may. Haskell: an
-        // import listing the name, or an open import of an enclosing
-        // module (`Text.Pandoc.Parsing` re-exporting
-        // `Text.Pandoc.Parsing.General`), may.
+        // aside), or one whose list names the name, may.
         let reexported = facts.imports.iter().any(|imp| {
             let path = imp.path.trim();
             if !imp.visible_at(r.site_byte) || same(path, module) {
@@ -13158,12 +13133,6 @@ impl ExportLists {
                 ("fortran", "use") => match list {
                     Some(l) if !l.hiding => l.admits(name, true),
                     _ => !is_fortran_intrinsic_module(path),
-                },
-                ("haskell", "import") => match list {
-                    Some(l) if !l.hiding => l.admits(name, false),
-                    _ => module
-                        .strip_prefix(path)
-                        .is_some_and(|rest| rest.starts_with('.')),
                 },
                 _ => false,
             }
@@ -14174,36 +14143,6 @@ fn perl_package(qn: &str) -> &str {
     }
 }
 
-/// Separates a Haskell alias from the number of a further module imported
-/// under it in a file's module-alias map (`U\u{1f}1`): no written name
-/// holds it, so no other reader of the map ever matches such a key.
-const HASKELL_ALIAS_SEP: char = '\u{1f}';
-
-/// Record Haskell's `import … as alias` of `path`. Several imports may
-/// share one alias (`import qualified B as U`, `import qualified C as
-/// U`): the first keeps the plain key, the others numbered keys.
-fn insert_haskell_alias(aliases: &mut HashMap<String, String>, alias: &str, path: &str) {
-    match aliases.get(alias) {
-        None => {
-            aliases.insert(alias.to_string(), path.to_string());
-        }
-        Some(m) if m == path => {}
-        Some(_) => {
-            for n in 1.. {
-                let key = format!("{alias}{HASKELL_ALIAS_SEP}{n}");
-                match aliases.get(&key) {
-                    Some(m) if m == path => return,
-                    Some(_) => {}
-                    None => {
-                        aliases.insert(key, path.to_string());
-                        return;
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn try_resolve_ref(
     graph: &Graph,
     caller_file: FileId,
@@ -15151,53 +15090,28 @@ fn try_resolve_ref(
         }
         return None;
     }
-    // Haskell `U.helper` / `Data.Map.lookup`: the function of the module
-    // the file imports under that name (an `as` alias, or the module's
-    // own name), its exact qualified name — never another module's
-    // same-named function. A module the file does not import, or one that
-    // does not declare the name, binds nothing.
-    if lang == "haskell" && !r.receiver_hint.is_empty() {
-        let rh = r.receiver_hint.as_str();
-        // Every module imported under the alias (`import qualified B as
-        // U` and `import qualified C as U` both answer `U.f`).
-        let mut modules: Vec<&str> = module_aliases
-            .get(rh)
-            .map(String::as_str)
-            .into_iter()
-            .chain(
-                (1..)
-                    .map_while(|n| {
-                        module_aliases.get(&format!("{rh}{HASKELL_ALIAS_SEP}{n}"))
-                    })
-                    .map(String::as_str),
-            )
-            .collect();
-        if modules.is_empty() {
-            modules.extend(
-                unqualified_prefixes
-                    .iter()
-                    .chain(module_aliases.values())
-                    .find(|m| m.as_str() == rh)
-                    .map(String::as_str),
-            );
-        }
-        let mut found: Vec<CallableId> = modules
-            .iter()
-            .filter_map(|m| by_qn.get(&(lang.to_string(), format!("{m}.{}", r.name))))
-            .copied()
-            .collect();
-        found.sort_unstable();
-        found.dedup();
-        // Several modules under one alias declaring the name: a class
-        // method and an instance body (both recorded as functions), or a
-        // name GHC would call ambiguous. Each is a candidate, none certain.
-        match found.len() {
-            0 => return None,
-            1 => {
-                *module_certain = true;
-                return Some(found);
+    // Haskell: what the name means in the calling module, bare or through
+    // the module or alias it is written with (`U.helper`); never another
+    // module's same-named function.
+    if lang == "haskell"
+        && let Some(scoped) = libix.haskell.resolve(caller_file, r)
+    {
+        match scoped {
+            crate::modules::Scoped::Bound { cids, certain } => {
+                // A class method read as a value is a use of every body.
+                let bound = !r.value_ref || fanout_cap == 0;
+                if !certain && bound && cids.len() > fanout_cap {
+                    *capped = cids.len() as u32;
+                    return None;
+                }
+                *module_certain = certain;
+                return Some(cids);
             }
-            _ => return Some(found),
+            crate::modules::Scoped::Refused(module) => {
+                *refused_module = Some(module);
+                return None;
+            }
+            _ => return None,
         }
     }
     // WS34: F# `Mod.f` through the module path the file can see.

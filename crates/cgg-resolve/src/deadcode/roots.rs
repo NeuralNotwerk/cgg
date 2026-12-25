@@ -674,6 +674,11 @@ pub(crate) fn discover_with(
                 .find_map(|a| a.strip_prefix(cgg_core::CLOJURE_PROTOCOL_ATTR))
         })
         .collect();
+    let haskell_classes: HashSet<&str> = facts
+        .iter()
+        .filter_map(|f| f.haskell.as_deref())
+        .flat_map(|h| h.classes.iter().map(|c| c.name.as_str()))
+        .collect();
     // Clojure multimethods the tree declares (`defmulti`).
     let clojure_multimethods: HashSet<&str> = graph
         .callables
@@ -1357,6 +1362,22 @@ pub(crate) fn discover_with(
                     "clojure:external-contract"
                 },
                 format!("implements `{p}`, declared outside the tree"),
+                &mut seen,
+            );
+            continue;
+        }
+        // The same for an instance of a class the tree does not declare
+        // (`instance Show T`): the library that takes the value calls it.
+        if lang == "haskell"
+            && let Some(class) = crate::haskell_modules::class_of(&node.attributes)
+            && !haskell_classes.contains(class)
+        {
+            set.push(
+                graph,
+                *id,
+                RootKind::LifecycleCallback,
+                "haskell:external-contract",
+                format!("an instance of `{class}`, declared outside the tree"),
                 &mut seen,
             );
             continue;

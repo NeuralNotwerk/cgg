@@ -1,9 +1,13 @@
 //! Haskell plugin — callable extraction.
 
 use crate::LanguagePlugin;
-use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::FileId};
+use cgg_core::{
+    DefRecord, DefVariant, FileFacts, HaskellClass, HaskellExport, HaskellFacts,
+    HaskellImport, HaskellTypeItem, ImportRecord, RefRecord, ids::FileId,
+};
+use std::collections::HashSet;
 use std::path::Path;
-use tree_sitter::{Node, Tree};
+use tree_sitter::{Node, Parser, Point, Range, Tree};
 
 #[derive(Debug)]
 pub struct HaskellPlugin;
@@ -36,8 +40,15 @@ impl LanguagePlugin for HaskellPlugin {
             facts: &mut facts,
             module: String::new(),
             reference_sites: ctx.reference_sites,
+            class: None,
+            called: HashSet::new(),
+            splices: None,
+            haskell: HaskellFacts::default(),
         };
-        w.walk(tree.root_node());
+        w.walk(tree.root_node(), false);
+        let mut haskell = std::mem::take(&mut w.haskell);
+        haskell.module = std::mem::take(&mut w.module);
+        facts.haskell = Some(Box::new(haskell));
         facts
     }
 }
@@ -49,6 +60,14 @@ struct HaskellWalker<'a> {
     /// Record functions used as values (`value_ref`):
     /// `crate::ExtractCtx::reference_sites`.
     reference_sites: bool,
+    /// The class whose `instance` or `class` body is being read, where its
+    /// methods are written; `None` inside a method.
+    class: Option<String>,
+    /// Start bytes of the names recorded as called.
+    called: HashSet<u32>,
+    /// The parser of the expressions in quasi-quotes, once one is met.
+    splices: Option<Parser>,
+    haskell: HaskellFacts,
 }
 
 impl<'a> HaskellWalker<'a> {
@@ -67,10 +86,9 @@ impl<'a> HaskellWalker<'a> {
         }
     }
 
-    fn walk(&mut self, node: Node) {
-        if self.reference_sites {
-            self.capture_value_positions(node);
-        }
+    /// `in_infix`: `node` is an operand of an operator expression that was
+    /// read whole at its outermost node.
+    fn walk(&mut self, node: Node, in_infix: bool) {
         match node.kind() {
             // The module declaration is a `header` node wrapping a
             // `module` node; dispatching on `module` reached the inner
@@ -84,28 +102,184 @@ impl<'a> HaskellWalker<'a> {
                 self.extract_import(node);
                 self.walk_children(node);
             }
-            "function" | "bind" => {
-                self.extract_function(node);
+            "instance" | "class" => {
+                let class = node
+                    .child_by_field_name("name")
+                    .map(|n| last_segment(self.text(n)).to_string());
+                if node.kind() == "class"
+                    && let Some(name) = &class
+                {
+                    let methods = self.class_methods(node);
+                    self.haskell.classes.push(HaskellClass {
+                        name: name.clone(),
+                        methods,
+                    });
+                }
+                let around = std::mem::replace(&mut self.class, class);
                 self.walk_children(node);
+                self.class = around;
+            }
+            "function" | "bind" => self.walk_function(node),
+            // A statement of a `do` block runs the action it names.
+            "exp" => {
+                if let Some(e) = node.named_child(0) {
+                    self.run(e);
+                }
+                self.walk_children(node);
+            }
+            "infix" => {
+                if !in_infix {
+                    self.operator_expression(node);
+                }
+                let mut c = node.walk();
+                for ch in node.named_children(&mut c) {
+                    self.walk(ch, true);
+                }
+            }
+            "infix_id" => {
+                if let Some(f) = node.named_child(0) {
+                    self.push_call(f, f);
+                }
             }
             "apply" => {
                 self.record_call(node);
+                self.walk_children(node);
+            }
+            "quasiquote" => self.quasi_quote(node),
+            "variable" | "qualified" if self.reference_sites => self.value_ref(node),
+            "field_update" if self.reference_sites => {
+                self.record_fields(node);
                 self.walk_children(node);
             }
             _ => self.walk_children(node),
         }
     }
 
+    /// The children of `node`. A function's equations stand side by side
+    /// and are one callable: each after the first extends it (those of an
+    /// `#if` branch beside it too).
     fn walk_children(&mut self, node: Node) {
+        let mut open: Option<(String, usize)> = None;
         let mut c = node.walk();
         if c.goto_first_child() {
             loop {
-                self.walk(c.node());
+                let child = c.node();
+                match child.kind() {
+                    "function" | "bind" => {
+                        let name = self.defined_name(child);
+                        match &open {
+                            Some((n, i)) if name.as_ref() == Some(n) => {
+                                let d = &mut self.facts.definitions[*i];
+                                d.end_line = (child.end_position().row as u32) + 1;
+                                d.end_byte = child.end_byte() as u32;
+                                self.walk_function_body(child);
+                            }
+                            _ => {
+                                let i = self.facts.definitions.len();
+                                self.walk(child, false);
+                                open = name.map(|n| (n, i));
+                            }
+                        }
+                    }
+                    "comment" | "haddock" | "pragma" | "cpp" => {}
+                    _ => {
+                        if child.is_named() {
+                            open = None;
+                        }
+                        self.walk(child, false);
+                    }
+                }
                 if !c.goto_next_sibling() {
                     break;
                 }
             }
         }
+    }
+
+    fn walk_function(&mut self, node: Node) {
+        self.extract_function(node);
+        self.walk_function_body(node);
+    }
+
+    /// What an equation or binding holds beside its name, read as the body
+    /// of its function: a `where` function is no method of the class around
+    /// it, and the operator an infix head defines is no call.
+    fn walk_function_body(&mut self, node: Node) {
+        let around = self.class.take();
+        let mut c = node.walk();
+        // `x <- readIt` runs `readIt`.
+        if let Some(e) = node.child_by_field_name("expression") {
+            self.run(e);
+        }
+        if node.kind() == "bind" {
+            let main = node
+                .child_by_field_name("name")
+                .is_some_and(|n| self.text(n) == "main");
+            for m in node.children_by_field_name("match", &mut c) {
+                let Some(e) = m.child_by_field_name("expression") else {
+                    continue;
+                };
+                // `f = g . h`: a call of `f` calls both.
+                if e.kind() == "infix" {
+                    self.call_function(e);
+                } else if main {
+                    self.run(e);
+                }
+            }
+        }
+        if node.kind() == "function" && node.child_by_field_name("name").is_none() {
+            for ch in node.named_children(&mut c) {
+                if !matches!(ch.kind(), "infix" | "function_head_parens") {
+                    self.walk(ch, false);
+                }
+            }
+        } else {
+            self.walk_children(node);
+        }
+        self.class = around;
+    }
+
+    /// The function name an equation or binding defines: `f x = …`, `x = …`,
+    /// ``x `f` y = …``. `None` for an operator or a pattern.
+    fn defined_name(&self, node: Node) -> Option<String> {
+        let name = match node.child_by_field_name("name") {
+            Some(n) => n,
+            None if node.kind() == "function" => infix_head(node)?
+                .child_by_field_name("operator")
+                .filter(|o| o.kind() == "infix_id")?
+                .named_child(0)?,
+            None => return None,
+        };
+        (name.kind() == "variable")
+            .then(|| self.text(name).to_string())
+            .filter(|n| !n.is_empty())
+    }
+
+    /// The methods a class declares, in signatures or default bodies.
+    fn class_methods(&self, class: Node) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let Some(body) = class.child_by_field_name("declarations") else {
+            return out;
+        };
+        let mut push = |n: Option<Node>| {
+            if let Some(n) = n.filter(|n| n.kind() == "variable") {
+                let t = self.text(n).to_string();
+                if !out.contains(&t) {
+                    out.push(t);
+                }
+            }
+        };
+        let mut c = body.walk();
+        for d in body.named_children(&mut c) {
+            push(d.child_by_field_name("name"));
+            if let Some(names) = d.child_by_field_name("names") {
+                let mut c = names.walk();
+                for n in names.children_by_field_name("name", &mut c) {
+                    push(Some(n));
+                }
+            }
+        }
+        out
     }
 
     fn extract_module(&mut self, node: Node) {
@@ -128,6 +302,72 @@ impl<'a> HaskellWalker<'a> {
                 break;
             }
         }
+        let Some(list) = node.child_by_field_name("exports") else {
+            return;
+        };
+        let mut out: Vec<HaskellExport> = Vec::new();
+        let mut cursor = list.walk();
+        for item in list.named_children(&mut cursor) {
+            match item.kind() {
+                "module_export" => {
+                    if let Some(m) = item.child_by_field_name("module") {
+                        out.push(HaskellExport::Module(self.text(m).to_string()));
+                    }
+                }
+                "export" => {
+                    if let Some(v) = item.child_by_field_name("variable") {
+                        let (module, name) = self.name_path(v).unwrap_or_default();
+                        if !name.is_empty() {
+                            out.push(HaskellExport::Name { module, name });
+                        }
+                    } else if let Some(t) = self.type_item(item) {
+                        out.push(HaskellExport::Type(t));
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.haskell.exports = Some(out);
+    }
+
+    /// `T(..)` or `T(f, g)` of an import or export list.
+    fn type_item(&self, item: Node) -> Option<HaskellTypeItem> {
+        let name = item.child_by_field_name("type")?;
+        let mut out = HaskellTypeItem {
+            name: last_segment(self.text(name)).to_string(),
+            all: false,
+            members: Vec::new(),
+        };
+        if let Some(children) = item.child_by_field_name("children") {
+            let mut c = children.walk();
+            for e in children.children_by_field_name("element", &mut c) {
+                match e.kind() {
+                    "all_names" => out.all = true,
+                    "variable" => out.members.push(self.text(e).to_string()),
+                    _ => {}
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// The module qualifier (`""` for none) and name of a `variable` or a
+    /// `qualified` one.
+    fn name_path(&self, n: Node) -> Option<(String, String)> {
+        match n.kind() {
+            "variable" => Some((String::new(), self.text(n).to_string())),
+            "qualified" => {
+                let id = n
+                    .child_by_field_name("id")
+                    .filter(|i| i.kind() == "variable")?;
+                let module = n.child_by_field_name("module")?;
+                // The grammar's `module` node keeps the separating `.`.
+                let module = self.text(module).trim_end_matches('.').to_string();
+                Some((module, self.text(id).to_string()))
+            }
+            _ => None,
+        }
+        .filter(|(_, name)| !name.is_empty())
     }
 
     fn extract_import(&mut self, node: Node) {
@@ -167,6 +407,7 @@ impl<'a> HaskellWalker<'a> {
             && let Some(list) = node.child_by_field_name("names")
         {
             let mut names: Vec<String> = Vec::new();
+            let mut types: Vec<HaskellTypeItem> = Vec::new();
             let mut exact = true;
             let mut c = list.walk();
             for item in list.children_by_field_name("name", &mut c) {
@@ -178,8 +419,16 @@ impl<'a> HaskellWalker<'a> {
                     .filter(|v| v.kind() == "variable")
                 {
                     names.push(self.text(v).to_string());
+                } else {
+                    types.extend(self.type_item(item));
                 }
             }
+            self.haskell.imports.push(HaskellImport {
+                site_byte: node.start_byte() as u32,
+                hiding,
+                names: names.clone(),
+                types,
+            });
             // A hiding list only ever narrows; an admitting list naming a
             // type's members (`T(..)`) may admit functions not written.
             if hiding || exact {
@@ -215,15 +464,9 @@ impl<'a> HaskellWalker<'a> {
         // pattern: a `do` statement's `x <- e` or `(a, b) <- e` (WS32),
         // or a pattern binding `(a, b) = …`; its variables are locals
         // (`locals::collect_haskell`), never callables.
-        let name = node
-            .child_by_field_name("name")
-            .filter(|n| n.kind() == "variable")
-            .map(|n| self.text(n).to_string())
-            .unwrap_or_default();
-
-        if name.is_empty() {
+        let Some(name) = self.defined_name(node) else {
             return;
-        }
+        };
 
         // An argument-less binding whose value is not a lambda is data
         // (`limit = 10`, `defaultConfig = …`): a value naming it reads it,
@@ -252,124 +495,447 @@ impl<'a> HaskellWalker<'a> {
             end_byte: node.end_byte() as u32,
             signature_hint: super::extract_signature(self.text(node)),
             visibility: String::new(),
-            attributes: if in_typeclass(node) {
-                vec![cgg_core::HASKELL_TYPECLASS_MEMBER_ATTR.to_string()]
-            } else {
-                Vec::new()
+            attributes: match &self.class {
+                Some(class) => vec![
+                    cgg_core::HASKELL_TYPECLASS_MEMBER_ATTR.to_string(),
+                    format!("{}{class}", cgg_core::CLOJURE_PROTOCOL_ATTR),
+                ],
+                None => Vec::new(),
             },
             ..Default::default()
         });
     }
 
+    /// `f x`, `U.helper x`, `(f . g) x`: the head of an application.
     fn record_call(&mut self, node: Node) {
-        // exp_apply: function applied to arguments
-        // `U.helper x`, `Data.Map.lookup k m`: a function through a module
-        // name or an `as` alias, recorded with the module as written.
-        if let Some(func_node) = node.child(0)
-            && func_node.kind() == "qualified"
-            && let (Some(module), Some(id)) = (
-                func_node.child_by_field_name("module"),
-                func_node.child_by_field_name("id"),
-            )
-            && id.kind() == "variable"
+        match node.child(0) {
+            Some(f) if f.kind() == "parens" => self.call_function(f),
+            Some(f) => self.push_call(f, node),
+            None => {}
+        }
+    }
+
+    /// Record a call of the function `f` names (a `variable`, or one through
+    /// a module name or an `as` alias, with the module as written) at
+    /// `site`; nothing for any other expression.
+    fn push_call(&mut self, f: Node, site: Node) {
+        let Some((module, name)) = self.name_path(f) else {
+            return;
+        };
+        if !self.called.insert(f.start_byte() as u32) {
+            return;
+        }
+        self.facts.references.push(RefRecord {
+            name,
+            path_receiver: !module.is_empty(),
+            receiver_hint: module,
+            site_line: (site.start_position().row as u32) + 1,
+            site_byte: site.start_byte() as u32,
+            ..Default::default()
+        });
+    }
+
+    /// Calls of the function `e` is, where it is applied: a name, or every
+    /// function of a composition (`f . g`).
+    fn call_function(&mut self, e: Node) {
+        match e.kind() {
+            "parens" => {
+                if let Some(e) = e.named_child(0) {
+                    self.call_function(e);
+                }
+            }
+            "infix" => {
+                let (operands, operators) = self.flatten(e);
+                if operators.iter().all(|o| o == ".") {
+                    for o in operands {
+                        self.call_function(o);
+                    }
+                }
+            }
+            _ => self.push_call(e, e),
+        }
+    }
+
+    /// Calls of the action `e` names, where it is run: a statement of a `do`
+    /// block, an operand of `>>`. The branches of a conditional are run in
+    /// its place.
+    fn run(&mut self, e: Node) {
+        let mut c = e.walk();
+        match e.kind() {
+            "parens" => {
+                if let Some(e) = e.named_child(0) {
+                    self.run(e);
+                }
+            }
+            "conditional" => {
+                for branch in ["then", "else"] {
+                    if let Some(e) = e.child_by_field_name(branch) {
+                        self.run(e);
+                    }
+                }
+            }
+            "let_in" => {
+                if let Some(e) = e.child_by_field_name("expression") {
+                    self.run(e);
+                }
+            }
+            "case" => {
+                let Some(alts) = e.child_by_field_name("alternatives") else {
+                    return;
+                };
+                for alt in alts.children_by_field_name("alternative", &mut c) {
+                    let mut c = alt.walk();
+                    for m in alt.children_by_field_name("match", &mut c) {
+                        if let Some(e) = m.child_by_field_name("expression") {
+                            self.run(e);
+                        }
+                    }
+                }
+            }
+            _ => self.push_call(e, e),
+        }
+    }
+
+    /// An operator expression's operands and the operators between them, in
+    /// source order: the grammar knows no fixities and nests every operator
+    /// to the right.
+    fn flatten<'t>(&self, infix: Node<'t>) -> (Vec<Node<'t>>, Vec<String>) {
+        let (mut operands, mut operators) = (Vec::new(), Vec::new());
+        let mut stack = vec![infix];
+        while let Some(n) = stack.pop() {
+            match n.kind() {
+                "infix" => {
+                    stack.extend(n.child_by_field_name("right_operand"));
+                    stack.extend(n.child_by_field_name("operator"));
+                    stack.extend(n.child_by_field_name("left_operand"));
+                }
+                _ if operators.len() < operands.len() => {
+                    operators.push(self.text(n).to_string());
+                }
+                _ => operands.push(n),
+            }
+        }
+        (operands, operators)
+    }
+
+    /// The functions an operator expression applies (`f $ x`, `x & f`,
+    /// `m >>= f`, `f =<< m`; each of a composition `f . g $ x`) and the bare
+    /// actions it runs (`setup >> go`, `spaces *> item`). What `<$>`, `<*>`
+    /// or any other operator is given stays a value.
+    fn operator_expression(&mut self, node: Node) {
+        let (operands, operators) = self.flatten(node);
+        if operators.len() + 1 != operands.len() {
+            return;
+        }
+        let op = |i: usize| operators.get(i).map_or("", String::as_str);
+        let before = |i: usize| if i == 0 { "" } else { op(i - 1) };
+        let mut i = 0;
+        while i < operands.len() {
+            // The operands `i..=j` a composition joins.
+            let mut j = i;
+            while op(j) == "." {
+                j += 1;
+            }
+            let (left, right) = (before(i), op(j));
+            let applied = (matches!(right, "$" | "$!" | "$!!")
+                && matches!(left, "" | "$" | "$!" | "$!!"))
+                || (matches!(left, "&" | ">>=")
+                    && matches!(right, "" | "&" | ">>=" | ">>"))
+                || (right == "=<<" && matches!(left, "" | "$" | "$!" | "=<<"));
+            if applied {
+                for &o in &operands[i..=j] {
+                    self.call_function(o);
+                }
+            } else if i == j
+                && (matches!(left, ">>" | "=<<" | "*>" | "<*")
+                    || matches!(right, ">>" | ">>=" | "*>" | "<*"))
+                && matches!(
+                    left,
+                    "" | ">>"
+                        | "=<<"
+                        | "*>"
+                        | "<*"
+                        | "<|>"
+                        | "$"
+                        | "$!"
+                        | "<$>"
+                        | "<$"
+                        | "<*>"
+                )
+                && matches!(
+                    right,
+                    "" | ">>" | ">>=" | "*>" | "<*" | "<|>" | "<*>" | "<&>"
+                )
+            {
+                self.run(operands[i]);
+            }
+            i = j + 1;
+        }
+    }
+
+    /// A function or binding read as a value, when the run records reference
+    /// sites: any name an expression holds that is not called there (`map f
+    /// xs`, `f <$> x`, `Cfg { run = f }`, `if c then f else g`, `where handler
+    /// = f`). Never a pattern's or a type's variable. Names a parameter or
+    /// local binds are dropped through the Haskell locals
+    /// (`value_refs::prune`).
+    fn value_ref(&mut self, v: Node) {
+        if self.called.contains(&(v.start_byte() as u32)) {
+            return;
+        }
+        let Some(parent) = v.parent() else { return };
+        let shared = match parent.kind() {
+            // Expressions, types and patterns alike.
+            "apply" | "infix" | "list" | "tuple" | "parens" => true,
+            "match"
+            | "exp"
+            | "conditional"
+            | "case"
+            | "let_in"
+            | "lambda"
+            | "boolean"
+            | "left_section"
+            | "right_section"
+            | "field_update"
+            | "negation"
+            | "generator"
+            | "list_comprehension"
+            | "arithmetic_sequence"
+            | "multi_way_if"
+            | "projection"
+            | "record"
+            | "th_quoted_name"
+            | "top_splice" => false,
+            // `x <- action`, never `name = …`.
+            "bind"
+                if parent
+                    .child_by_field_name("expression")
+                    .is_some_and(|e| e.id() == v.id()) =>
+            {
+                false
+            }
+            // `(f :: T)`, `| Just x <- f`, `(f -> x)`.
+            "signature" | "pattern_guard" | "view_pattern"
+                if parent
+                    .child_by_field_name("expression")
+                    .is_some_and(|e| e.id() == v.id()) =>
+            {
+                false
+            }
+            // `foreign export ccall start :: IO ()`: C calls it.
+            "signature"
+                if parent
+                    .parent()
+                    .is_some_and(|p| p.kind() == "foreign_export") =>
+            {
+                false
+            }
+            _ => return,
+        };
+        if parent
+            .child_by_field_name("pattern")
+            .is_some_and(|p| p.id() == v.id())
+            || shared && in_type_or_pattern(v)
         {
-            let name = self.text(id).to_string();
-            // The grammar's `module` node keeps the separating `.`.
-            let module = self.text(module).trim_end_matches('.').to_string();
-            if !name.is_empty() && !module.is_empty() {
-                self.facts.references.push(RefRecord {
-                    name,
-                    receiver_hint: module,
-                    path_receiver: true,
-                    site_line: (node.start_position().row as u32) + 1,
-                    site_byte: node.start_byte() as u32,
-                    ..Default::default()
-                });
+            return;
+        }
+        if let Some((module, name)) = self.name_path(v) {
+            self.push_value(module, name, v);
+        }
+    }
+
+    fn push_value(&mut self, module: String, name: String, site: Node) {
+        self.facts.references.push(RefRecord {
+            name,
+            path_receiver: !module.is_empty(),
+            receiver_hint: module,
+            site_line: (site.start_position().row as u32) + 1,
+            site_byte: site.start_byte() as u32,
+            value_ref: true,
+            ..Default::default()
+        });
+    }
+
+    /// The expressions a template quasi-quote holds (`[hsx|<b>{f x}</b>|]`),
+    /// each parsed where it stands in the file.
+    fn quasi_quote(&mut self, node: Node) {
+        let (Some(quoter), Some(body)) = (
+            node.child_by_field_name("quoter"),
+            node.child_by_field_name("body"),
+        ) else {
+            return;
+        };
+        let quoter = last_segment(self.text(quoter));
+        let Some((_, opens)) = cgg_core::stdlib::HASKELL_SPLICE_QUOTERS
+            .iter()
+            .find(|(q, _)| *q == quoter)
+        else {
+            return;
+        };
+        let source = self.source;
+        let from = body.start_byte();
+        let mut at = Range {
+            start_byte: from,
+            end_byte: from,
+            start_point: body.start_position(),
+            end_point: body.start_position(),
+        };
+        for (start, end) in splices(&source[from..body.end_byte()], opens) {
+            at.start_point = advance(at.end_point, &source[at.end_byte..from + start]);
+            at.start_byte = from + start;
+            at.end_point = advance(at.start_point, &source[at.start_byte..from + end]);
+            at.end_byte = from + end;
+            let mut parser = self.splices.take().unwrap_or_else(|| {
+                let mut p = Parser::new();
+                // The language the file itself was parsed with.
+                let _ = p.set_language(&tree_sitter_haskell::LANGUAGE.into());
+                p
+            });
+            let tree = parser
+                .set_included_ranges(&[at])
+                .ok()
+                .and_then(|()| parser.parse(source, None));
+            self.splices = Some(parser);
+            if let Some(tree) = tree.filter(|t| !t.root_node().has_error()) {
+                self.facts
+                    .locals
+                    .extend(crate::locals::collect_haskell(&tree, source));
+                self.walk(tree.root_node(), false);
+            }
+        }
+    }
+
+    /// The bindings a record is built from without naming them as values:
+    /// `C { run }` reads `run`, and `C {..}` every `let` and `where`
+    /// binding around it (which of them are fields is the type's to say).
+    fn record_fields(&mut self, field: Node) {
+        let Some(name) = field.named_child(0) else {
+            return;
+        };
+        if name.kind() != "wildcard" {
+            if field.child_by_field_name("expression").is_none()
+                && let Some(v) = name.named_child(0)
+                && let Some((module, name)) = self.name_path(v)
+            {
+                self.push_value(module, name, v);
             }
             return;
         }
-        if let Some(func_node) = node.child(0)
-            && func_node.kind() == "variable"
-        {
-            let name = self.text(func_node).to_string();
-            if !name.is_empty() {
-                self.facts.references.push(RefRecord {
-                    name,
-                    receiver_hint: String::new(),
-                    site_line: (node.start_position().row as u32) + 1,
-                    site_byte: node.start_byte() as u32,
-                    ..Default::default()
-                });
+        let mut names: Vec<String> = Vec::new();
+        // A binding is no field of a record its own body builds.
+        let mut inside: Vec<String> = Vec::new();
+        let mut around = field.parent();
+        while let Some(n) = around {
+            if matches!(n.kind(), "function" | "bind") {
+                inside.extend(self.defined_name(n));
             }
+            let mut c = n.walk();
+            for ch in n.named_children(&mut c) {
+                let binds = match ch.kind() {
+                    "local_binds" => Some(ch),
+                    "let" => ch.child_by_field_name("binds"),
+                    _ => None,
+                };
+                let Some(binds) = binds else { continue };
+                let mut c = binds.walk();
+                for d in binds.named_children(&mut c) {
+                    names.extend(
+                        self.defined_name(d)
+                            .filter(|_| matches!(d.kind(), "function" | "bind")),
+                    );
+                }
+            }
+            around = n.parent();
+        }
+        names.retain(|n| !inside.contains(n));
+        names.sort_unstable();
+        names.dedup();
+        for n in names {
+            self.push_value(String::new(), n, field);
         }
     }
 }
 
-impl HaskellWalker<'_> {
-    /// Functions used as values, when the run records reference sites: an
-    /// application's arguments (`map f xs`), an operator's operands
-    /// (`f <$> x`, `m >>= f`, `f . g`), a record field's value, list and
-    /// tuple elements, and the right side of an argument-less binding
-    /// (`where handler = f`). Never the head of an application, never a
-    /// constructor. Bare names only, as calls are recorded. Names a
-    /// parameter or local binds are dropped through the Haskell locals
-    /// (`value_refs::prune`).
-    fn capture_value_positions(&mut self, node: Node) {
-        let mut values: Vec<Node> = Vec::new();
-        let mut c = node.walk();
-        if matches!(node.kind(), "apply" | "infix" | "list" | "tuple")
-            && in_type_or_pattern(node)
+/// The spans of the expressions in a quasi-quote's text, opened by one of
+/// `opens` and closed by the matching `}`. The text of a `<script>` or
+/// `<style>` element holds none that `{` alone opens.
+fn splices(text: &[u8], opens: &[&str]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        if opens.contains(&"{")
+            && let Some(close) = [("<script", "</script"), ("<style", "</style")]
+                .iter()
+                .find(|(tag, _)| rest.starts_with(tag.as_bytes()))
+                .map(|(_, close)| close.as_bytes())
         {
-            return;
+            i += rest
+                .windows(close.len())
+                .position(|w| w == close)
+                .unwrap_or(rest.len());
+            continue;
         }
-        match node.kind() {
-            "apply" => values.extend(node.child_by_field_name("argument")),
-            "infix" => {
-                values.extend(node.child_by_field_name("left_operand"));
-                values.extend(node.child_by_field_name("right_operand"));
+        let Some(open) = opens.iter().find(|o| rest.starts_with(o.as_bytes())) else {
+            i += 1;
+            continue;
+        };
+        let start = i + open.len();
+        let (mut depth, mut quoted, mut j) = (1usize, false, start);
+        while j < text.len() {
+            match text[j] {
+                b'\\' if quoted => j += 1,
+                b'"' => quoted = !quoted,
+                b'{' if !quoted => depth += 1,
+                b'}' if !quoted => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
             }
-            "field_update" => values.extend(node.child_by_field_name("expression")),
-            "list" | "tuple" => {
-                values.extend(node.children_by_field_name("element", &mut c));
-            }
-            "bind" => values.extend(
-                node.child_by_field_name("match")
-                    .and_then(|m| m.child_by_field_name("expression")),
-            ),
-            _ => return,
+            j += 1;
         }
-        for v in values {
-            self.value_ref_in(v, 0);
+        if depth > 0 {
+            break;
         }
+        out.push((start, j));
+        i = j + 1;
     }
+    out
+}
 
-    fn value_ref_in(&mut self, v: Node, depth: u8) {
-        if depth > 4 {
-            return;
-        }
-        match v.kind() {
-            "parens" => {
-                if let Some(e) = v.named_child(0) {
-                    self.value_ref_in(e, depth + 1);
-                }
-            }
-            "variable" => {
-                let name = self.text(v).to_string();
-                if name.is_empty() {
-                    return;
-                }
-                self.facts.references.push(RefRecord {
-                    name,
-                    receiver_hint: String::new(),
-                    site_line: (v.start_position().row as u32) + 1,
-                    site_byte: v.start_byte() as u32,
-                    value_ref: true,
-                    ..Default::default()
-                });
-            }
-            _ => {}
-        }
+/// Where the text after `at` ends.
+fn advance(at: Point, text: &[u8]) -> Point {
+    match text.iter().rposition(|&b| b == b'\n') {
+        Some(last) => Point {
+            row: at.row + text.iter().filter(|&&b| b == b'\n').count(),
+            column: text.len() - last - 1,
+        },
+        None => Point {
+            row: at.row,
+            column: at.column + text.len(),
+        },
     }
+}
+
+/// The last segment of a dotted name.
+fn last_segment(path: &str) -> &str {
+    path.rsplit('.').next().unwrap_or(path)
+}
+
+/// The head of a function written infix (``x `f` y = …``, ``(x `f` y) z =
+/// …``).
+pub(crate) fn infix_head(function: Node<'_>) -> Option<Node<'_>> {
+    let mut c = function.walk();
+    let mut head = function
+        .named_children(&mut c)
+        .find(|n| matches!(n.kind(), "infix" | "function_head_parens"))?;
+    while head.kind() == "function_head_parens" {
+        head = head.named_child(0)?;
+    }
+    (head.kind() == "infix").then_some(head)
 }
 
 /// Whether `n` is part of a type (a signature, a data, newtype or type
@@ -385,6 +951,7 @@ fn in_type_or_pattern(n: Node) -> bool {
             return true;
         }
         match p.kind() {
+            "view_pattern" if is_field("expression") => return false,
             "data_type" | "newtype" | "type_synomym" | "type_family"
             | "type_instance" | "data_family" | "data_instance" | "deriving"
             | "deriving_instance" | "instance" | "class" | "context"
@@ -398,22 +965,6 @@ fn in_type_or_pattern(n: Node) -> bool {
             | "exp"
             | "guards" => return false,
             _ => cur = p,
-        }
-    }
-    false
-}
-
-/// Whether a definition is a method of a type class instance or a class
-/// default method: the call is chosen by the argument's type at run
-/// time, which cgg does not infer, so no call binds it with certainty.
-fn in_typeclass(node: Node) -> bool {
-    let mut cur = node.parent();
-    while let Some(n) = cur {
-        match n.kind() {
-            "instance" | "class" => return true,
-            // A local binding inside a method body is not a method.
-            "function" | "bind" | "haskell" => return false,
-            _ => cur = n.parent(),
         }
     }
     false
@@ -518,9 +1069,6 @@ mod tests {
         for (recv, name) in [
             ("", "g1"),
             ("", "g2"),
-            ("", "g3"),
-            ("", "g4"),
-            ("", "g5"),
             ("", "g6"),
             ("", "g7"),
             ("", "g8"),
@@ -534,6 +1082,14 @@ mod tests {
             );
         }
         let names: Vec<&str> = got.iter().map(|(_, n)| n.as_str()).collect();
+        // A composition and a bind call what they name.
+        for n in ["g3", "g4", "g5"] {
+            assert!(!names.contains(&n), "{n} recorded: {got:?}");
+            assert!(
+                f.references.iter().any(|r| r.name == n && !r.value_ref),
+                "{n} is no call"
+            );
+        }
         for n in ["head", "map", "Just", "Cfg", "handler"] {
             assert!(!names.contains(&n), "{n} recorded: {got:?}");
         }

@@ -530,6 +530,8 @@ pub(crate) struct LibIndex<'a> {
     fs_contexts: HashMap<FileId, Vec<ScopedAlias>>,
     /// F# `module L = A.B` per file: `(file, "L") -> "A.B"`.
     fs_abbrevs: HashMap<(FileId, String), String>,
+    /// What a name means in each Haskell module.
+    pub(crate) haskell: crate::haskell_modules::HaskellModules<'a>,
 }
 
 impl<'a> LibIndex<'a> {
@@ -543,6 +545,7 @@ impl<'a> LibIndex<'a> {
         ix.build_dart_callables(graph);
         ix.build_dart(facts);
         ix.build_groovy(graph, facts);
+        ix.haskell = crate::haskell_modules::HaskellModules::build(graph, facts);
         ix
     }
 

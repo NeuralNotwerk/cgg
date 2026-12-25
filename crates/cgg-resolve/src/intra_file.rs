@@ -1977,6 +1977,14 @@ pub fn link_file_in(
                     || (c_family && d.attributes.iter().any(|a| a == "macro"))
             });
             shadowed_by_local = before > 0 && candidates.is_empty();
+            // Haskell: two equations of one function may each have a
+            // `where go`; the one in scope at the call is its own's.
+            if facts.language == "haskell" && !is_param {
+                let own = |d: &DefRecord| ls <= d.start_byte && d.start_byte < le;
+                if candidates.iter().any(|(_, d)| own(d)) {
+                    candidates.retain(|(_, d)| own(d));
+                }
+            }
             // Go: `name := func(…) {…}` is the closure its own
             // declaration defines. Two such locals in sibling `t.Run`
             // literals of one test share an enclosing definition; the
@@ -1991,6 +1999,14 @@ pub fn link_file_in(
                     candidates = own;
                 }
             }
+        }
+
+        // Haskell: a class method's bodies are the class's, in whichever
+        // files they are; cross-file binds them all.
+        if facts.language == "haskell" {
+            candidates.retain(|(_, d)| {
+                crate::haskell_modules::class_of(&d.attributes).is_none()
+            });
         }
 
         // A bare identifier is not a method call in these languages:
@@ -2548,6 +2564,15 @@ pub fn link_file_in(
                 .filter(|(_, parent)| parent.is_none_or(|(a, b)| a <= site && site < b))
                 .collect();
             lexically_hidden = candidates.len() == 1 && visible.is_empty();
+            // Haskell: with no local of the name in scope the call is an
+            // imported function's, or a class method's.
+            if visible.is_empty()
+                && facts.language == "haskell"
+                && !locals.shadows_bare_call(rref)
+            {
+                lexically_hidden = false;
+                candidates.clear();
+            }
             // Innermost enclosing scope first: the smallest parent span,
             // and module level (no parent) last.
             if let Some(best) = visible
@@ -3374,7 +3399,7 @@ pub fn link_file_in(
                             .all(|(_, d)| d.qualified_name == first.qualified_name)) =>
             {
                 let (targets, mut confidence) = if is_clause_language(&facts.language) {
-                    clause_targets(&facts.language, &candidates, rref.arity)
+                    clause_targets(&candidates, rref.arity)
                 } else {
                     // The argument count leaves one overload: the others
                     // provably cannot take the call, so the callee is
@@ -3770,16 +3795,17 @@ pub(crate) fn binds_same_name_set(language: &str) -> bool {
                 | "typescript"
                 | "julia"
                 | "ql"
+                | "haskell"
         )
 }
 
 /// Languages that define one function as several clauses, each extracted
 /// as its own definition under one qualified name. Same-name candidates
 /// there are not overloads to guess between: they are one function
-/// (Haskell equations), or one function per arity (Erlang/Elixir `f/1`
+/// or one per arity (Erlang/Elixir `f/1`
 /// and `f/2`, which the call's argument count tells apart).
 pub(crate) fn is_clause_language(language: &str) -> bool {
-    matches!(language, "erlang" | "elixir" | "haskell")
+    matches!(language, "erlang" | "elixir")
 }
 
 /// Whether every candidate is a C function under Clang's
@@ -3860,15 +3886,10 @@ fn overloads_for_arity(
 }
 
 fn clause_targets(
-    language: &str,
     candidates: &[(u32, &DefRecord)],
     arity: Option<u32>,
 ) -> (Vec<u32>, Confidence) {
     let arity_of = |d: &DefRecord| -> Option<u32> {
-        if language == "haskell" {
-            // Every equation of a Haskell function has the same arity.
-            return Some(0);
-        }
         clause_arity(&d.signature_hint, &d.simple_name)
     };
     let mut pool: Vec<(u32, &DefRecord)> = candidates.to_vec();
@@ -3880,7 +3901,7 @@ fn clause_targets(
             .collect();
         if !narrowed.is_empty() {
             pool = narrowed;
-        } else if language != "haskell" {
+        } else {
             // Arity is part of an Erlang/Elixir function's identity: a
             // call no clause accepts (an Elixir default argument counted)
             // is none of these functions, so it binds nothing.
@@ -4414,11 +4435,12 @@ mod tests {
                 .iter()
                 .map(|e| (e.site_byte, e.dst.as_u32(), e.confidence))
                 .collect();
-            assert_eq!(
-                got,
-                vec![(60, 1, Confidence::High), (250, 1, Confidence::Medium)],
-                "{lang}"
-            );
+            let mut want = vec![(60, 1, Confidence::High), (250, 1, Confidence::Medium)];
+            // Haskell: not in scope there, so an import's or no function.
+            if lang == "haskell" {
+                want.pop();
+            }
+            assert_eq!(got, want, "{lang}");
         }
         // Near miss: a language whose functions do not nest lexically
         // keeps its reading.

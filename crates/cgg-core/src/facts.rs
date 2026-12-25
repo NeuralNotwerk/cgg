@@ -1788,6 +1788,10 @@ pub struct FileFacts {
     /// The behaviour an Erlang module declares (see [`ErlangFacts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub erlang: Option<Box<ErlangFacts>>,
+    /// A Haskell module's exports, imports and classes (see
+    /// [`HaskellFacts`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub haskell: Option<Box<HaskellFacts>>,
     /// What only the VHDL linker reads (see [`VhdlFacts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vhdl: Option<Box<VhdlFacts>>,
@@ -2708,6 +2712,58 @@ pub const FORTRAN_PROGRAM_ATTR: &str = "program";
 /// can connect to it, so it is what a simulation starts from.
 pub const HDL_TESTBENCH_ATTR: &str = "testbench";
 
+/// What a Haskell module declares, lists and hides.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HaskellFacts {
+    /// Empty for a file with no `module … where`, which is `Main`.
+    pub module: String,
+    /// The export list; `None` when the module has none and exports what it
+    /// declares.
+    pub exports: Option<Vec<HaskellExport>>,
+    pub classes: Vec<HaskellClass>,
+    /// The imports with a list.
+    pub imports: Vec<HaskellImport>,
+}
+
+/// One entry of a Haskell export list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HaskellExport {
+    /// `f` or `M.f`; `module` is empty for the first.
+    Name {
+        module: String,
+        name: String,
+    },
+    /// `module M`: what the import `M` (or its alias) brings, or the
+    /// module's own declarations.
+    Module(String),
+    Type(HaskellTypeItem),
+}
+
+/// `T`, `T(..)` or `T(f, g)` in an import or export list; a type or a class.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HaskellTypeItem {
+    pub name: String,
+    pub all: bool,
+    pub members: Vec<String>,
+}
+
+/// A Haskell type class and the methods it declares.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HaskellClass {
+    pub name: String,
+    pub methods: Vec<String>,
+}
+
+/// `import M (f, T(..))` or `import M hiding (f)`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HaskellImport {
+    /// The `site_byte` of its import record.
+    pub site_byte: u32,
+    pub hiding: bool,
+    pub names: Vec<String>,
+    pub types: Vec<HaskellTypeItem>,
+}
+
 /// What an Erlang file declares about other modules.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErlangFacts {
@@ -3192,6 +3248,7 @@ impl FileFacts {
             php_built_fields: Vec::new(),
             zig_type_results: Vec::new(),
             erlang: None,
+            haskell: None,
             vhdl: None,
             keyed_objects: Vec::new(),
             py: None,

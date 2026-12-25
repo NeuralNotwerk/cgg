@@ -2397,7 +2397,7 @@ const HASKELL_OPERATOR_LOCALS: bool = false;
 /// infix patterns; never a constructor, a field name, a type or a view
 /// pattern's function. Top-level declarations are the module's, never
 /// locals.
-fn collect_haskell(tree: &Tree, src: &[u8]) -> Vec<LocalBinding> {
+pub(crate) fn collect_haskell(tree: &Tree, src: &[u8]) -> Vec<LocalBinding> {
     let mut out: Vec<LocalBinding> = Vec::new();
     let text = |n: Node<'_>| n.utf8_text(src).unwrap_or("");
     let mut push =
@@ -2420,7 +2420,19 @@ fn collect_haskell(tree: &Tree, src: &[u8]) -> Vec<LocalBinding> {
         match node.kind() {
             // A clause's argument patterns; a lambda's.
             "function" | "lambda" => {
-                if let Some(ps) = node.child_by_field_name("patterns") {
+                // ``x `f` y = …``: both operands are patterns.
+                let head = (node.kind() == "function")
+                    .then(|| crate::plugins::haskell::infix_head(node))
+                    .flatten();
+                let operand = |f| head.and_then(|h| h.child_by_field_name(f));
+                for ps in [
+                    node.child_by_field_name("patterns"),
+                    operand("left_operand"),
+                    operand("right_operand"),
+                ]
+                .into_iter()
+                .flatten()
+                {
                     for v in haskell_pattern_vars(ps) {
                         push(
                             v,
@@ -2627,7 +2639,13 @@ fn haskell_bound_names(binds: Node<'_>) -> Vec<Node<'_>> {
         if !matches!(d.kind(), "function" | "bind") {
             continue;
         }
-        if let Some(n) = d.child_by_field_name("name") {
+        let infix_name = || {
+            crate::plugins::haskell::infix_head(d)?
+                .child_by_field_name("operator")
+                .filter(|o| o.kind() == "infix_id")?
+                .named_child(0)
+        };
+        if let Some(n) = d.child_by_field_name("name").or_else(infix_name) {
             match n.kind() {
                 "variable" => out.push(n),
                 "prefix_id" if HASKELL_OPERATOR_LOCALS => out.push(n),
