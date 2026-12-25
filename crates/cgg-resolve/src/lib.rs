@@ -53,6 +53,7 @@ pub mod r_packages;
 pub mod ruby_types;
 pub mod rust_modules;
 mod scope;
+mod shell_defs;
 pub use scope::local_receiver_heads;
 pub mod renames;
 pub mod scala_chains;

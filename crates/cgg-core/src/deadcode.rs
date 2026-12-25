@@ -369,6 +369,7 @@ impl Evidence {
                         | "attribute-string"
                         | "reflection"
                         | "bean-property"
+                        | "built-name"
                 ) =>
             {
                 Some(Confidence::Medium)

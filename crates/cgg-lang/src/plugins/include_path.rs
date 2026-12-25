@@ -16,6 +16,12 @@ pub const OWN_DIR_KIND: &str = "source-own-dir";
 /// An include whose directory is unknown: `path` is what follows it.
 pub const DYNAMIC_DIR_KIND: &str = "source-dynamic-dir";
 
+/// Every file of a directory a name pattern matches (`lib/*.sh`), the
+/// directory as in [`OWN_DIR_KIND`].
+pub const OWN_DIR_GLOB_KIND: &str = "source-own-dir-glob";
+/// The same with the directory as in [`DYNAMIC_DIR_KIND`].
+pub const DYNAMIC_DIR_GLOB_KIND: &str = "source-dynamic-dir-glob";
+
 /// A place relative to the including file.
 #[derive(Clone, Debug, PartialEq)]
 enum Place {
@@ -92,6 +98,9 @@ const MAX_DEPTH: u8 = 6;
 /// What a Bash `source` argument names: the import kind and path, or
 /// `None` for one with no expansion or no literal file name.
 pub(super) fn bash(arg: &str, vars: &Assigned) -> Option<(&'static str, String)> {
+    if let Some(glob) = bash_glob(arg, vars) {
+        return Some(glob);
+    }
     if !arg.contains(['$', '`']) {
         return None;
     }
@@ -99,6 +108,31 @@ pub(super) fn bash(arg: &str, vars: &Assigned) -> Option<(&'static str, String)>
         return Some((OWN_DIR_KIND, p));
     }
     dynamic(&unquoted(arg))
+}
+
+/// A `source` of a loop over a file pattern: only the last segment may
+/// hold `*`, and it must hold some literal text beside it.
+fn bash_glob(arg: &str, vars: &Assigned) -> Option<(&'static str, String)> {
+    let e = unquoted(arg);
+    let (dir, pattern) = e.rsplit_once('/')?;
+    if !pattern.contains('*')
+        || dir.contains('*') && !dir.contains('$')
+        || !is_literal(&pattern.replace('*', ""))
+        || !pattern.chars().any(char::is_alphanumeric)
+        || dir.is_empty()
+    {
+        return None;
+    }
+    // The directory is read as that of a file with a plain name.
+    let (kind, path) = bash(&format!("{dir}/_"), vars)
+        .or_else(|| is_literal(dir).then(|| (DYNAMIC_DIR_KIND, format!("{dir}/_"))))?;
+    let dir = path.strip_suffix('_')?;
+    let kind = if kind == OWN_DIR_KIND {
+        OWN_DIR_GLOB_KIND
+    } else {
+        DYNAMIC_DIR_GLOB_KIND
+    };
+    Some((kind, format!("{dir}{pattern}")))
 }
 
 /// The literal path after the last expansion of `arg`.
@@ -164,7 +198,17 @@ fn closing(s: &str, open: char, close: char) -> Option<usize> {
 
 /// `${…}` / `$name`, without its sigil and braces.
 fn bash_parameter(p: &str, vars: &Assigned, depth: u8) -> Option<Place> {
-    const SELF: &[&str] = &["0", "BASH_SOURCE", "BASH_SOURCE[0]", "(%):-%x", "(%):-%N"];
+    const SELF: &[&str] = &[
+        "0",
+        "BASH_SOURCE",
+        "BASH_SOURCE[0]",
+        "BATS_TEST_FILENAME",
+        "(%):-%x",
+        "(%):-%N",
+    ];
+    if p == "BATS_TEST_DIRNAME" {
+        return Some(Place::Dir(Vec::new()));
+    }
     if SELF.contains(&p) {
         return Some(Place::File);
     }

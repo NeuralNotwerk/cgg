@@ -42,7 +42,9 @@ use cgg_core::{
 use crate::class_scope::{BaseLinks, Kinship, OUTSIDE_BASE, Placed};
 use crate::kotlin_scope::{Named, Reach, Takes};
 use crate::names::owner_from_qn;
-use cgg_lang::plugins::include_path::{DYNAMIC_DIR_KIND, OWN_DIR_KIND};
+use cgg_lang::plugins::include_path::{
+    DYNAMIC_DIR_GLOB_KIND, DYNAMIC_DIR_KIND, OWN_DIR_GLOB_KIND, OWN_DIR_KIND,
+};
 
 /// The cause of a resolution that scored `confidence` with `targets`
 /// callables, when nothing more specific is known: `None` at `high`, one
@@ -2107,6 +2109,7 @@ pub fn resolve(
             Some((*id, crate::libscope::php_namespace_at(f, n.start_byte)))
         })
         .collect();
+    let replaced_shell_fns = crate::shell_defs::hidden_from_others(facts);
     let export_lists = ExportLists::build(facts);
     let lean_imports = LeanImports::build(facts);
     let mut multi_file_qns: std::collections::HashSet<(String, String)> =
@@ -2135,6 +2138,7 @@ pub fn resolve(
         // Named only inside the function around it, which intra-file
         // linking settles, never by its enclosing type or its bare name.
         if local_fns.contains(&(c.file, c.start_byte))
+            || replaced_shell_fns.contains(&(c.file, c.start_byte))
             || c.attributes.iter().any(|a| a == cgg_core::NESTED_FN_ATTR)
         {
             continue;
@@ -3104,6 +3108,7 @@ pub fn resolve(
         include_by_exact.entry(f.path.as_path()).or_insert(f);
         include_by_last.add(f);
     }
+    include_by_last.shell_dirs = shell_dirs(facts);
     let ql_scope = QlScope::build(facts, &include_by_last);
     // Rust: the crates each file's code can call into.
     let rust_crates = crate::crate_scope::RustCrateScope::build(facts);
@@ -3591,6 +3596,16 @@ pub fn resolve(
                     OWN_DIR_KIND => {
                         collect_own_dir_include(
                             imp.path.trim(),
+                            facts,
+                            &include_by_exact,
+                            &include_by_last,
+                            &mut direct_imports,
+                            &mut include_visited,
+                        );
+                    }
+                    OWN_DIR_GLOB_KIND | DYNAMIC_DIR_GLOB_KIND => {
+                        collect_glob_include(
+                            imp,
                             facts,
                             &include_by_exact,
                             &include_by_last,
@@ -4258,6 +4273,7 @@ pub fn resolve(
             let mut file_mods = crate::modules::FileModules::build(&modix, facts, &vocab);
             file_mods.includes = std::mem::take(&mut include_visited.visited);
             file_mods.uncertain_includes = include_visited.take_uncertain();
+            file_mods.sourced_overrides = include_visited.take_overrides();
             if cgg_core::same_family(&lang, "c") && !declared_by_file.is_empty() {
                 let mut seen: Vec<FileId> = file_mods.includes.keys().copied().collect();
                 seen.push(facts.file);
@@ -8309,6 +8325,151 @@ fn collect_own_dir_include(
     );
 }
 
+/// The Bash files of each directory, in walk order: empty unless some
+/// file sources a name pattern.
+fn shell_dirs(facts: &[FileFacts]) -> HashMap<&std::path::Path, Vec<&FileFacts>> {
+    let mut out: HashMap<&std::path::Path, Vec<&FileFacts>> = HashMap::new();
+    let shell = || facts.iter().filter(|f| f.language == "bash");
+    if shell().any(|f| {
+        f.imports
+            .iter()
+            .any(|i| i.kind == OWN_DIR_GLOB_KIND || i.kind == DYNAMIC_DIR_GLOB_KIND)
+    }) {
+        for f in shell() {
+            if let Some(dir) = f.path.parent() {
+                out.entry(dir).or_default().push(f);
+            }
+        }
+    }
+    out
+}
+
+/// The files a Bash `source` names, and those they source.
+fn collect_shell_source(
+    imp: &cgg_core::ImportRecord,
+    includer: &FileFacts,
+    include_by_exact: &HashMap<&std::path::Path, &FileFacts>,
+    include_by_last: &IncludeByLast<'_>,
+    direct_imports: &mut HashMap<String, Vec<String>>,
+    depth: u8,
+    closure: &mut IncludeClosure,
+) {
+    let path = imp.path.trim();
+    match imp.kind.as_str() {
+        "source" if !path.is_empty() => collect_include_defs(
+            path,
+            includer,
+            include_by_exact,
+            include_by_last,
+            direct_imports,
+            depth,
+            closure,
+        ),
+        OWN_DIR_KIND => collect_own_dir_include(
+            path,
+            includer,
+            include_by_exact,
+            include_by_last,
+            direct_imports,
+            closure,
+        ),
+        DYNAMIC_DIR_KIND => collect_dynamic_include(
+            path,
+            includer,
+            include_by_exact,
+            include_by_last,
+            direct_imports,
+            closure,
+        ),
+        OWN_DIR_GLOB_KIND | DYNAMIC_DIR_GLOB_KIND => collect_glob_include(
+            imp,
+            includer,
+            include_by_exact,
+            include_by_last,
+            direct_imports,
+            closure,
+        ),
+        _ => {}
+    }
+}
+
+/// `for f in "$DIR"/lib/*.sh; do source "$f"; done`: every file the
+/// pattern matches in the directory. One whose directory is unknown is a
+/// guess, as in [`collect_dynamic_include`].
+fn collect_glob_include(
+    imp: &cgg_core::ImportRecord,
+    includer: &FileFacts,
+    include_by_exact: &HashMap<&std::path::Path, &FileFacts>,
+    include_by_last: &IncludeByLast<'_>,
+    direct_imports: &mut HashMap<String, Vec<String>>,
+    closure: &mut IncludeClosure,
+) {
+    let (dir, pattern) = imp.path.rsplit_once('/').unwrap_or((".", &imp.path));
+    let matching = |d: &std::path::Path| -> Vec<&FileFacts> {
+        include_by_last
+            .shell_dirs
+            .get(normalize_lexically(&d.join(dir)).as_path())
+            .into_iter()
+            .flatten()
+            .filter(|f| {
+                f.file != includer.file
+                    && f.path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| matches_star(pattern, n))
+            })
+            .copied()
+            .collect()
+    };
+    let own = includer.path.parent().unwrap_or(std::path::Path::new(""));
+    let mut targets = matching(own);
+    let certain = imp.kind == OWN_DIR_GLOB_KIND && !targets.is_empty();
+    if targets.is_empty() {
+        targets = includer
+            .path
+            .ancestors()
+            .skip(2)
+            .map(matching)
+            .find(|t| !t.is_empty())
+            .unwrap_or_default();
+    }
+    let outer = closure.guessing;
+    closure.guessing |= !certain;
+    for target in targets {
+        expand_include(
+            target,
+            include_by_exact,
+            include_by_last,
+            direct_imports,
+            SOURCE_DEPTH,
+            closure,
+        );
+    }
+    closure.guessing = outer;
+}
+
+/// Whether `name` matches a file pattern whose only wildcard is `*`, which
+/// never matches a leading `.`.
+fn matches_star(pattern: &str, name: &str) -> bool {
+    let Some((first, tail)) = pattern.split_once('*') else {
+        return pattern == name;
+    };
+    let Some(mut rest) = name.strip_prefix(first) else {
+        return false;
+    };
+    if first.is_empty() && name.starts_with('.') {
+        return false;
+    }
+    let (middle, last) = tail.rsplit_once('*').unwrap_or(("", tail));
+    for part in middle.split('*') {
+        match rest.find(part) {
+            Some(i) => rest = &rest[i + part.len()..],
+            None => return false,
+        }
+    }
+    rest.ends_with(last)
+}
+
 /// The file an include whose directory is a variable names
 /// ([`cgg_lang::plugins::include_path::DYNAMIC_DIR_KIND`]): the literal
 /// rest of the path under the nearest directory above the includer that
@@ -8544,12 +8705,28 @@ struct IncludeClosure {
     /// first set minus the second uncertain.
     guessed: std::collections::HashSet<FileId>,
     certain: std::collections::HashSet<FileId>,
+    /// Bash: the files in the order they were first reached, those reached
+    /// again, and the functions a file defines after sourcing files that may
+    /// define them too, with those files.
+    reached: Vec<FileId>,
+    again: std::collections::HashSet<FileId>,
+    overrides: Vec<(String, FileId, Vec<FileId>)>,
     /// Only the files are wanted ([`c_include_closures`]): no definition
     /// is collected.
     files_only: bool,
 }
 
 impl IncludeClosure {
+    /// Bash: per function name, a file whose definition replaces those of
+    /// the files listed. One sourced a second time may define its own anew.
+    fn take_overrides(&mut self) -> Vec<(String, FileId, Vec<FileId>)> {
+        let mut out = std::mem::take(&mut self.overrides);
+        for (_, _, losers) in &mut out {
+            losers.retain(|f| !self.again.contains(f));
+        }
+        out
+    }
+
     /// The files a binding into is a guess: those [`Self::uncertain`]
     /// names, and those reached only through an uncertain C-family pick.
     fn take_uncertain(&mut self) -> std::collections::HashSet<FileId> {
@@ -8877,6 +9054,8 @@ fn ql_import_targets(
 pub(crate) struct IncludeByLast<'a> {
     by_last: HashMap<&'a std::ffi::OsStr, Vec<&'a FileFacts>>,
     program_dirs: std::collections::HashSet<&'a std::path::Path>,
+    /// [`shell_dirs`].
+    shell_dirs: HashMap<&'a std::path::Path, Vec<&'a FileFacts>>,
 }
 
 impl<'a> IncludeByLast<'a> {
@@ -9147,8 +9326,20 @@ fn expand_include(
         closure.guessed.insert(target.file);
     }
     match closure.visited.get(&target.file) {
-        Some(&best) if best >= depth && !promoted => return,
-        _ => {
+        Some(&best) if best >= depth && !promoted => {
+            if target.language == "bash" {
+                closure.again.insert(target.file);
+            }
+            return;
+        }
+        seen => {
+            if target.language == "bash" {
+                if seen.is_none() {
+                    closure.reached.push(target.file);
+                } else {
+                    closure.again.insert(target.file);
+                }
+            }
             closure.visited.insert(target.file, depth);
         }
     }
@@ -9199,6 +9390,9 @@ fn expand_include(
             .push(d.qualified_name.clone());
     }
     // Transitively follow includes in the target.
+    let sourced_from = closure.reached.len();
+    // Bash: how many files were reached after each `source`.
+    let mut sourced: Vec<(u32, usize)> = Vec::new();
     for imp in &target.imports {
         if imp.kind == "include"
             || (imp.kind == "system-include" && !is_platform_header(imp.path.trim()))
@@ -9212,6 +9406,38 @@ fn expand_include(
                 depth - 1,
                 closure,
             );
+        } else if target.language == "bash" {
+            collect_shell_source(
+                imp,
+                target,
+                include_by_exact,
+                include_by_last,
+                direct_imports,
+                depth - 1,
+                closure,
+            );
+            sourced.push((imp.site_byte, closure.reached.len()));
+        }
+    }
+    // A function defined after a `source` replaces the sourced one.
+    if closure.reached.len() > sourced_from {
+        for d in defs {
+            let upto = sourced
+                .iter()
+                .rfind(|(at, _)| *at < d.start_byte)
+                .map_or(sourced_from, |(_, n)| *n);
+            if upto > sourced_from
+                && d.preproc_branches.is_empty()
+                && direct_imports
+                    .get(&d.simple_name)
+                    .is_some_and(|q| q.len() > 1)
+            {
+                closure.overrides.push((
+                    d.simple_name.clone(),
+                    target.file,
+                    closure.reached[sourced_from..upto].to_vec(),
+                ));
+            }
         }
     }
 }
@@ -18974,9 +19200,21 @@ fn included_copies(
             continue;
         }
         match per_file.iter_mut().find(|(f, _, _)| *f == n.file) {
+            // Replaced definitions are gone from `by_simple`
+            // (`shell_defs`): these are the arms of a condition.
+            Some(_) if lang == "bash" => per_file.push((n.file, n.id, n.start_byte)),
             Some(slot) if n.start_byte >= slot.2 => *slot = (n.file, n.id, n.start_byte),
             Some(_) => {}
             None => per_file.push((n.file, n.id, n.start_byte)),
+        }
+    }
+    for (_, winner, losers) in file_mods
+        .sourced_overrides
+        .iter()
+        .filter(|(n, _, _)| n == name)
+    {
+        if per_file.iter().any(|(f, _, _)| f == winner) {
+            per_file.retain(|(f, _, _)| !losers.contains(f));
         }
     }
     (!per_file.is_empty()).then(|| per_file.into_iter().map(|(_, c, _)| c).collect())

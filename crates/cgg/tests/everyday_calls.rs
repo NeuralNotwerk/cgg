@@ -12,7 +12,7 @@ use std::process::Command;
 use tempfile::TempDir;
 
 /// The JSON `args` print over `files`.
-fn run(files: &[(&str, &str)], args: &[&str]) -> serde_json::Value {
+pub(crate) fn run(files: &[(&str, &str)], args: &[&str]) -> serde_json::Value {
     let dir = TempDir::new().unwrap();
     for (rel, body) in files {
         let p = dir.path().join(rel);

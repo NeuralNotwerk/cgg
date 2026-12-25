@@ -3174,6 +3174,15 @@ pub fn link_file_in(
             let keep = candidates[pos];
             candidates = vec![keep];
         }
+        // A shell function redefined in the file: the one in force.
+        if candidates.len() > 1 && facts.language == "bash" {
+            let live = crate::shell_defs::reached(
+                &candidates,
+                enclosing.map(|i| &facts.definitions[i]),
+                Some(rref.site_byte),
+            );
+            candidates.retain(|(i, _)| live.contains(i));
+        }
         if let Some(settled) = settled {
             candidates = settled;
             (shadowed_by_local, lexically_hidden) = (false, false);
@@ -3435,6 +3444,27 @@ pub fn link_file_in(
                         resolver: resolver_id.clone(),
                         weight: 1,
                         uncertain: Some(Uncertainty::Preprocessor),
+                    });
+                }
+            }
+            // Bash: the arms of an `if` or `case` define one function
+            // each its own way (`shell_defs`); any may be in force.
+            _ if facts.language == "bash"
+                && candidates.len() <= fanout_cap
+                && (src.is_some() || module_src.is_some()) =>
+            {
+                let src_id = src.or(module_src).expect("guarded above");
+                for (cand_idx, _) in &candidates {
+                    out.edges.push(CallEdge {
+                        src: src_id,
+                        dst: def_ids[&(facts.file, *cand_idx)],
+                        site_line: rref.site_line,
+                        site_byte: rref.site_byte,
+                        confidence: Confidence::Medium,
+                        via: Via::Direct,
+                        resolver: resolver_id.clone(),
+                        weight: 1,
+                        uncertain: Some(Uncertainty::Candidates),
                     });
                 }
             }
