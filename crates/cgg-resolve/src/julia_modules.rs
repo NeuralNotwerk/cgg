@@ -859,14 +859,14 @@ impl<'a> Shapes<'a> {
             return true;
         }
         if a == p {
-            // `Val{401}` and `Val{404}`.
+            // `Val{401}` and `Val{404}`, `Type{MIME"text/html"}`.
             let literal = |t: &str| {
                 let inside = t.split_once('{')?.1.strip_suffix('}')?.trim().to_string();
-                inside
-                    .starts_with(|c: char| c.is_ascii_digit() || c == ':')
-                    .then_some(inside)
+                (inside.starts_with(|c: char| c.is_ascii_digit() || c == ':')
+                    || inside.starts_with("MIME\""))
+                .then_some(inside)
             };
-            return a != "Val"
+            return !matches!(a, "Val" | "Type")
                 || match (literal(arg), literal(param)) {
                     (Some(x), Some(y)) => x == y,
                     _ => true,

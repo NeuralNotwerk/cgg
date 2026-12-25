@@ -1029,6 +1029,10 @@ impl<'a> JuliaWalker<'a> {
             {
                 "Symbol"
             }
+            // `MIME"text/html"` names a type.
+            "prefixed_string_literal" if self.text(n).starts_with("MIME\"") => {
+                return format!("Type{{{}}}", self.text(n));
+            }
             "call_expression" => {
                 let built = self.built_type(n);
                 if built != "Val" {
@@ -1739,7 +1743,7 @@ mod tests {
         assert_eq!(paths, ["x.jl", "d/y.jl", "", ""]);
         let names: Vec<&str> = s.exports.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["f", "g"]);
-        assert!(extract("f() = 1\n").julia_scopes.is_none());
+        assert!(extract("x = 1\n").julia_scopes.is_none());
     }
 
     #[test]
@@ -1842,5 +1846,48 @@ mod tests {
         // Near-miss: a typed variable assignment is not a method.
         let v = extract("x::Int = g(1)\n");
         assert!(defs(&v).is_empty(), "{:?}", defs(&v));
+    }
+
+    #[test]
+    fn definitions_are_named_by_their_heads() {
+        let f = extract(
+            "function Base.:(==)(a, b) end\nBase.:+(a, b) = 1\n-(a) = 1\n\
+             (m::Model{T})(x) where T = m\nfunction (::Model)(x) end\n\
+             function (h)(x) end\nT{X}(a) where X = 1\na ⊗ b = 1\n\
+             macro mac(e) end\nk = x -> x\nfunction (x) x end\n",
+        );
+        assert_eq!(
+            defs(&f),
+            [
+                "Base.==",
+                "Base.+",
+                "-",
+                "(::Model)",
+                "(::Model)",
+                "h",
+                "T",
+                "⊗",
+                "@mac",
+                "k"
+            ]
+        );
+        assert!(refs(&f).is_empty(), "{:?}", refs(&f));
+    }
+
+    #[test]
+    fn methods_and_calls_record_what_they_take_and_pass() {
+        let f = extract(
+            "f(a::Int, b = 1, c...; k = 2) = 1\n\
+             g(x::A, y::B) = begin y = 1; f(x, y, \"s\"; k = 1) end\n\
+             h(xs) = f(1, xs...)\n",
+        );
+        let s = f.julia_scopes.unwrap();
+        let m = &s.methods[0];
+        assert_eq!((m.required, m.max), (1, None));
+        assert_eq!(m.types, ["Int", ""]);
+        let c = &s.calls[0];
+        assert_eq!((c.args, c.open), (3, false));
+        assert_eq!(c.types, ["A", "", "String"]);
+        assert_eq!((s.calls[1].args, s.calls[1].open), (1, true));
     }
 }

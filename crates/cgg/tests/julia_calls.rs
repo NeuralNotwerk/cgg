@@ -144,6 +144,9 @@ v(::Val{404}) = 1
 v(::Val{500}) = 2
 s(x::Number) = 1
 s(x::AbstractString) = 2
+r(::Type{MIME\"text/html\"}) = 1
+r(::Type{MIME\"text/plain\"}) = 2
+page() = r(MIME\"text/html\")
 typed(x::A) = f(x)
 unknown(x) = f(x)
 again(x::A) = begin x = other(x); f(x) end
@@ -163,6 +166,7 @@ number() = s(1)
     assert_eq!(of(&e, "val"), ["v:5 high"]);
     assert_eq!(of(&e, "text"), ["s:8 high"]);
     assert_eq!(of(&e, "number"), ["s:7 high"]);
+    assert_eq!(of(&e, "page"), ["r:9 high"]);
 }
 
 #[test]
