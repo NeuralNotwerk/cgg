@@ -324,6 +324,11 @@ pub(crate) fn record_class_annotations(
 /// through a class with no members (`class EmptyBase: XCTestCase {}`).
 pub const CLASS_BASES_KIND: &str = "class-bases";
 
+/// The [`cgg_core::facts::ViewRef`] kind naming the types a Groovy class
+/// answers calls with beside its bases, one per line of the detail: those
+/// of its `@Delegate` fields, and a trait's `@SelfType`.
+pub const GROOVY_LENT_KIND: &str = "groovy-lent-members";
+
 /// The [`cgg_core::facts::ViewRef`] kind naming the JVM class of a Kotlin
 /// file with `@file:JvmName`.
 pub const KOTLIN_FILE_CLASS_KIND: &str = "kotlin-file-class";

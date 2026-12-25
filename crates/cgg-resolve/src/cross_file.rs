@@ -9584,6 +9584,70 @@ impl KotlinExtensions {
     }
 }
 
+/// Whether Groovy's `import static <path>` names the member `qn` whose path
+/// is not `path` itself: `import static Util.f` names a class of the file's
+/// own package, and a class the grammar lost leaves its members under the
+/// package alone.
+fn groovy_import_reaches(path: &str, qn: &str) -> bool {
+    let Some((class, name)) = path.rsplit_once('.') else {
+        return false;
+    };
+    match class.rsplit_once('.') {
+        None => qn
+            .strip_suffix(path)
+            .is_some_and(|head| head.ends_with('.')),
+        Some((package, _)) => qn
+            .rsplit_once('.')
+            .is_some_and(|(owner, member)| owner == package && member == name),
+    }
+}
+
+/// The bare names of the classes around `caller_qn`, innermost first.
+fn enclosing_owners(caller_qn: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cut = caller_qn;
+    while let Some((prefix, _)) = crate::names::split_last_segment(cut) {
+        out.extend(owner_from_qn(cut).map(str::to_string));
+        cut = prefix;
+    }
+    out
+}
+
+/// The members named `name` that the Groovy classes `owners`, or a class
+/// they inherit from, have of the types [`cgg_lang::plugins::GROOVY_LENT_KIND`]
+/// records.
+fn groovy_lent_members(
+    graph: &Graph,
+    libix: &crate::libscope::LibIndex<'_>,
+    owners: Vec<String>,
+    name: &str,
+    by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    bases_by_owner: &HashMap<(String, String), Vec<String>>,
+    fit: &OverloadFit<'_>,
+) -> Option<Vec<CallableId>> {
+    if !libix.groovy_lends() {
+        return None;
+    }
+    with_ancestors("groovy", owners, bases_by_owner)
+        .iter()
+        .flat_map(|class| libix.groovy_lent(class))
+        .find_map(|ty| {
+            let own =
+                by_owner_method.get(&("groovy".into(), ty.to_string(), name.into()));
+            if let Some(own) = own.filter(|v| fit.any_fits(graph, v)) {
+                return Some(own.clone());
+            }
+            resolve_via_bases_fitting(
+                "groovy",
+                ty,
+                name,
+                by_owner_method,
+                bases_by_owner,
+                |v| fit.any_fits(graph, v),
+            )
+        })
+}
+
 /// Whether the Groovy method of the signature `sig` can be called as a
 /// member of a `String` with `arity` arguments: a `static` one whose first
 /// parameter, the value, is declared a `String` or a `CharSequence`.
@@ -11661,11 +11725,13 @@ fn bare_call_reaches(
         CallableKind::Method | CallableKind::Destructor | CallableKind::Property
     ) || (lang == "rust" && rust_type_owned(&c.qualified_name));
     let statically_imported = || {
-        direct_imports
-            .get(&r.name)
-            .is_some_and(|v| v.contains(&c.qualified_name))
-            || crate::names::split_last_segment(&c.qualified_name)
-                .is_some_and(|(o, _)| unqualified_prefixes.iter().any(|p| p == o))
+        direct_imports.get(&r.name).is_some_and(|v| {
+            v.contains(&c.qualified_name)
+                || lang == "groovy"
+                    && v.iter()
+                        .any(|p| groovy_import_reaches(p, &c.qualified_name))
+        }) || crate::names::split_last_segment(&c.qualified_name)
+            .is_some_and(|(o, _)| unqualified_prefixes.iter().any(|p| p == o))
     };
     match lang {
         "python" | "rust" | "javascript" | "typescript" | "php" | "fsharp" | "lua"
@@ -11744,22 +11810,7 @@ fn bare_call_reaches(
                     .and_then(|c| graph.callables.get(&c))
                     .is_some_and(|c| c.kind == CallableKind::Function) =>
         {
-            // A file whose class the grammar lost names its members under
-            // the package alone.
             statically_imported()
-                || direct_imports.get(&r.name).is_some_and(|v| {
-                    v.iter().any(|path| {
-                        path.rsplit_once('.')
-                            .and_then(|(class, name)| {
-                                let (package, _) = class.rsplit_once('.')?;
-                                c.qualified_name
-                                    .strip_prefix(package)?
-                                    .strip_prefix('.')
-                                    .map(|rest| rest == name)
-                            })
-                            .unwrap_or(false)
-                    })
-                })
         }
         "java" | "csharp" | "scala" | "apex" | "swift" | "solidity" | "ql" | "groovy" => {
             // Scala records every `def` as a function; a member is one
@@ -12440,11 +12491,11 @@ fn one_declaring_ancestor(
 
 /// Languages where `super` inside an anonymous class or object expression
 /// is recorded against the enclosing named class (Scala `new T { … }`,
-/// Kotlin `object : T()`, Groovy anonymous classes): the class whose bases
-/// the walk starts from may not be the one `super` names, so a binding
-/// through it is never certain.
-fn super_owner_may_be_anonymous(lang: &str) -> bool {
-    matches!(lang, "scala" | "kotlin" | "groovy")
+/// Kotlin `object : T()`, a Groovy anonymous class, whose plugin marks the
+/// call `loose_self`): the class whose bases the walk starts from may not be
+/// the one `super` names, so a binding through it is never certain.
+fn super_owner_may_be_anonymous(lang: &str, r: &cgg_core::RefRecord) -> bool {
+    matches!(lang, "scala" | "kotlin") || lang == "groovy" && r.loose_self
 }
 
 /// Rust: whether a typed owner lookup's result is the type the receiver
@@ -14206,7 +14257,7 @@ fn try_resolve_ref(
                                 && cert.path_even_weak(f)
                         }))
                         || (lang != "ql"
-                            && !super_owner_may_be_anonymous(lang)
+                            && !super_owner_may_be_anonymous(lang, r)
                             && found.as_deref().is_some_and(|f| {
                                 cert.owner_name(lang, own)
                                     && cert.owner(f)
@@ -15088,6 +15139,24 @@ fn try_resolve_ref(
                 return member;
             }
             *module_certain = false;
+        }
+        // Groovy: a member the calling class has of a `@Delegate` field
+        // or, in a trait, of its `@SelfType`.
+        if lang == "groovy"
+            && !r.dot_call
+            && !direct_imports.contains_key(&r.name)
+            && let Some(caller) = caller_qn
+            && let Some(ids) = groovy_lent_members(
+                graph,
+                libix,
+                enclosing_owners(caller),
+                &r.name,
+                by_owner_method,
+                bases_by_owner,
+                &fit,
+            )
+        {
+            return Some(ids);
         }
         // Groovy: a step of the caller's own Jenkins shared library.
         if lang == "groovy"
@@ -17313,6 +17382,24 @@ fn try_resolve_ref(
             }
         }
 
+        // Step 4d (Groovy): a member of a `@Delegate` field of the
+        // receiver's class.
+        if lang == "groovy"
+            && !r.paren_less
+            && !r.value_ref
+            && rh.starts_with(char::is_uppercase)
+            && let Some(ids) = groovy_lent_members(
+                graph,
+                libix,
+                vec![crate::dispatch::type_stem(rh).to_string()],
+                &r.name,
+                by_owner_method,
+                bases_by_owner,
+                &OverloadFit::new(lang, r.arity, signatures),
+            )
+        {
+            return Some(ids);
+        }
         // Step 4d (Groovy): `s.shout()` on a `String` may be a category's
         // or an extension class's method: a static one whose first
         // parameter is a `String`. Only here: a method of the JDK or of

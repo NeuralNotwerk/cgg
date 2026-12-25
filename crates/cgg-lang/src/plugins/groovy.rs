@@ -257,6 +257,61 @@ impl<'a> GroovyWalker<'a> {
         super::record_member_fields(self.facts, first_def, &owner, ".", "this.", &fields);
     }
 
+    /// The types whose members the type `node` has beside those it
+    /// declares and inherits ([`super::GROOVY_LENT_KIND`]).
+    fn record_lent_members(&mut self, node: Node) {
+        let mut types: Vec<String> = Vec::new();
+        for a in self.annotations(node, "SelfType") {
+            let Some(args) = a.child_by_field_name("arguments") else {
+                continue;
+            };
+            for arg in args.named_children(&mut args.walk()) {
+                if arg.kind() == "list_literal" {
+                    let mut c = arg.walk();
+                    types.extend(
+                        arg.named_children(&mut c)
+                            .filter_map(|t| self.local_class(t)),
+                    );
+                } else {
+                    types.extend(self.local_class(arg));
+                }
+            }
+        }
+        if let Some(body) = node.child_by_field_name("body") {
+            for f in body.named_children(&mut body.walk()) {
+                if f.kind() == "field_declaration"
+                    && !self.annotations(f, "Delegate").is_empty()
+                {
+                    types.extend(
+                        f.child_by_field_name("type")
+                            .and_then(|t| self.local_class(t)),
+                    );
+                }
+            }
+        }
+        if !types.is_empty() {
+            self.facts.view_refs.push(cgg_core::ViewRef {
+                kind: super::GROOVY_LENT_KIND.into(),
+                name: self.scope.join("."),
+                site_line: node.start_position().row as u32 + 1,
+                site_byte: node.start_byte() as u32,
+                detail: types.join("\n"),
+            });
+        }
+    }
+
+    /// The annotations of the declaration `node` named `name`, by simple
+    /// name.
+    fn annotations<'t>(&self, node: Node<'t>, name: &str) -> Vec<Node<'t>> {
+        node.children(&mut node.walk())
+            .filter(|a| {
+                a.kind() == "annotation"
+                    && a.child_by_field_name("name")
+                        .is_some_and(|n| self.text(n).rsplit('.').next() == Some(name))
+            })
+            .collect()
+    }
+
     fn walk(&mut self, node: Node) {
         match node.kind() {
             "package_declaration" => {
@@ -298,6 +353,7 @@ impl<'a> GroovyWalker<'a> {
                 self.in_closure = outer;
                 if named {
                     self.record_member_fields(node, first_def);
+                    self.record_lent_members(node);
                 }
                 self.bases.pop();
                 if named {
@@ -684,6 +740,19 @@ impl<'a> GroovyWalker<'a> {
         // `module('a') tries('1')`: Groovy calls `tries` on the result of
         // `module('a')`, a method call, never a bare one.
         let dot_call = recv.is_none() && continues_a_command_chain(node, self.source);
+        // A bare call another object may answer, and a `super` of a class
+        // the qualified names do not show: an anonymous one, or the one a
+        // trait is mixed into.
+        let loose_self = match recv {
+            None => !dot_call && self.in_closure,
+            Some(_) if receiver_hint == "super" => {
+                self.in_closure
+                    || std::iter::successors(node.parent(), |n| n.parent())
+                        .find(|n| TYPE_DECLARATIONS.contains(&n.kind()))
+                        .is_some_and(|n| n.kind() == "trait_declaration")
+            }
+            Some(_) => false,
+        };
         self.facts.references.push(RefRecord {
             name,
             receiver_hint,
@@ -692,7 +761,7 @@ impl<'a> GroovyWalker<'a> {
             typed_receiver,
             arity,
             dot_call,
-            loose_self: recv.is_none() && !dot_call && self.in_closure,
+            loose_self,
             ..Default::default()
         });
     }

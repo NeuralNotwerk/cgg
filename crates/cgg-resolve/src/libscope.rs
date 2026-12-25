@@ -379,6 +379,9 @@ pub(crate) struct LibIndex<'a> {
     /// Groovy: a Jenkins shared library's root and the name of a step
     /// (`vars/build.groovy`) → the step's `call`s.
     groovy_steps: HashMap<(&'a Path, &'a str), Vec<CallableId>>,
+    /// Groovy: class → the types whose members it answers with beside its
+    /// own (`cgg_lang::plugins::GROOVY_LENT_KIND`), by last segment.
+    groovy_lent: HashMap<&'a str, Vec<&'a str>>,
     /// Zig: normalized path → file.
     zig_by_path: HashMap<PathBuf, FileId>,
     /// Zig: each file's top-level `const NAME = @import(…)` /
@@ -493,11 +496,25 @@ impl<'a> LibIndex<'a> {
         ix.build_fsharp(graph, facts);
         ix.build_dart_callables(graph);
         ix.build_dart(facts);
-        ix.build_groovy_steps(graph);
+        ix.build_groovy(graph, facts);
         ix
     }
 
-    fn build_groovy_steps(&mut self, graph: &'a Graph) {
+    fn build_groovy(&mut self, graph: &'a Graph, facts: &'a [FileFacts]) {
+        for f in facts.iter().filter(|f| f.language == "groovy") {
+            for v in &f.view_refs {
+                if v.kind != cgg_lang::plugins::GROOVY_LENT_KIND {
+                    continue;
+                }
+                let last = |t: &'a str| t.rsplit('.').next().unwrap_or(t);
+                let lent = self.groovy_lent.entry(last(&v.name)).or_default();
+                for t in v.detail.lines().map(last) {
+                    if !lent.contains(&t) {
+                        lent.push(t);
+                    }
+                }
+            }
+        }
         for c in graph.callables.values() {
             if c.simple_name == "call"
                 && c.qualified_name == "call"
@@ -517,6 +534,16 @@ impl<'a> LibIndex<'a> {
         for v in self.groovy_steps.values_mut() {
             v.sort_unstable_by_key(|c| c.as_u64());
         }
+    }
+
+    /// The types that lend the Groovy class `class` their members.
+    pub(crate) fn groovy_lent(&self, class: &str) -> &[&'a str] {
+        self.groovy_lent.get(class).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether some Groovy class has such members.
+    pub(crate) fn groovy_lends(&self) -> bool {
+        !self.groovy_lent.is_empty()
     }
 
     /// The `call`s of the step `name` of the shared library whose `vars`
