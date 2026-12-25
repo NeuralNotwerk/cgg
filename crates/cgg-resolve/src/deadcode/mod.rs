@@ -865,6 +865,9 @@ pub fn analyze(
     // reflection screen (WS28b).
     let mut dyn_types: std::collections::HashSet<(&str, &str)> =
         std::collections::HashSet::new();
+    // Bash function names built at run time (`"${root}_add"`): the text
+    // before and after the expansion.
+    let mut dyn_patterns: Vec<(&str, &str, &str)> = Vec::new();
     // Properties a Groovy or Kotlin file touches (`d.size`): a Java
     // accessor of that name may run.
     let mut bean_names: std::collections::HashSet<&str> =
@@ -877,6 +880,15 @@ pub fn analyze(
             }
             if d.via == cgg_core::DYN_MEMBERS_OF {
                 dyn_types.insert((f.language.as_str(), d.name.as_str()));
+                continue;
+            }
+            if d.via == cgg_core::DYN_NAME_PATTERN
+                && let Some((prefix, suffix)) = d.name.split_once('*')
+            {
+                let pattern = (f.language.as_str(), prefix, suffix);
+                if !dyn_patterns.contains(&pattern) {
+                    dyn_patterns.push(pattern);
+                }
                 continue;
             }
             let screen = if cgg_core::DYN_MODULE_LOADERS.contains(&d.via.as_str()) {
@@ -1212,6 +1224,16 @@ pub fn analyze(
         {
             ev.push(Evidence::NameCollidesWithScreenedSite {
                 screen: (*screen).into(),
+                sites: 1,
+            });
+        } else if dyn_patterns.iter().any(|(lang, prefix, suffix)| {
+            nd.language == *lang
+                && nd.simple_name.len() > prefix.len() + suffix.len()
+                && nd.simple_name.starts_with(prefix)
+                && nd.simple_name.ends_with(suffix)
+        }) {
+            ev.push(Evidence::NameCollidesWithScreenedSite {
+                screen: "reflection".into(),
                 sites: 1,
             });
         } else if !dyn_types.is_empty()

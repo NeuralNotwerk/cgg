@@ -42,7 +42,9 @@ use cgg_core::{
 use crate::class_scope::{BaseLinks, Kinship, OUTSIDE_BASE, Placed};
 use crate::kotlin_scope::{Named, Reach, Takes};
 use crate::names::owner_from_qn;
-use cgg_lang::plugins::include_path::{DYNAMIC_DIR_KIND, OWN_DIR_KIND};
+use cgg_lang::plugins::include_path::{
+    DYNAMIC_DIR_GLOB_KIND, DYNAMIC_DIR_KIND, OWN_DIR_GLOB_KIND, OWN_DIR_KIND,
+};
 
 /// The cause of a resolution that scored `confidence` with `targets`
 /// callables, when nothing more specific is known: `None` at `high`, one
@@ -2107,6 +2109,7 @@ pub fn resolve(
             Some((*id, crate::libscope::php_namespace_at(f, n.start_byte)))
         })
         .collect();
+    let replaced_shell_fns = crate::shell_defs::hidden_from_others(facts);
     let export_lists = ExportLists::build(facts);
     let lean_imports = LeanImports::build(facts);
     let mut multi_file_qns: std::collections::HashSet<(String, String)> =
@@ -2135,6 +2138,7 @@ pub fn resolve(
         // Named only inside the function around it, which intra-file
         // linking settles, never by its enclosing type or its bare name.
         if local_fns.contains(&(c.file, c.start_byte))
+            || replaced_shell_fns.contains(&(c.file, c.start_byte))
             || c.attributes.iter().any(|a| a == cgg_core::NESTED_FN_ATTR)
         {
             continue;
@@ -3104,6 +3108,7 @@ pub fn resolve(
         include_by_exact.entry(f.path.as_path()).or_insert(f);
         include_by_last.add(f);
     }
+    let shell_dirs = shell_dirs(facts);
     let ql_scope = QlScope::build(facts, &include_by_last);
     // Rust: the crates each file's code can call into.
     let rust_crates = crate::crate_scope::RustCrateScope::build(facts);
@@ -3592,6 +3597,17 @@ pub fn resolve(
                         collect_own_dir_include(
                             imp.path.trim(),
                             facts,
+                            &include_by_exact,
+                            &include_by_last,
+                            &mut direct_imports,
+                            &mut include_visited,
+                        );
+                    }
+                    OWN_DIR_GLOB_KIND | DYNAMIC_DIR_GLOB_KIND => {
+                        collect_glob_include(
+                            imp,
+                            facts,
+                            &shell_dirs,
                             &include_by_exact,
                             &include_by_last,
                             &mut direct_imports,
@@ -8287,6 +8303,102 @@ fn collect_own_dir_include(
         direct_imports,
         closure,
     );
+}
+
+/// The Bash files of each directory, in walk order: empty unless some
+/// file sources a name pattern.
+fn shell_dirs(facts: &[FileFacts]) -> HashMap<&std::path::Path, Vec<&FileFacts>> {
+    let mut out: HashMap<&std::path::Path, Vec<&FileFacts>> = HashMap::new();
+    let shell = || facts.iter().filter(|f| f.language == "bash");
+    if shell().any(|f| {
+        f.imports
+            .iter()
+            .any(|i| i.kind == OWN_DIR_GLOB_KIND || i.kind == DYNAMIC_DIR_GLOB_KIND)
+    }) {
+        for f in shell() {
+            if let Some(dir) = f.path.parent() {
+                out.entry(dir).or_default().push(f);
+            }
+        }
+    }
+    out
+}
+
+/// `for f in "$DIR"/lib/*.sh; do source "$f"; done`: every file the
+/// pattern matches in the directory. One whose directory is unknown is a
+/// guess, as in [`collect_dynamic_include`].
+fn collect_glob_include(
+    imp: &cgg_core::ImportRecord,
+    includer: &FileFacts,
+    shell_dirs: &HashMap<&std::path::Path, Vec<&FileFacts>>,
+    include_by_exact: &HashMap<&std::path::Path, &FileFacts>,
+    include_by_last: &IncludeByLast<'_>,
+    direct_imports: &mut HashMap<String, Vec<String>>,
+    closure: &mut IncludeClosure,
+) {
+    let (dir, pattern) = imp.path.rsplit_once('/').unwrap_or((".", &imp.path));
+    let matching = |d: &std::path::Path| -> Vec<&FileFacts> {
+        shell_dirs
+            .get(normalize_lexically(&d.join(dir)).as_path())
+            .into_iter()
+            .flatten()
+            .filter(|f| {
+                f.file != includer.file
+                    && f.path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| matches_star(pattern, n))
+            })
+            .copied()
+            .collect()
+    };
+    let own = includer.path.parent().unwrap_or(std::path::Path::new(""));
+    let mut targets = matching(own);
+    let certain = imp.kind == OWN_DIR_GLOB_KIND && !targets.is_empty();
+    if targets.is_empty() {
+        targets = includer
+            .path
+            .ancestors()
+            .skip(2)
+            .map(matching)
+            .find(|t| !t.is_empty())
+            .unwrap_or_default();
+    }
+    let outer = closure.guessing;
+    closure.guessing |= !certain;
+    for target in targets {
+        expand_include(
+            target,
+            include_by_exact,
+            include_by_last,
+            direct_imports,
+            SOURCE_DEPTH,
+            closure,
+        );
+    }
+    closure.guessing = outer;
+}
+
+/// Whether `name` matches a file pattern whose only wildcard is `*`, which
+/// never matches a leading `.`.
+fn matches_star(pattern: &str, name: &str) -> bool {
+    let Some((first, tail)) = pattern.split_once('*') else {
+        return pattern == name;
+    };
+    let Some(mut rest) = name.strip_prefix(first) else {
+        return false;
+    };
+    if first.is_empty() && name.starts_with('.') {
+        return false;
+    }
+    let (middle, last) = tail.rsplit_once('*').unwrap_or(("", tail));
+    for part in middle.split('*') {
+        match rest.find(part) {
+            Some(i) => rest = &rest[i + part.len()..],
+            None => return false,
+        }
+    }
+    rest.ends_with(last)
 }
 
 /// The file an include whose directory is a variable names
@@ -18741,6 +18853,9 @@ fn included_copies(
             continue;
         }
         match per_file.iter_mut().find(|(f, _, _)| *f == n.file) {
+            // Replaced definitions are gone from `by_simple`
+            // (`shell_defs`): these are the arms of a condition.
+            Some(_) if lang == "bash" => per_file.push((n.file, n.id, n.start_byte)),
             Some(slot) if n.start_byte >= slot.2 => *slot = (n.file, n.id, n.start_byte),
             Some(_) => {}
             None => per_file.push((n.file, n.id, n.start_byte)),

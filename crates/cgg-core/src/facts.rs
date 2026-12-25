@@ -270,6 +270,11 @@ pub const DYN_MEMBERS_OF: &str = "members-of";
 /// `isSize()` or `setSize(…)` may be what runs.
 pub const DYN_BEAN_PROPERTY: &str = "bean-property";
 
+/// [`DynUse::via`] of a Bash function name built at run time
+/// (`"${root}_add"`): the [`DynUse::name`] is the literal text with a `*`
+/// for the expansions (`*_add`), or a plain name a command variable holds.
+pub const DYN_NAME_PATTERN: &str = "name-pattern";
+
 /// C#: which property each accessor of a file belongs to, and the property
 /// names the file writes, `--dead-code` only. An accessor's node is named
 /// for its keyword (`A.get`), and the default graph draws no edge for a
@@ -474,6 +479,10 @@ pub struct DefRecord {
     /// chain (0 for the `#if` body, then each `#elif`/`#else` in order).
     /// Two definitions are alternatives — never both compiled — when they
     /// sit in different branches of one chain. Not copied onto the graph.
+    ///
+    /// Bash: the `if`, `case`, `&&`/`||`, loop, subshell and function
+    /// around the definition, each as its start byte and the arm (`u32::MAX`
+    /// for a function's body). Empty for one that always runs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub preproc_branches: Vec<(u32, u32)>,
 

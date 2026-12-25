@@ -2,6 +2,7 @@
 
 use crate::LanguagePlugin;
 use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::FileId};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use tree_sitter::{Node, Tree};
 
@@ -56,13 +57,19 @@ impl LanguagePlugin for BashPlugin {
         }
         changed.then_some(out)
     }
+    fn signals(&self) -> crate::PluginSignals {
+        crate::PluginSignals {
+            dyn_uses: true,
+            ..Default::default()
+        }
+    }
     fn ts_language(&self) -> tree_sitter::Language {
         tree_sitter_bash::LANGUAGE.into()
     }
 
     fn extract(
         &self,
-        _ctx: &crate::ExtractCtx<'_>,
+        ctx: &crate::ExtractCtx<'_>,
         file: FileId,
         path: &Path,
         tree: &Tree,
@@ -77,12 +84,90 @@ impl LanguagePlugin for BashPlugin {
             source,
             facts: &mut facts,
             bats,
+            helper: path.extension().is_some_and(|e| e == "bash"),
             assigned: Default::default(),
+            own: Default::default(),
+            exported: Default::default(),
+            branches: Vec::new(),
         };
-        w.collect_assignments(tree.root_node());
+        w.collect(tree.root_node(), false);
         w.walk(tree.root_node());
+        if ctx.deadcode_signals {
+            w.record_dynamic_names(tree.root_node());
+        }
         facts
     }
+}
+
+/// [`DefRecord::preproc_branches`] index of a definition written inside
+/// another function: it exists once that function has run.
+pub const IN_FUNCTION: u32 = u32::MAX;
+
+/// What a file's own functions say about calls of them.
+#[derive(Default)]
+struct OwnFunction {
+    /// Written outside every condition, loop and function.
+    unconditional: bool,
+    /// The function runs its own arguments (`"$@"`), from this one on
+    /// (after its `shift`s). `None` when it does not, or when two
+    /// definitions disagree.
+    runs_args_from: Option<usize>,
+    definitions: usize,
+}
+
+/// `"work"`, `'work'` and `\work` are the command `work`; `None` when an
+/// expansion or anything but a plain name is left.
+fn plain_command(written: &str) -> Option<&str> {
+    let name = ['"', '\'']
+        .iter()
+        .find_map(|q| written.strip_prefix(*q)?.strip_suffix(*q))
+        .or_else(|| written.strip_prefix('\\'))
+        .unwrap_or(written);
+    (!name.is_empty()
+        && name.chars().all(|c| {
+            c.is_alphanumeric() || matches!(c, '_' | '-' | ':' | '.' | '+' | '/')
+        }))
+    .then_some(name)
+}
+
+/// A name built around one or more expansions, as `prefix*suffix`
+/// (`"${root}_add"` is `*_add`): `None` without two letters or digits of
+/// literal text, or when it is a path.
+fn affixes(written: &str) -> Option<String> {
+    let w: String = written
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\''))
+        .collect();
+    let first = w.find('$')?;
+    let mut rest = &w[first..];
+    while let Some(at) = rest.find('$') {
+        let e = &rest[at + 1..];
+        let end = if let Some(inner) = e.strip_prefix('{') {
+            inner.find('}')? + 2
+        } else if e.starts_with(|c: char| c.is_ascii_digit()) {
+            1
+        } else {
+            let end = e
+                .find(|c: char| !c.is_alphanumeric() && c != '_')
+                .unwrap_or(e.len());
+            if end == 0 {
+                return None;
+            }
+            end
+        };
+        rest = &e[end..];
+    }
+    let (prefix, suffix) = (&w[..first], rest);
+    let named = |s: &str| {
+        s.chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ':' | '.'))
+    };
+    let letters = prefix
+        .chars()
+        .chain(suffix.chars())
+        .filter(|c| c.is_alphanumeric())
+        .count();
+    (named(prefix) && named(suffix) && letters >= 2).then(|| format!("{prefix}*{suffix}"))
 }
 
 /// A bats-core test header line, `@test "description" {` (leading blanks
@@ -164,6 +249,15 @@ struct BashWalker<'a> {
     /// Every value the file assigns each variable, as written: what
     /// `source "$DIR/x.sh"` reads `DIR` from.
     assigned: super::include_path::Assigned,
+    /// A `.bash` file: a bats helper may `load` others.
+    helper: bool,
+    /// The functions the file defines.
+    own: HashMap<String, OwnFunction>,
+    /// Functions a child shell sees (`export -f f`).
+    exported: HashSet<String>,
+    /// The conditions, loops and functions around the node being walked,
+    /// outermost first ([`DefRecord::preproc_branches`]).
+    branches: Vec<(u32, u32)>,
 }
 
 impl<'a> BashWalker<'a> {
@@ -175,7 +269,9 @@ impl<'a> BashWalker<'a> {
         match node.kind() {
             "function_definition" => {
                 self.record_function(node);
+                self.branches.push((node.start_byte() as u32, IN_FUNCTION));
                 self.walk_children(node);
+                self.branches.pop();
                 return;
             }
             "command" => {
@@ -188,9 +284,37 @@ impl<'a> BashWalker<'a> {
 
     fn walk_children(&mut self, node: Node) {
         let mut c = node.walk();
+        let mut branch = 0;
         if c.goto_first_child() {
             loop {
-                self.walk(c.node());
+                let child = c.node();
+                // Which of the node's branches the child sits in: two
+                // arms of one `if` or `case` never both run.
+                let conditional = match node.kind() {
+                    "if_statement" | "case_statement" => {
+                        if matches!(
+                            child.kind(),
+                            "elif_clause" | "else_clause" | "case_item"
+                        ) {
+                            branch += 1;
+                        }
+                        true
+                    }
+                    "for_statement"
+                    | "c_style_for_statement"
+                    | "while_statement"
+                    | "subshell" => true,
+                    // `cmd || f() { … }`.
+                    "list" => c.field_name().is_none() && child.prev_sibling().is_some(),
+                    _ => false,
+                };
+                if conditional {
+                    self.branches.push((node.start_byte() as u32, branch));
+                }
+                self.walk(child);
+                if conditional {
+                    self.branches.pop();
+                }
                 if !c.goto_next_sibling() {
                     break;
                 }
@@ -198,19 +322,385 @@ impl<'a> BashWalker<'a> {
         }
     }
 
-    fn collect_assignments(&mut self, node: Node) {
-        if node.kind() == "variable_assignment"
-            && let Some(name) = node.child_by_field_name("name")
-            && let Some(value) = node.child_by_field_name("value")
-            && name.kind() == "variable_name"
-        {
-            let (name, value) =
-                (self.text(name).to_string(), self.text(value).to_string());
-            self.assigned.entry(name).or_default().push(value);
+    /// The first pass: assignments, and what the file's functions are.
+    /// `conditional` when an ancestor is a condition, loop or function.
+    fn collect(&mut self, node: Node, conditional: bool) {
+        match node.kind() {
+            "variable_assignment" => {
+                if let Some(name) = node.child_by_field_name("name")
+                    && let Some(value) = node.child_by_field_name("value")
+                    && name.kind() == "variable_name"
+                {
+                    let (name, value) =
+                        (self.text(name).to_string(), self.text(value).to_string());
+                    self.assigned.entry(name).or_default().push(value);
+                }
+            }
+            "function_definition" => {
+                if let Some(name) = node.child_by_field_name("name") {
+                    let name = self.text(name).to_string();
+                    let from = node
+                        .child_by_field_name("body")
+                        .and_then(|b| self.runs_args_from(b));
+                    let own = self.own.entry(name).or_default();
+                    own.unconditional |= !conditional;
+                    if own.definitions == 0 {
+                        own.runs_args_from = from;
+                    } else if own.runs_args_from != from {
+                        own.runs_args_from = None;
+                    }
+                    own.definitions += 1;
+                }
+            }
+            "declaration_command" => {
+                let words: Vec<&str> = self.text(node).split_whitespace().collect();
+                if let ["export", "-f", names @ ..] = words.as_slice() {
+                    let names: Vec<String> =
+                        names.iter().map(|n| n.to_string()).collect();
+                    self.exported.extend(names);
+                }
+            }
+            _ => {}
         }
+        let conditional = conditional
+            || matches!(
+                node.kind(),
+                "function_definition"
+                    | "if_statement"
+                    | "case_statement"
+                    | "for_statement"
+                    | "c_style_for_statement"
+                    | "while_statement"
+                    | "subshell"
+                    | "list"
+            );
         let mut c = node.walk();
         for k in node.named_children(&mut c) {
-            self.collect_assignments(k);
+            self.collect(k, conditional);
+        }
+    }
+
+    /// The position of the argument a function body runs as a command
+    /// (`"$@"`): one more for each `shift` before it. `None` when the body
+    /// runs none, or a `shift` sits in a condition or takes no literal
+    /// count, or `set` replaces the arguments.
+    fn runs_args_from(&self, body: Node) -> Option<usize> {
+        /// Whether the search goes on.
+        fn visit(
+            w: &BashWalker<'_>,
+            n: Node,
+            nested: bool,
+            shifted: &mut Option<usize>,
+            found: &mut Option<usize>,
+        ) -> bool {
+            match n.kind() {
+                "function_definition" => return true,
+                "command" => {
+                    let name = n.child_by_field_name("name").map_or("", |c| w.text(c));
+                    let bare = name.trim_matches('"');
+                    let from = match bare {
+                        "$@" | "${@}" => Some(0),
+                        _ => bare
+                            .strip_prefix("${@:")
+                            .and_then(|r| r.strip_suffix('}'))
+                            .and_then(|k| k.trim().parse::<usize>().ok())
+                            .and_then(|k| k.checked_sub(1)),
+                    };
+                    if let Some(from) = from {
+                        *found = shifted.map(|s| s + from);
+                        return false;
+                    }
+                    if name == "shift" {
+                        let by = match n.child_by_field_name("argument") {
+                            None => Some(1),
+                            Some(a) => w.text(a).parse::<usize>().ok(),
+                        };
+                        *shifted = match (nested, *shifted, by) {
+                            (false, Some(s), Some(by)) => Some(s + by),
+                            _ => None,
+                        };
+                    } else if name == "set" {
+                        *shifted = None;
+                    }
+                }
+                _ => {}
+            }
+            let nested = nested
+                || matches!(
+                    n.kind(),
+                    "if_statement"
+                        | "case_statement"
+                        | "for_statement"
+                        | "c_style_for_statement"
+                        | "while_statement"
+                        | "list"
+                        | "subshell"
+                        | "command_substitution"
+                );
+            let mut c = n.walk();
+            n.named_children(&mut c)
+                .all(|k| visit(w, k, nested, shifted, found))
+        }
+        let (mut shifted, mut found) = (Some(0), None);
+        visit(self, body, false, &mut shifted, &mut found);
+        found
+    }
+
+    /// A call of a function of this file, named somewhere else than at
+    /// the start of a command.
+    fn push_own_call(&mut self, name: &str, at: Node) {
+        if !self.own.contains_key(name) {
+            return;
+        }
+        self.facts.references.push(RefRecord {
+            name: name.to_string(),
+            site_line: (at.start_position().row as u32) + 1,
+            site_byte: at.start_byte() as u32,
+            ..Default::default()
+        });
+    }
+
+    /// The functions of this file a command runs through its arguments:
+    /// `run_quietly work x` where `run_quietly` runs `"$@"`, `eval "work
+    /// x"`, `coproc work`, and `bash -c 'work {}'` of an exported one.
+    fn record_run_arguments(&mut self, node: Node, name: &str) {
+        let shell = matches!(name, "bash" | "xargs" | "find" | "parallel" | "timeout")
+            && !self.exported.is_empty();
+        let from = self.own.get(name).and_then(|o| o.runs_args_from);
+        if from.is_none() && !shell && !matches!(name, "eval" | "coproc") {
+            return;
+        }
+        let mut c = node.walk();
+        let args: Vec<(Node, String)> = node
+            .children_by_field_name("argument", &mut c)
+            .map(|a| (a, self.text(a).to_string()))
+            .collect();
+        if let Some(from) = from {
+            // An argument that may be several words moves the rest.
+            let fixed = args
+                .iter()
+                .take(from)
+                .all(|(_, t)| !t.contains(['@', '*']) && !t.contains("{"));
+            if let Some((a, t)) = args.get(from).filter(|_| fixed)
+                && let Some(f) = plain_command(t)
+            {
+                self.push_own_call(f, *a);
+            }
+            return;
+        }
+        if name == "coproc" {
+            if let Some((a, t)) = args.first()
+                && let Some(f) = plain_command(t)
+            {
+                self.push_own_call(f, *a);
+            }
+            return;
+        }
+        let code = if name == "eval" {
+            args.first()
+        } else {
+            let shell_at = if name == "bash" {
+                Some(0)
+            } else {
+                args.iter().position(|(_, t)| t == "bash").map(|i| i + 1)
+            };
+            shell_at
+                .filter(|&i| i == 0 || args.get(i).is_some_and(|(_, t)| t == "-c"))
+                .and_then(|i| match args.get(i) {
+                    Some((_, t)) if t == "-c" => args.get(i + 1),
+                    _ => None,
+                })
+        };
+        let Some((a, t)) = code else { return };
+        let inner = ['"', '\'']
+            .iter()
+            .find_map(|q| t.strip_prefix(*q)?.strip_suffix(*q));
+        // A quote inside the string may hold a `;`: only its first word is
+        // then sure to be a command.
+        let words = match inner {
+            Some(i) => {
+                let mut words = command_words(i);
+                if i.contains(['"', '\'']) {
+                    words.truncate(usize::from(
+                        words.first().is_some_and(|w| i.trim_start().starts_with(w)),
+                    ));
+                }
+                words
+            }
+            None => plain_command(t).map(str::to_string).into_iter().collect(),
+        };
+        let (a, mut seen) = (*a, HashSet::new());
+        for w in words {
+            if (name == "eval" || self.exported.contains(&w)) && seen.insert(w.clone()) {
+                self.push_own_call(&w, a);
+            }
+        }
+    }
+
+    /// `--dead-code` only: function names built at run time. A command word
+    /// with literal text around an expansion (`"${root}_add"`), or a
+    /// variable the file assigns such a string, or a plain name, may be any
+    /// function so named. Never an edge.
+    fn record_dynamic_names(&mut self, root: Node) {
+        let mut stack = vec![root];
+        let mut found: Vec<(String, Node)> = Vec::new();
+        let mut looped: HashMap<String, Vec<String>> = HashMap::new();
+        let mut commands = Vec::new();
+        while let Some(n) = stack.pop() {
+            match n.kind() {
+                "command" => {
+                    if let Some(name) = n.child_by_field_name("name") {
+                        commands.push(name);
+                    }
+                }
+                "for_statement" => {
+                    if let Some(v) = n.child_by_field_name("variable") {
+                        let mut c = n.walk();
+                        let values: Vec<String> = n
+                            .children_by_field_name("value", &mut c)
+                            .map(|v| self.text(v).to_string())
+                            .collect();
+                        looped
+                            .entry(self.text(v).to_string())
+                            .or_default()
+                            .extend(values);
+                    }
+                }
+                _ => {}
+            }
+            let mut c = n.walk();
+            stack.extend(n.named_children(&mut c));
+        }
+        for name in commands {
+            let written = self.text(name);
+            if !written.contains('$') || written.contains("$(") {
+                continue;
+            }
+            let bare = written.trim_matches('"');
+            let variable = bare
+                .strip_prefix("${")
+                .and_then(|r| r.strip_suffix('}'))
+                .or_else(|| bare.strip_prefix('$'))
+                .filter(|v| v.chars().all(|c| c.is_alphanumeric() || c == '_'));
+            let Some(variable) = variable else {
+                found.extend(affixes(written).map(|a| (a, name)));
+                continue;
+            };
+            for value in self
+                .assigned
+                .get(variable)
+                .into_iter()
+                .chain(looped.get(variable))
+                .flatten()
+            {
+                let named = match plain_command(value) {
+                    Some(p) => (!p.contains('/')).then(|| p.to_string()),
+                    None => affixes(value),
+                };
+                found.extend(named.map(|a| (a, name)));
+            }
+        }
+        for (name, at) in found {
+            self.facts.dyn_uses.push(cgg_core::DynUse {
+                name,
+                via: cgg_core::DYN_NAME_PATTERN.to_string(),
+                site_line: (at.start_position().row as u32) + 1,
+                site_byte: at.start_byte() as u32,
+            });
+        }
+        self.facts
+            .dyn_uses
+            .sort_by(|a, b| a.site_byte.cmp(&b.site_byte).then(a.name.cmp(&b.name)));
+        self.facts.dyn_uses.dedup();
+    }
+
+    /// The files a `source`d word names: each value of the `for` loop
+    /// around it whose variable the word is built from.
+    fn sourced_words(&self, node: Node, written: &str) -> Vec<String> {
+        let mut at = node.parent();
+        while let Some(n) = at {
+            if n.kind() == "for_statement"
+                && let Some(v) = n.child_by_field_name("variable")
+            {
+                let v = self.text(v);
+                let forms = [format!("${{{v}}}"), format!("${v}")];
+                let used = forms.iter().find(|f| {
+                    written.match_indices(f.as_str()).any(|(i, m)| {
+                        !written[i + m.len()..]
+                            .starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                    })
+                });
+                if let Some(form) = used {
+                    let mut c = n.walk();
+                    return n
+                        .children_by_field_name("value", &mut c)
+                        .take(64)
+                        .map(|value| {
+                            let value = self.text(value).replace('"', "");
+                            written.replace('"', "").replace(form.as_str(), &value)
+                        })
+                        .collect();
+                }
+            }
+            if n.kind() == "function_definition" {
+                break;
+            }
+            at = n.parent();
+        }
+        vec![written.to_string()]
+    }
+
+    /// `source f`, and the bats forms of it: `load helper` (`helper.bash`
+    /// beside the test) and `bats_load_library name` (`name/load.bash` on
+    /// the library path).
+    fn record_source(&mut self, node: Node, command: &str) {
+        let Some(arg) = node.child_by_field_name("argument") else {
+            return;
+        };
+        let written = self.text(arg).to_string();
+        for word in self.sourced_words(node, &written) {
+            let word = match command {
+                "load" => {
+                    let bare = word.replace(['"', '\''], "");
+                    let last = bare.rsplit('/').next().unwrap_or("");
+                    if last.is_empty() || bare.starts_with('/') {
+                        continue;
+                    }
+                    if last.ends_with(".bash") || last.ends_with(".sh") {
+                        bare
+                    } else {
+                        format!("{bare}.bash")
+                    }
+                }
+                "bats_load_library" => {
+                    let bare = word.replace(['"', '\''], "");
+                    if bare.contains(['$', '`']) || bare.starts_with('/') {
+                        continue;
+                    }
+                    format!("$BATS_LIB_PATH/{bare}/load.bash")
+                }
+                _ => word,
+            };
+            let (kind, path) = super::include_path::bash(&word, &self.assigned)
+                .unwrap_or_else(|| {
+                    let kind = if command == "load" {
+                        super::include_path::OWN_DIR_KIND
+                    } else {
+                        "source"
+                    };
+                    (kind, word.trim_matches(['"', '\'']).to_string())
+                });
+            if path.is_empty() {
+                continue;
+            }
+            self.facts.imports.push(ImportRecord {
+                scope: None,
+                kind: kind.into(),
+                path,
+                alias: String::new(),
+                site_line: (node.start_position().row as u32) + 1,
+                site_byte: node.start_byte() as u32,
+            });
         }
     }
 
@@ -315,6 +805,7 @@ impl<'a> BashWalker<'a> {
             signature_hint: super::extract_signature(self.text(node)),
             visibility: String::new(),
             attributes: Vec::new(),
+            preproc_branches: self.branches.clone(),
             ..Default::default()
         });
     }
@@ -378,31 +869,22 @@ impl<'a> BashWalker<'a> {
         } else {
             self.text(name_node).to_string()
         };
+        let name = plain_command(&name).map(str::to_string).unwrap_or(name);
         if name.is_empty() {
             return;
         }
 
         // `source` and `.` are import-like
         if name == "source" || name == "." {
-            // Get the first argument as the sourced file
-            let written = node
-                .child_by_field_name("argument")
-                .map(|n| self.text(n).to_string())
-                .unwrap_or_default();
-            let (kind, arg) = super::include_path::bash(&written, &self.assigned)
-                .unwrap_or_else(|| {
-                    ("source", written.trim_matches(['"', '\'']).to_string())
-                });
-            if !arg.is_empty() {
-                self.facts.imports.push(ImportRecord {
-                    scope: None,
-                    kind: kind.into(),
-                    path: arg,
-                    alias: String::new(),
-                    site_line: (node.start_position().row as u32) + 1,
-                    site_byte: node.start_byte() as u32,
-                });
-            }
+            self.record_source(node, "source");
+            return;
+        }
+
+        if (self.bats || self.helper)
+            && matches!(name.as_str(), "load" | "bats_load_library")
+            && !self.own.contains_key(&name)
+        {
+            self.record_source(node, &name);
             return;
         }
 
@@ -410,7 +892,9 @@ impl<'a> BashWalker<'a> {
             self.record_handlers(node, &name);
         }
 
-        if is_builtin(&name) {
+        self.record_run_arguments(node, &name);
+        // A function of the file's own takes the name from the builtin.
+        if is_builtin(&name) && !self.own.get(&name).is_some_and(|o| o.unconditional) {
             return;
         }
 
