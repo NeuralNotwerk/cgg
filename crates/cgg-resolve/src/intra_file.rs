@@ -115,6 +115,7 @@ const DECLARATION_RECORD_KINDS: &[&str] = &[
     "package-export",
     "scala-package",
     "elixir-module",
+    "elixir-impl",
     "perl-package",
     "zig-module",
     "zig-instance",
@@ -2316,11 +2317,34 @@ pub fn link_file_in(
             let module = |qn: &str| qn.rsplit_once("::").map(|(m, _)| m.to_string());
             let own = module(&facts.definitions[caller].qualified_name);
             let site = rref.site_byte;
-            let imported = |m: &str| {
+            // An `import` brings in the public functions its list allows, a
+            // `use` those the module's macro writes in a `quote`.
+            let imported = |m: &str, d: &DefRecord| {
+                let m = m.replace("::", ".");
                 facts.imports.iter().any(|i| {
-                    matches!(i.kind.as_str(), "import" | "use")
-                        && i.visible_at(site)
-                        && i.path.split(',').next().unwrap_or("").trim() == m
+                    if i.path != m || site < i.site_byte || !i.visible_at(site) {
+                        return false;
+                    }
+                    match i.kind.as_str() {
+                        "import" => {
+                            !cgg_lang::plugins::elixir::is_private(&d.signature_hint)
+                                && facts
+                                    .import_lists
+                                    .iter()
+                                    .find(|l| {
+                                        l.site_byte == i.site_byte && l.path == i.path
+                                    })
+                                    .is_none_or(|l| {
+                                        crate::libscope::elixir_list_admits(
+                                            l, &rref.name, rref.arity,
+                                        )
+                                    })
+                        }
+                        "use" => facts.definitions.iter().any(|o| {
+                            o.start_byte < d.start_byte && d.end_byte <= o.end_byte
+                        }),
+                        _ => false,
+                    }
                 })
             };
             let before = candidates.len();
@@ -2331,7 +2355,8 @@ pub fn link_file_in(
             candidates.retain(|(_, d)| match module(&d.qualified_name) {
                 None => !declared,
                 Some(m) => {
-                    own.as_deref() == Some(m.as_str()) || !declared && imported(&m)
+                    own.as_deref() == Some(m.as_str())
+                        || !declared && (imported(&m, d) || rref.loose_self)
                 }
             });
             methods_out_of_scope += (before - candidates.len()) as u32;
@@ -2349,23 +2374,49 @@ pub fn link_file_in(
             let (head, rest) = written
                 .split_once('.')
                 .map_or((written, ""), |(h, _)| (h, &written[h.len()..]));
+            // The alias written most narrowly around the call, the last of
+            // several.
             let aliased = facts
                 .imports
                 .iter()
-                .filter(|i| i.kind == "alias" && i.visible_at(rref.site_byte))
-                .find(|i| {
-                    let last = i.path.rsplit('.').next().unwrap_or(&i.path);
-                    let name = if i.alias.is_empty() { last } else { &i.alias };
-                    name == head
+                .enumerate()
+                .filter(|(_, i)| {
+                    i.kind == "alias" && i.alias == head && i.visible_at(rref.site_byte)
                 })
-                .map(|i| format!("{}{rest}", i.path));
-            let nested = format!(".{written}");
+                .min_by_key(|(n, i)| {
+                    (
+                        i.scope.map_or(u32::MAX, |(s, e)| e - s),
+                        std::cmp::Reverse(*n),
+                    )
+                })
+                .map(|(_, i)| format!("{}{rest}", i.path));
+            let own = enclosing
+                .and_then(|c| facts.definitions[c].qualified_name.rsplit_once("::"))
+                .map_or("", |(m, _)| m);
+            // A module written inside one around the caller goes by its own
+            // name there: `Repo` in `defmodule App do defmodule Repo …`,
+            // never `App.Enum` by `Enum`.
+            let nested = |m: &str| {
+                m.rmatch_indices("::").any(|(at, _)| {
+                    let around = &m[..at];
+                    (own == around
+                        || own
+                            .strip_prefix(around)
+                            .is_some_and(|r| r.starts_with("::")))
+                        && m[at + 2..].replace("::", ".") == written
+                })
+            };
             candidates.retain(|(_, d)| {
                 let Some((m, _)) = d.qualified_name.rsplit_once("::") else {
                     return true;
                 };
-                let m = m.replace("::", ".");
-                m == written || aliased.as_deref() == Some(&m) || m.ends_with(&nested)
+                if m != own && cgg_lang::plugins::elixir::is_private(&d.signature_hint) {
+                    return false;
+                }
+                match &aliased {
+                    Some(a) => *a == m.replace("::", "."),
+                    None => nested(m) || m.replace("::", ".") == written,
+                }
             });
         }
 
@@ -3936,7 +3987,7 @@ pub(crate) fn clause_arity(hint: &str, name: &str) -> Option<u32> {
 
 /// A clause's parameter count and how many of them carry an Elixir
 /// default (`b \\ 1`).
-fn clause_params(hint: &str, name: &str) -> Option<(u32, u32)> {
+pub(crate) fn clause_params(hint: &str, name: &str) -> Option<(u32, u32)> {
     let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '?' || c == '!';
     // The name as a whole word: `f` in `def f(a)` is not the `f` of `def`.
     let at = hint.match_indices(name).map(|(i, _)| i).find(|&i| {
@@ -3972,8 +4023,10 @@ fn clause_params(hint: &str, name: &str) -> Option<(u32, u32)> {
                 any = true;
             }
             '$' => {
-                // An Erlang character literal (`$,`, `$)`).
-                chars.next();
+                // An Erlang character literal (`$,`, `$)`, `$\"`).
+                if chars.next() == Some('\\') {
+                    chars.next();
+                }
                 any = true;
             }
             // A binary (`<<B:8, Rest/binary>>`) is one parameter.
@@ -3998,7 +4051,10 @@ fn clause_params(hint: &str, name: &str) -> Option<(u32, u32)> {
                     chars.next();
                 }
                 match word.as_str() {
-                    "fn" => depth += 1,
+                    // The atom `fn` of an Erlang head is an argument.
+                    "fn" if !matches!(chars.peek(), Some(',' | ')' | ']' | '}')) => {
+                        depth += 1
+                    }
                     "end" if depth > 1 => depth -= 1,
                     _ => {}
                 }
@@ -4006,7 +4062,11 @@ fn clause_params(hint: &str, name: &str) -> Option<(u32, u32)> {
                 prev = 'a';
                 continue;
             }
-            '(' | '[' | '{' => depth += 1,
+            // `f([])` and `f({})` take one argument.
+            '(' | '[' | '{' => {
+                depth += 1;
+                any = true;
+            }
             ')' | ']' | '}' => {
                 depth -= 1;
                 if depth == 0 {
@@ -4049,6 +4109,10 @@ mod tests {
         assert_eq!(clause_params("g(\"a,b\", $,, 'x,y') ->", "g"), Some((3, 0)));
         assert_eq!(clause_params("def h(a, b \\\\ 1)", "h"), Some((2, 1)));
         assert_eq!(clause_params("k(A) when A >> 1 > 0 ->", "k"), Some((1, 0)));
+        assert_eq!(clause_params("m([])", "m"), Some((1, 0)));
+        assert_eq!(clause_params("def m({}, []), do: 1", "m"), Some((2, 0)));
+        assert_eq!(clause_params("m()", "m"), Some((0, 0)));
+        assert_eq!(clause_params("s([$\\\", $' | T], fn)", "s"), Some((2, 0)));
         assert_eq!(
             clause_params("def t(f, s \\\\ nil, g \\\\ fn s, _ -> s end) do", "t"),
             Some((3, 2))

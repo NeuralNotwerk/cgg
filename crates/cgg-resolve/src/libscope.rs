@@ -287,6 +287,50 @@ impl ScalaImports {
 /// scoped to (`None`: the file).
 type ScopedAlias = (Option<(u32, u32)>, String);
 
+/// A function of an Elixir module.
+#[derive(Debug)]
+struct ExFunc {
+    id: CallableId,
+    /// Parameters and how many have a default; `None` when unread.
+    params: Option<(u32, u32)>,
+    private: bool,
+    /// Written in a `quote`.
+    quoted: bool,
+}
+
+impl ExFunc {
+    /// Whether a call of `arity` arguments may be this function.
+    fn takes(&self, arity: Option<u32>) -> bool {
+        match (self.params, arity) {
+            (Some((total, defaults)), Some(a)) => a <= total && a + defaults >= total,
+            _ => true,
+        }
+    }
+}
+
+/// An Elixir `import` (or `use`, `used`) of a file.
+#[derive(Debug)]
+struct ExImport {
+    /// It is in effect from here on.
+    from: u32,
+    scope: Option<(u32, u32)>,
+    module: String,
+    list: Option<cgg_core::ImportList>,
+    used: bool,
+}
+
+/// Whether an Elixir `only:`/`except:` list lets `name`/`arity` through.
+pub(crate) fn elixir_list_admits(
+    list: &cgg_core::ImportList,
+    name: &str,
+    arity: Option<u32>,
+) -> bool {
+    match arity {
+        Some(a) => list.admits(&format!("{name}/{a}"), false),
+        None => list.hiding || list.admits(name, false),
+    }
+}
+
 /// Zig bindings of one name written inside functions, each with the block
 /// it is in scope in.
 type ScopedZigBinds = Vec<((u32, u32), ZigBind)>;
@@ -458,8 +502,10 @@ pub(crate) struct LibIndex<'a> {
     /// Exported namespaces, computed on first use, and whether some
     /// export chain leaves the tree.
     ns_cache: Mutex<HashMap<FileId, (Arc<Namespace>, bool)>>,
-    /// Elixir: `(module full name, function)` → its definitions.
-    ex_funcs: HashMap<(String, String), Vec<CallableId>>,
+    /// Elixir: function name → every function of that name.
+    ex_names: HashMap<String, HashMap<String, Vec<ExFunc>>>,
+    /// Elixir: file → what its `import`s and `use`s bring in.
+    ex_imports: HashMap<FileId, Vec<ExImport>>,
     /// Elixir: every module the tree defines, by full name (`A.B.C`).
     ex_modules: HashSet<String>,
     /// Elixir: module scopes as qualified names spell them (`A.B::C` for
@@ -2292,6 +2338,7 @@ impl<'a> LibIndex<'a> {
             .filter(|c| c.language == "elixir" || c.language == "erlang")
             .collect();
         ids.sort_by_key(|c| (c.file, c.start_byte, c.id));
+        let mut outer: Vec<(FileId, u32)> = Vec::new();
         for c in ids {
             if c.language == "erlang" {
                 if let Some((m, f)) = c.qualified_name.split_once(':') {
@@ -2303,22 +2350,36 @@ impl<'a> LibIndex<'a> {
                 }
                 continue;
             }
+            // Written inside another definition: quoted code, which is a
+            // function of the module that expands it.
+            outer.retain(|(file, end)| *file == c.file && c.start_byte < *end);
+            let quoted = !outer.is_empty();
+            outer.push((c.file, c.end_byte));
             if let Some((owner, name)) = c.qualified_name.rsplit_once("::") {
-                self.ex_funcs
-                    .entry((owner.replace("::", "."), name.to_string()))
+                let f = ExFunc {
+                    id: c.id,
+                    params: crate::intra_file::clause_params(
+                        &c.signature_hint,
+                        &c.simple_name,
+                    ),
+                    private: cgg_lang::plugins::elixir::is_private(&c.signature_hint),
+                    quoted,
+                };
+                self.ex_names
+                    .entry(name.to_string())
                     .or_default()
-                    .push(c.id);
+                    .entry(owner.replace("::", "."))
+                    .or_default()
+                    .push(f);
             }
         }
         for f in facts.iter().filter(|f| f.language == "elixir") {
-            let mut uses: Vec<String> = Vec::new();
-            let mut modules: Vec<String> = Vec::new();
+            let mut brought: Vec<ExImport> = Vec::new();
             for imp in &f.imports {
                 match imp.kind.as_str() {
                     "elixir-module" => {
                         self.ex_modules.insert(imp.path.clone());
                         self.ex_scopes.insert(imp.alias.clone());
-                        modules.push(imp.path.clone());
                     }
                     "alias" if !imp.alias.is_empty() => {
                         self.ex_aliases
@@ -2328,22 +2389,136 @@ impl<'a> LibIndex<'a> {
                             .or_default()
                             .push((imp.scope, imp.path.clone()));
                     }
+                    "import" => brought.push(ExImport {
+                        from: imp.site_byte,
+                        scope: imp.scope,
+                        module: imp.path.clone(),
+                        list: f
+                            .import_lists
+                            .iter()
+                            .find(|l| l.site_byte == imp.site_byte && l.path == imp.path)
+                            .cloned(),
+                        used: false,
+                    }),
                     "use" => {
-                        let m = imp.path.split(',').next().unwrap_or("").trim();
-                        if !m.is_empty() {
-                            uses.push(m.to_string());
+                        brought.push(ExImport {
+                            from: imp.site_byte,
+                            scope: imp.scope,
+                            module: imp.path.clone(),
+                            list: None,
+                            used: true,
+                        });
+                        if let Some(m) =
+                            cgg_lang::plugins::elixir::enclosing_module(&f.imports, imp)
+                        {
+                            self.ex_uses
+                                .entry(m.replace("::", "."))
+                                .or_default()
+                                .push(imp.path.clone());
                         }
                     }
                     _ => {}
                 }
             }
-            for m in modules {
-                self.ex_uses
-                    .entry(m)
-                    .or_default()
-                    .extend(uses.iter().cloned());
+            if !brought.is_empty() {
+                self.ex_imports.insert(f.file, brought);
             }
         }
+    }
+
+    /// The function `name`/`arity` that the macros of the modules `module`
+    /// `use`s write into it.
+    fn elixir_generated(
+        &self,
+        module: &str,
+        name: &str,
+        arity: Option<u32>,
+    ) -> Vec<CallableId> {
+        let Some(uses) = self.ex_uses.get(module) else {
+            return Vec::new();
+        };
+        let Some(named) = self.ex_names.get(name) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for f in uses.iter().filter_map(|m| named.get(m)).flatten() {
+            if f.quoted && f.takes(arity) && !found.contains(&f.id) {
+                found.push(f.id);
+            }
+        }
+        found
+    }
+
+    /// A bare Elixir call (or `&f/1`): a function of a module an `import` in
+    /// scope brings in, as its `only:`/`except:` allows and never a private
+    /// one, or one a `use`d module's macro writes into this module. Several
+    /// modules answering is a guess. The calling module's own functions are
+    /// the intra-file step's.
+    ///
+    /// `None` when nothing here decides: no calling module, code in a
+    /// `quote`, or a name the module itself defines.
+    pub(crate) fn resolve_elixir_bare(
+        &self,
+        caller_file: FileId,
+        caller_qn: Option<&str>,
+        r: &RefRecord,
+    ) -> Option<Scoped> {
+        if !r.receiver_hint.is_empty() || r.dot_call || r.loose_self {
+            return None;
+        }
+        let (own, _) = caller_qn?.rsplit_once("::")?;
+        // No Elixir function of the tree has the name.
+        let Some(named) = self.ex_names.get(&r.name) else {
+            return Some(Scoped::Ambiguous);
+        };
+        if named
+            .get(own.replace("::", ".").as_str())
+            .into_iter()
+            .flatten()
+            .any(|f| f.takes(r.arity))
+        {
+            return None;
+        }
+        // A template is compiled into the module it imports first, whose
+        // private functions it may call.
+        let template = own.starts_with(cgg_core::EEX_CLASS_PREFIX);
+        let mut modules: Vec<&str> = Vec::new();
+        let mut cids: Vec<CallableId> = Vec::new();
+        for i in self.ex_imports.get(&caller_file).into_iter().flatten() {
+            let in_effect = i.from <= r.site_byte
+                && i.scope
+                    .is_none_or(|(s, e)| s <= r.site_byte && r.site_byte < e);
+            let Some(funcs) = in_effect.then(|| named.get(&i.module)).flatten() else {
+                continue;
+            };
+            if i.list
+                .as_ref()
+                .is_some_and(|l| !elixir_list_admits(l, &r.name, r.arity))
+            {
+                continue;
+            }
+            for f in funcs.iter().filter(|f| f.takes(r.arity)) {
+                let brings = if i.used {
+                    f.quoted
+                } else {
+                    template || !f.private
+                };
+                if brings && !cids.contains(&f.id) {
+                    cids.push(f.id);
+                    if !modules.contains(&i.module.as_str()) {
+                        modules.push(&i.module);
+                    }
+                }
+            }
+        }
+        Some(if cids.is_empty() {
+            Scoped::Ambiguous
+        } else {
+            Scoped::Bound {
+                certain: modules.len() == 1,
+                cids,
+            }
+        })
     }
 
     /// An Elixir call written through a module (`Mod.f()`, `&Mod.f/1`,
@@ -2467,6 +2642,20 @@ impl<'a> LibIndex<'a> {
         caller_qn: Option<&str>,
         r: &RefRecord,
     ) -> Option<Scoped> {
+        let own = caller_qn
+            .and_then(|q| q.rsplit_once("::"))
+            .map(|(m, _)| m.replace("::", "."));
+        if r.context == cgg_lang::plugins::elixir::SUPER_CONTEXT {
+            let cids = self.elixir_generated(own.as_deref()?, &r.name, r.arity);
+            return Some(if cids.is_empty() {
+                Scoped::Ambiguous
+            } else {
+                Scoped::Bound {
+                    cids,
+                    certain: true,
+                }
+            });
+        }
         if !r.path_receiver {
             return None;
         }
@@ -2515,9 +2704,26 @@ impl<'a> LibIndex<'a> {
         if !self.ex_modules.contains(&full) {
             return Some(Scoped::External(full));
         }
-        if let Some(cids) = self.ex_funcs.get(&(full.clone(), r.name.clone())) {
+        // Its own functions, a private one only from inside it.
+        let cids: Vec<CallableId> = self
+            .ex_names
+            .get(&r.name)
+            .and_then(|named| named.get(&full))
+            .into_iter()
+            .flatten()
+            .filter(|f| {
+                f.takes(r.arity) && (!f.private || own.as_deref() == Some(full.as_str()))
+            })
+            .map(|f| f.id)
+            .collect();
+        let cids = if cids.is_empty() {
+            self.elixir_generated(&full, &r.name, r.arity)
+        } else {
+            cids
+        };
+        if !cids.is_empty() {
             return Some(Scoped::Bound {
-                cids: cids.clone(),
+                cids,
                 certain: true,
             });
         }

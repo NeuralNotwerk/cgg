@@ -1177,6 +1177,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 ex_facts.push(facts);
             }
         }
+        // First what each module's own `use`s bring into it.
+        cgg_lang::plugins::elixir::expand_uses(&mut ex_facts);
         cgg_lang::eex::settle_views(&mut ex_facts);
     }
 

@@ -13,7 +13,8 @@
 //! `CallEdge` that justified each hop — which `--why-live` needs.
 
 use cgg_core::graph::{CallEdge, Graph};
-use cgg_core::ids::CallableId;
+use cgg_core::ids::{CallableId, FileId};
+use std::collections::HashMap;
 
 /// Forward and reverse adjacency in compressed sparse row form.
 #[derive(Debug)]
@@ -25,6 +26,37 @@ pub(crate) struct Adj {
     rev_off: Vec<u32>,
     rev_src: Vec<u32>,
     rev_edge: Vec<u32>,
+    /// Node → the first clause of its function ([`clause_heads`]); empty
+    /// when no function of the graph has several clauses.
+    heads: Vec<u32>,
+}
+
+/// Each callable's index mapped to that of its function's first clause.
+/// Erlang and Elixir write one function as several clauses, each its own
+/// callable, and an edge names the first: the clauses of one file, name
+/// and arity run, and die, together. Empty when nothing is grouped.
+///
+/// Haskell's equations are left alone: two instances' methods of one name
+/// share a qualified name, so nothing recorded tells them from equations.
+fn clause_heads(graph: &Graph) -> Vec<u32> {
+    let mut first: HashMap<(FileId, &str, Option<u32>), u32> = HashMap::new();
+    let mut heads: Vec<u32> = Vec::new();
+    let mut grouped = false;
+    for (i, c) in graph.callables.values().enumerate() {
+        let i = i as u32;
+        let head = if matches!(c.language.as_str(), "erlang" | "elixir") && !c.synthetic {
+            let arity =
+                crate::intra_file::clause_arity(&c.signature_hint, &c.simple_name);
+            *first
+                .entry((c.file, c.qualified_name.as_str(), arity))
+                .or_insert(i)
+        } else {
+            i
+        };
+        grouped |= head != i;
+        heads.push(head);
+    }
+    if grouped { heads } else { Vec::new() }
 }
 
 impl Adj {
@@ -32,8 +64,10 @@ impl Adj {
     /// true and whose endpoints both exist.
     pub(crate) fn build(graph: &Graph, keep: &dyn Fn(&CallEdge) -> bool) -> Self {
         let n = graph.callables.len() as u32;
+        let heads = clause_heads(graph);
         let idx = |id: CallableId| -> Option<u32> {
-            graph.callables.get_index_of(&id).map(|i| i as u32)
+            let i = graph.callables.get_index_of(&id)?;
+            Some(heads.get(i).copied().unwrap_or(i as u32))
         };
 
         let mut pairs: Vec<(u32, u32, u32)> = Vec::new(); // (src, dst, edge_idx)
@@ -82,7 +116,13 @@ impl Adj {
             rev_off,
             rev_src,
             rev_edge,
+            heads,
         }
+    }
+
+    /// The node that stands for `v`: the first clause of its function.
+    pub(crate) fn head(&self, v: u32) -> u32 {
+        self.heads.get(v as usize).copied().unwrap_or(v)
     }
 
     /// Successors of `v` as `(node, edge_index)`.
@@ -113,6 +153,7 @@ impl Adj {
         let mut seen = vec![false; self.n as usize];
         let mut stack: Vec<u32> = Vec::with_capacity(seeds.len());
         for &s in seeds {
+            let s = self.head(s);
             if (s as usize) < seen.len() && !seen[s as usize] {
                 seen[s as usize] = true;
                 stack.push(s);
@@ -125,6 +166,9 @@ impl Adj {
                     stack.push(w);
                 }
             }
+        }
+        for (v, &h) in self.heads.iter().enumerate() {
+            seen[v] = seen[h as usize];
         }
         seen
     }

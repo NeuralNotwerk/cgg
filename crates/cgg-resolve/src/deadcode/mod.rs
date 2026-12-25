@@ -1028,7 +1028,7 @@ pub fn analyze(
     let is_root: Vec<bool> = {
         let mut v = vec![false; n];
         for &i in all_roots.iter() {
-            v[i as usize] = true;
+            v[adjacency.head(i) as usize] = true;
         }
         v
     };
@@ -1036,7 +1036,8 @@ pub fn analyze(
     let mut category: Vec<Option<FindingCategory>> = vec![None; n];
     for i in 0..n as u32 {
         let Some(nd) = node_at(i) else { continue };
-        if !is_candidate(nd) || is_root[i as usize] {
+        // A later clause of a function is not a finding of its own.
+        if !is_candidate(nd) || is_root[i as usize] || adjacency.head(i) != i {
             continue;
         }
         let indeg = adjacency.in_degree(i);
@@ -1093,6 +1094,19 @@ pub fn analyze(
             } else {
                 FindingCategory::UnreachableFromRoots
             });
+        }
+    }
+
+    // The lines a function's later clauses add to its first.
+    let mut clause_lines: std::collections::HashMap<u32, u32> =
+        std::collections::HashMap::new();
+    for i in 0..n as u32 {
+        let head = adjacency.head(i);
+        if head != i
+            && let Some(nd) = node_at(i)
+        {
+            *clause_lines.entry(head).or_insert(0) +=
+                nd.end_line.saturating_sub(nd.start_line) + 1;
         }
     }
 
@@ -1330,7 +1344,9 @@ pub fn analyze(
             signals_complete,
             coverage_ok(&lang),
         );
-        let size_lines = nd.end_line.saturating_sub(nd.start_line) + 1;
+        let size_lines = nd.end_line.saturating_sub(nd.start_line)
+            + 1
+            + clause_lines.get(&i).copied().unwrap_or(0);
         let region = region_of.get(i as usize).copied().unwrap_or(u32::MAX);
         let role = if cid != u32::MAX && sccs[cid as usize].len() > 1 {
             RegionRole::CycleMember
@@ -1428,8 +1444,12 @@ pub fn analyze(
                 .collect();
             let total_lines = members
                 .iter()
-                .filter_map(|&i| node_at(i))
-                .map(|nd| nd.end_line.saturating_sub(nd.start_line) + 1)
+                .filter_map(|&i| Some((i, node_at(i)?)))
+                .map(|(i, nd)| {
+                    nd.end_line.saturating_sub(nd.start_line)
+                        + 1
+                        + clause_lines.get(&i).copied().unwrap_or(0)
+                })
                 .sum();
             let confidence = members
                 .iter()
@@ -1567,6 +1587,7 @@ fn search(adj: &Adj, graph: &Graph, seeds: &[u32]) -> (Vec<u32>, Vec<u32>, Vec<b
     let mut heap: BinaryHeap<Reverse<(u32, u32)>> = BinaryHeap::new();
 
     for &s in seeds {
+        let s = adj.head(s);
         if (s as usize) < n && dist[s as usize] != 0 {
             dist[s as usize] = 0;
             heap.push(Reverse((0, s)));
@@ -1638,12 +1659,12 @@ pub fn why_live(
         let Some(ti) = graph.callables.get_index_of(&target) else {
             continue;
         };
-        let ti = ti as u32;
+        let ti = adjacency.head(ti as u32);
         let node = &graph.callables[&target];
 
         // A table's function that nothing calls is itself a finding.
         let only_seeded = prod.0[ti as usize] == u32::MAX
-            && root_set.production.binary_search(&ti).is_err();
+            && !root_set.production.iter().any(|&r| adjacency.head(r) == ti);
         let (status, chosen) = if prod.2[ti as usize] && !only_seeded {
             ("live", Some(&prod))
         } else if any.2[ti as usize] {
@@ -1666,7 +1687,18 @@ pub fn why_live(
             }
             chain.reverse();
             if let Some((_, rnode)) = graph.callables.get_index(cur as usize) {
-                root_record = root_set.records.iter().find(|r| r.id == rnode.id).cloned();
+                // The root may be a later clause of the function.
+                let root = root_set.records.iter().find(|r| r.id == rnode.id);
+                root_record = root
+                    .or_else(|| {
+                        root_set.records.iter().find(|r| {
+                            graph
+                                .callables
+                                .get_index_of(&r.id)
+                                .is_some_and(|i| adjacency.head(i as u32) == cur)
+                        })
+                    })
+                    .cloned();
             }
             for (to_idx, ei) in chain {
                 let Some(e) = graph.edges.get(ei as usize) else {

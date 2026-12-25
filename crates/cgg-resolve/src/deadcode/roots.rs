@@ -290,6 +290,8 @@ const CONTRACT_LIFECYCLE: &[(&str, &[&str])] = &[
             "terminate",
             "code_change",
             "handle_continue",
+            // `gen_statem`'s, in its `handle_event_function` mode.
+            "handle_event",
         ],
     ),
     (
@@ -658,11 +660,13 @@ pub(crate) fn discover_with(
     // Clojure protocols and interfaces the tree declares (`defprotocol`,
     // `definterface`): their implementations are reached through the
     // declaration's dispatch fan-out, the others' are not.
-    let clojure_protocols: HashSet<&str> = graph
+    // Elixir's `defprotocol` the same.
+    let declared_protocols: HashSet<&str> = graph
         .callables
         .values()
         .filter(|n| {
-            n.language == "clojure" && n.attributes.iter().any(|a| a == "abstract")
+            matches!(n.language.as_str(), "clojure" | "elixir")
+                && n.attributes.iter().any(|a| a == "abstract")
         })
         .filter_map(|n| {
             n.attributes
@@ -1330,20 +1334,25 @@ pub(crate) fn discover_with(
         // A Clojure method implementing a protocol or interface the tree
         // does not declare (`(reify Runnable (run [_] …))`, a Java
         // listener's `proxy`): the outside code that holds the object
-        // calls it.
-        if lang == "clojure"
+        // calls it. An Elixir `defimpl Jason.Encoder` the same.
+        if matches!(lang, "clojure" | "elixir")
             && !node.attributes.iter().any(|a| a == "abstract")
             && let Some(p) = node
                 .attributes
                 .iter()
                 .find_map(|a| a.strip_prefix(cgg_core::CLOJURE_PROTOCOL_ATTR))
-            && !clojure_protocols.contains(p)
+            // `__deriving__` is what `@derive P` runs.
+            && (!declared_protocols.contains(p) || node.simple_name == "__deriving__")
         {
             set.push(
                 graph,
                 *id,
                 RootKind::LifecycleCallback,
-                "clojure:external-contract",
+                if lang == "elixir" {
+                    "elixir:external-contract"
+                } else {
+                    "clojure:external-contract"
+                },
                 format!("implements `{p}`, declared outside the tree"),
                 &mut seen,
             );

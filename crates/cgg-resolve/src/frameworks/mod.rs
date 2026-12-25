@@ -62,6 +62,7 @@ use cgg_core::frameworks::{
 use cgg_core::graph::{CallableKind, Graph};
 use cgg_core::ids::{CallableId, FileId};
 use cgg_core::{DefVariant, FileFacts, RefRecord, STRING_REF_HINT, VALUE_REF_HINT};
+use cgg_lang::plugins::elixir::expansions;
 
 use crate::deadcode::roots::{attribute_key, attribute_string_arg, attribute_verb};
 
@@ -619,7 +620,12 @@ impl Detection {
                     }
                 }
             }
-            for imp in &f.imports {
+            // What an in-tree `use` brings in is the file's evidence
+            // through that module ([`elixir_use_evidence`]).
+            for imp in expansions(f)
+                .filter(|(_, brought)| !brought)
+                .map(|(i, _)| i)
+            {
                 let raw = imp.path.trim().trim_matches(|c| c == '"' || c == '\'');
                 // An import of the tree's own module is not a framework,
                 // whatever it is called: ai-doc-gen's `agents/` package is
@@ -1125,7 +1131,7 @@ impl Detection {
         // that module's `__using__` macro, which is where a Phoenix app
         // writes `use Phoenix.Router` (`use MyAppWeb, :router`): the used
         // module's evidence is the user's.
-        let derived = elixir_use_evidence(facts, &mut file_hits);
+        let derived = elixir_use_evidence(facts, all, &mut file_hits);
         // A Dart `part` file shares its library's imports.
         dart_part_evidence(facts, &mut file_hits);
 
@@ -1469,8 +1475,13 @@ const ELIXIR_USE_HOPS: usize = 3;
 /// so what that macro writes (`use Phoenix.Router`) is the caller's code.
 /// Only `use`: an `import` or `alias` of an in-tree module brings in its
 /// functions, never its own imports.
+///
+/// Where `elixir::expand_uses` read what the `use` expands to, those lines
+/// are the evidence, not the whole of the used file: `use MyAppWeb,
+/// :controller` makes no LiveView.
 fn elixir_use_evidence(
     facts: &[FileFacts],
+    all: &[FrameworkRule],
     file_hits: &mut HashSet<(String, String, FileId)>,
 ) -> HashSet<(String, String, FileId)> {
     let mut derived: HashSet<(String, String, FileId)> = HashSet::new();
@@ -1483,10 +1494,43 @@ fn elixir_use_evidence(
     if declared.is_empty() {
         return derived;
     }
+    let rules: Vec<&FrameworkRule> =
+        all.iter().filter(|r| r.language == "elixir").collect();
+    // Import path → the rules it is evidence of.
+    let mut named: HashMap<&str, Vec<&FrameworkRule>> = HashMap::new();
+    // The `use`s read through.
+    let mut read: HashSet<(FileId, u32)> = HashSet::new();
+    for f in facts.iter().filter(|f| f.language == "elixir") {
+        for (imp, _) in expansions(f).filter(|(_, brought)| *brought) {
+            read.insert((f.file, imp.site_byte));
+            let hit = named.entry(imp.path.as_str()).or_insert_with(|| {
+                rules
+                    .iter()
+                    .copied()
+                    .filter(|r| {
+                        r.detect
+                            .iter()
+                            .any(|p| import_covers("elixir", &imp.path, p))
+                    })
+                    .collect()
+            });
+            for r in hit {
+                let key = (r.id.clone(), r.language.clone(), f.file);
+                if !file_hits.contains(&key) {
+                    derived.insert(key.clone());
+                    file_hits.insert(key);
+                }
+            }
+        }
+    }
     // (user file, used module's files), each pair once.
     let mut uses: BTreeSet<(FileId, FileId)> = BTreeSet::new();
     for f in facts.iter().filter(|f| f.language == "elixir") {
-        for imp in f.imports.iter().filter(|i| i.kind == "use") {
+        for imp in f
+            .imports
+            .iter()
+            .filter(|i| i.kind == "use" && !read.contains(&(f.file, i.site_byte)))
+        {
             for g in declared.get(imp.path.as_str()).into_iter().flatten() {
                 if *g != f.file {
                     uses.insert((f.file, *g));
