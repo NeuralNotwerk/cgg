@@ -3968,8 +3968,10 @@ fn clause_params(hint: &str, name: &str) -> Option<(u32, u32)> {
                 any = true;
             }
             '$' => {
-                // An Erlang character literal (`$,`, `$)`).
-                chars.next();
+                // An Erlang character literal (`$,`, `$)`, `$\"`).
+                if chars.next() == Some('\\') {
+                    chars.next();
+                }
                 any = true;
             }
             // A binary (`<<B:8, Rest/binary>>`) is one parameter.
@@ -3994,7 +3996,10 @@ fn clause_params(hint: &str, name: &str) -> Option<(u32, u32)> {
                     chars.next();
                 }
                 match word.as_str() {
-                    "fn" => depth += 1,
+                    // The atom `fn` of an Erlang head is an argument.
+                    "fn" if !matches!(chars.peek(), Some(',' | ')' | ']' | '}')) => {
+                        depth += 1
+                    }
                     "end" if depth > 1 => depth -= 1,
                     _ => {}
                 }
@@ -4002,7 +4007,11 @@ fn clause_params(hint: &str, name: &str) -> Option<(u32, u32)> {
                 prev = 'a';
                 continue;
             }
-            '(' | '[' | '{' => depth += 1,
+            // `f([])` and `f({})` take one argument.
+            '(' | '[' | '{' => {
+                depth += 1;
+                any = true;
+            }
             ')' | ']' | '}' => {
                 depth -= 1;
                 if depth == 0 {
@@ -4045,6 +4054,10 @@ mod tests {
         assert_eq!(clause_params("g(\"a,b\", $,, 'x,y') ->", "g"), Some((3, 0)));
         assert_eq!(clause_params("def h(a, b \\\\ 1)", "h"), Some((2, 1)));
         assert_eq!(clause_params("k(A) when A >> 1 > 0 ->", "k"), Some((1, 0)));
+        assert_eq!(clause_params("m([])", "m"), Some((1, 0)));
+        assert_eq!(clause_params("def m({}, []), do: 1", "m"), Some((2, 0)));
+        assert_eq!(clause_params("m()", "m"), Some((0, 0)));
+        assert_eq!(clause_params("s([$\\\", $' | T], fn)", "s"), Some((2, 0)));
         assert_eq!(
             clause_params("def t(f, s \\\\ nil, g \\\\ fn s, _ -> s end) do", "t"),
             Some((3, 2))
