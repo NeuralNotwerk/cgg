@@ -161,6 +161,7 @@ pub(crate) const INHERITANCE_LANGS: &[&str] = &[
     "solidity",
     "ql",
     "objc",
+    "fsharp",
 ];
 
 /// Every class, category and protocol relation the Objective-C view refs

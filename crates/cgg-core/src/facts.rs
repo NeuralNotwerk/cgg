@@ -82,6 +82,11 @@ pub const SQL_TRIGGER_ATTR: &str = "trigger";
 /// by a bare call in the form's scope and never from another file.
 pub const CLOJURE_LETFN_ATTR: &str = "letfn";
 
+/// The attribute of an F# module opened with what declares it
+/// (`[<AutoOpen>]`), on the [`AttributedContainer`] whose owner is the
+/// module's full path.
+pub const FSHARP_AUTO_OPEN_ATTR: &str = "AutoOpen";
+
 /// The attribute of a function declared in another function's body (Scala,
 /// Swift, Dart), whose qualified name is its enclosing type's member's: only
 /// a bare call inside the function around it reaches it.

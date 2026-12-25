@@ -15207,6 +15207,16 @@ fn try_resolve_ref(
         *module_certain = cids.len() == 1;
         return Some(cids);
     }
+    // A bare F# name reaches the modules opened before it.
+    if lang == "fsharp"
+        && let Some(scoped) = libix.resolve_fsharp_bare(caller_file, r)
+    {
+        let crate::modules::Scoped::Bound { cids, certain } = scoped else {
+            return None;
+        };
+        *module_certain = certain;
+        return Some(cids);
+    }
     // WS12b: Elixir `Mod.f()` / `&Mod.f/1` / `__MODULE__.f()` / `:m.f()`
     // name module `Mod` through the file's aliases: its `f` of the call's
     // arity, never another module's `f`.

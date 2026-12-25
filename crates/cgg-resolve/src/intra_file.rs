@@ -2571,7 +2571,7 @@ pub fn link_file_in(
             // overload set, never bindings that shadow each other.
             // F#: a function of another module comes into scope at the
             // `open` that brings it, not where it is written.
-            if candidates.len() > 1
+            if !candidates.is_empty()
                 && facts.language == "fsharp"
                 && candidates.iter().all(|(i, d)| {
                     nesting.parent[*i as usize].is_none()
@@ -2579,6 +2579,10 @@ pub fn link_file_in(
                 })
                 && let Some(caller) = enclosing
             {
+                // A member is named by its type, which says nothing of the
+                // module holding it.
+                let caller_function =
+                    facts.definitions[caller].variant == DefVariant::FreeFunction;
                 let caller = facts.definitions[caller].qualified_name.as_str();
                 let bound = |d: &DefRecord| {
                     fsharp_bound_at(facts, caller, &d.qualified_name, d.start_byte, site)
@@ -2589,6 +2593,16 @@ pub fn link_file_in(
                     .max_by_key(|(at, (_, d))| (*at, d.start_byte))
                 {
                     candidates = vec![best.1];
+                } else if caller_function
+                    // `let rec f … and g …`: `f` sees the `g` below it.
+                    && !candidates
+                        .iter()
+                        .any(|(_, d)| d.signature_hint.starts_with("and "))
+                {
+                    // A module of the file the call's place does not open:
+                    // `LibIndex::resolve_fsharp_bare` reads the modules in
+                    // scope there, `[<AutoOpen>]` ones included.
+                    candidates.clear();
                 }
             }
             if candidates.len() > 1

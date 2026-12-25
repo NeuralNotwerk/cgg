@@ -3159,10 +3159,6 @@ fn collect_solidity(tree: &Tree, src: &[u8]) -> Vec<LocalBinding> {
     }
 }
 
-/// Whether an F# class's own `let` bindings (`type T() = let priv x =
-/// …`) are recorded as bindings over the type.
-const FSHARP_CLASS_LETS: bool = false;
-
 /// F# (WS27): the parameters of a `let` function and of a member (curried
 /// and tupled, typed, `?opt`, patterns) and a member's self identifier
 /// (`member this.M`), over the definition; `fun` patterns over the
@@ -3170,9 +3166,9 @@ const FSHARP_CLASS_LETS: bool = false;
 /// guard included; inside a function or expression, a `let` (`let!`,
 /// `use`, `use!` too) binds its name or pattern from the end of the
 /// binding to the end of its `in` body, a `let rec` from its own start;
-/// `for x in …` and `for i = … to …` over the loop. Module-level `let`s
-/// are the module's, and a class's own `let`s its private members
-/// (`FSHARP_CLASS_LETS`). In a pattern, a capitalized head is a union
+/// `for x in …` and `for i = … to …` over the loop. A module's or a
+/// class's own `let` value is bound to the end of the module or class; its
+/// functions are callables, not bindings. In a pattern, a capitalized head is a union
 /// case or active pattern, not a variable; field names, types and
 /// constants bind nothing.
 fn collect_fsharp(tree: &Tree, src: &[u8]) -> Vec<LocalBinding> {
@@ -3393,6 +3389,10 @@ pub(crate) fn fsharp_let_bindings<'n>(node: Node<'n>, src: &[u8]) -> Vec<FsharpL
             }
             j += 1;
         }
+        let lambda = kids[i + 1..j].iter().any(|(k, field)| {
+            *field == Some("body")
+                && matches!(k.kind(), "fun_expression" | "function_expression")
+        });
         let mut b = FsharpLet {
             start: seg_start,
             end,
@@ -3434,6 +3434,11 @@ pub(crate) fn fsharp_let_bindings<'n>(node: Node<'n>, src: &[u8]) -> Vec<FsharpL
                 Some(h) if pat.kind() == "identifier_pattern" && pk.len() > 1 => {
                     b.name = Some(h);
                     b.args = pk[1..].to_vec();
+                }
+                // `let f = fun x -> …`, `let f = function …`: a function
+                // whose parameters are the lambda's.
+                Some(h) if pat.kind() == "identifier_pattern" && lambda => {
+                    b.name = Some(h);
                 }
                 _ => b.pattern = Some(pat),
             }
@@ -3497,19 +3502,28 @@ fn fsharp_defn(
         for n in names {
             starlark_push(out, n, src, from, decl.end_byte(), node.start_byte(), false);
         }
-    } else if class_level && FSHARP_CLASS_LETS {
-        if let Some(ty) = chain.iter().rev().find(|a| a.kind() == "anon_type_defn") {
-            for n in names {
-                starlark_push(
-                    out,
-                    n,
-                    src,
-                    ty.start_byte(),
-                    ty.end_byte(),
-                    node.start_byte(),
-                    false,
-                );
-            }
+        return;
+    }
+    // A value of a module or of a class hides a function an `open` brings:
+    // from its own end to the end of what declares it.
+    let holder = chain.iter().rev().find(|a| {
+        matches!(
+            a.kind(),
+            "module_defn" | "named_module" | "namespace" | "file"
+        ) || class_level && a.kind() == "anon_type_defn"
+    });
+    let Some(holder) = holder else { return };
+    for b in bindings.iter().filter(|b| b.name.is_none()) {
+        for n in b.pattern.iter().flat_map(|p| fsharp_pattern_vars(*p, src)) {
+            starlark_push(
+                out,
+                n,
+                src,
+                node.end_byte(),
+                holder.end_byte(),
+                node.start_byte(),
+                false,
+            );
         }
     }
 }
