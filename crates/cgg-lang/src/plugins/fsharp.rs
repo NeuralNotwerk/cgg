@@ -1264,17 +1264,20 @@ const FUNCTION_OPERATORS: &[&str] = &[
     "<!>", "<*>", "<&>", "<^>",
 ];
 
-/// Whether an `a = b` is an argument of its own in `f(a = b, …)`.
+/// Whether an `a = b` is an argument of its own in `f(a = b, …)`. In
+/// `f(a = g x)`, which the grammar reads as `(a = g) x`, `g` is called.
 fn named_argument(infix: Node) -> bool {
-    let mut at = infix.parent();
-    while let Some(tuple) = at.filter(|n| n.kind() == "tuple_expression") {
-        at = tuple.parent();
+    let (mut inner, mut at) = (infix, infix.parent());
+    while let Some(around) =
+        at.filter(|n| matches!(n.kind(), "tuple_expression" | "paren_expression"))
+    {
+        (inner, at) = (around, around.parent());
     }
     // `F<int>(…)` has its parentheses, or a lone argument, in the call itself.
-    if let Some(paren) = at.filter(|n| n.kind() == "paren_expression") {
-        at = paren.parent();
-    }
-    at.is_some_and(|n| n.kind() == "application_expression")
+    at.is_some_and(|n| {
+        n.kind() == "application_expression"
+            && n.child(0).is_some_and(|head| head.id() != inner.id())
+    })
 }
 
 /// The operand a pipe operator applies: the right one of `x |> f`, the
@@ -1620,19 +1623,31 @@ mod tests {
         assert!(!calls.contains(&"xs"), "{calls:?}");
     }
 
-    /// WS26b near misses: a named argument or comparison (`=`) and an
-    /// arithmetic operand are data, and a `while … do` block the grammar
+    /// WS26b near misses: a comparison (`=`), a function called in a named
+    /// argument and an arithmetic operand are data, and a `while … do` block the grammar
     /// folds into an application is no call.
     #[test]
     fn data_operands_and_folded_blocks_are_not_functions() {
         let f = extract_with_refs(
-            "let f () =\n    Foo(key = keyFn) |> ignore\n    let n = a + sizeFn\n    while i < target.Length do\n        i <- i + 1\n",
+            "let f () =\n    let n = a + sizeFn\n    while i < target.Length do\n        i <- i + 1\n",
             true,
         );
         let names: Vec<&str> = f.references.iter().map(|r| r.name.as_str()).collect();
-        for n in ["keyFn", "sizeFn", "Length"] {
+        for n in ["sizeFn", "Length"] {
             assert!(!names.contains(&n), "{n}: {names:?}");
         }
+        // A named argument passes its value as a positional one does.
+        let f = extract_with_refs(
+            "let f () =\n    Foo(key = keyFn, k2 = called 1, k3 = B.also 2)\n    Foo<int>(key = keyFn2)\n    if a = cmpFn then 1 else 0\n",
+            true,
+        );
+        let values: Vec<&str> = f
+            .references
+            .iter()
+            .filter(|r| r.value_ref)
+            .map(|r| r.name.as_str())
+            .collect();
+        assert_eq!(values, ["keyFn", "keyFn2"]);
     }
 
     #[test]
