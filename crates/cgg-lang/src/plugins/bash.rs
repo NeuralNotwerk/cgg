@@ -284,13 +284,14 @@ impl<'a> BashWalker<'a> {
 
     fn walk_children(&mut self, node: Node) {
         let mut c = node.walk();
-        let mut branch = 0;
+        let kind = node.kind();
+        let (mut branch, mut first) = (0, true);
         if c.goto_first_child() {
             loop {
                 let child = c.node();
                 // Which of the node's branches the child sits in: two
                 // arms of one `if` or `case` never both run.
-                let conditional = match node.kind() {
+                let conditional = match kind {
                     "if_statement" | "case_statement" => {
                         if matches!(
                             child.kind(),
@@ -305,7 +306,7 @@ impl<'a> BashWalker<'a> {
                     | "while_statement"
                     | "subshell" => true,
                     // `cmd || f() { … }`.
-                    "list" => c.field_name().is_none() && child.prev_sibling().is_some(),
+                    "list" => !first,
                     _ => false,
                 };
                 if conditional {
@@ -315,6 +316,7 @@ impl<'a> BashWalker<'a> {
                 if conditional {
                     self.branches.pop();
                 }
+                first = false;
                 if !c.goto_next_sibling() {
                     break;
                 }
@@ -341,6 +343,9 @@ impl<'a> BashWalker<'a> {
                     let name = self.text(name).to_string();
                     let from = node
                         .child_by_field_name("body")
+                        .filter(|b| {
+                            self.text(*b).contains("$@") || self.text(*b).contains("${@")
+                        })
                         .and_then(|b| self.runs_args_from(b));
                     let own = self.own.entry(name).or_default();
                     own.unconditional |= !conditional;
