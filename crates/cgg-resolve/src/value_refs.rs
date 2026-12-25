@@ -335,11 +335,41 @@ const DATA_BINDING_LANGS: &[&str] = &["haskell"];
 /// names [`prune`] takes for data, a value naming one keeps its record, and
 /// so a reference edge. Only that run asks for it; `--reference-edges`
 /// alone lists functions passed as values.
-pub fn keep_data_reads(all_facts: &mut [FileFacts]) {
-    for f in all_facts {
+///
+/// A Haskell call of a class method with more bodies than `fanout_cap` is
+/// no edge, yet it is a use of each of them, so it is read as a value too.
+pub fn keep_data_reads(all_facts: &mut [FileFacts], fanout_cap: usize) {
+    let mut bodies: HashMap<String, usize> = HashMap::new();
+    for f in all_facts.iter_mut() {
         if DATA_BINDING_LANGS.contains(&f.language.as_str()) {
             f.data_members.clear();
         }
+        if f.language == "haskell" {
+            for d in &f.definitions {
+                if d.attributes
+                    .iter()
+                    .any(|a| a.starts_with(cgg_core::CLOJURE_PROTOCOL_ATTR))
+                {
+                    *bodies.entry(d.simple_name.clone()).or_default() += 1;
+                }
+            }
+        }
+    }
+    bodies.retain(|_, n| *n > fanout_cap);
+    if fanout_cap == 0 || bodies.is_empty() {
+        return;
+    }
+    for f in all_facts.iter_mut().filter(|f| f.language == "haskell") {
+        let reads: Vec<_> = f
+            .references
+            .iter()
+            .filter(|r| !r.value_ref && bodies.contains_key(&r.name))
+            .map(|r| RefRecord {
+                value_ref: true,
+                ..r.clone()
+            })
+            .collect();
+        f.references.extend(reads);
     }
 }
 

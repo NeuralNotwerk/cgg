@@ -33,8 +33,8 @@ type Names<'a> = HashMap<&'a str, Vec<Entity<'a>>>;
 struct Import<'a> {
     /// The files declaring the module; empty for one outside the tree.
     files: Vec<usize>,
-    /// Other files of the tree declare it too.
-    copied: bool,
+    /// The other files declaring it, farther from this one.
+    farther: Vec<usize>,
     path: &'a str,
     alias: &'a str,
     qualified: bool,
@@ -145,12 +145,15 @@ impl<'a> HaskellModules<'a> {
             m.imports = f
                 .imports
                 .iter()
-                .map(|i| Import {
-                    files: by_name
-                        .get(i.path.as_str())
-                        .map(|c| out.nearest(f.file, c, |&i| files[i].0.file))
-                        .unwrap_or_default(),
-                    copied: by_name.get(i.path.as_str()).is_some_and(|c| c.len() > 1),
+                .map(|i| {
+                    let copies = by_name.get(i.path.as_str()).map_or(&[][..], |c| c);
+                    let near = out.nearest(f.file, copies, |&i| files[i].0.file);
+                    let farther = copies.iter().copied().filter(|c| !near.contains(c));
+                    (i, farther.collect(), near)
+                })
+                .map(|(i, farther, files)| Import {
+                    files,
+                    farther,
                     path: &i.path,
                     alias: &i.alias,
                     qualified: i.kind == "import qualified",
@@ -330,12 +333,11 @@ impl<'a> HaskellModules<'a> {
                 None => Scoped::Ambiguous,
             });
         }
-        // Which copy of a module the build takes is not read.
-        let copied = m.imports.iter().any(|i| {
-            i.copied
-                && i.files
-                    .iter()
-                    .any(|&f| self.modules[f].exports.contains_key(r.name.as_str()))
+        // Which copy of a module the build takes is not read, nor told by
+        // the name when a farther one exports another function under it.
+        let copied = m.imports.iter().flat_map(|i| &i.farther).any(|&f| {
+            let exports = self.modules[f].exports.get(r.name.as_str());
+            exports.is_some_and(|es| es.iter().any(|e| !found.contains(e)))
         });
         let mut certain = found.len() == 1 && !copied;
         let mut cids: Vec<CallableId> = Vec::new();

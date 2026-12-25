@@ -2567,6 +2567,23 @@ pub const PHP_CALLABLE_ARG_FUNCS: &[(&str, usize)] = &[
     ("call_user_func_array", 0),
 ];
 
+/// Haskell quasi-quoters whose text holds Haskell expressions, with what
+/// opens one (each closes with `}`): IHP's `hsx` and `typedSql`, and
+/// Shakespeare's templates.
+pub const HASKELL_SPLICE_QUOTERS: &[(&str, &[&str])] = &[
+    ("hsx", &["{"]),
+    ("typedSql", &["${"]),
+    ("hamlet", &["#{", "^{", "@{"]),
+    ("xhamlet", &["#{", "^{", "@{"]),
+    ("whamlet", &["#{", "^{", "@{"]),
+    ("ihamlet", &["#{", "^{", "@{"]),
+    ("shamlet", &["#{", "^{"]),
+    ("xshamlet", &["#{", "^{"]),
+    ("cassius", &["#{", "^{", "@{"]),
+    ("lucius", &["#{", "^{", "@{"]),
+    ("julius", &["#{", "^{", "@{"]),
+];
+
 /// Ruby core methods whose symbol argument names a method of the
 /// receiver (or of `self`), with that argument's position: `method(:m)`,
 /// `obj.public_method(:m)`, `Klass.instance_method(:m)`, and the old name

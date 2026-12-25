@@ -1468,7 +1468,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // references: drop them before they read as calls. A no-op unless
     // the run records reference sites.
     if dead_mode {
-        cgg_resolve::value_refs::keep_data_reads(&mut all_facts);
+        cgg_resolve::value_refs::keep_data_reads(
+            &mut all_facts,
+            opts.fanout_cap as usize,
+        );
     }
     cgg_resolve::value_refs::prune(&mut all_facts);
     // Operator and infix uses a function of the tree could answer take

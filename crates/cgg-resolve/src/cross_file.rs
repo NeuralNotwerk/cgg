@@ -15098,7 +15098,9 @@ fn try_resolve_ref(
     {
         match scoped {
             crate::modules::Scoped::Bound { cids, certain } => {
-                if !certain && cids.len() > fanout_cap {
+                // A class method read as a value is a use of every body.
+                let bound = !r.value_ref || fanout_cap == 0;
+                if !certain && bound && cids.len() > fanout_cap {
                     *capped = cids.len() as u32;
                     return None;
                 }

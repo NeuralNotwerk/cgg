@@ -7,7 +7,7 @@ use cgg_core::{
 };
 use std::collections::HashSet;
 use std::path::Path;
-use tree_sitter::{Node, Tree};
+use tree_sitter::{Node, Parser, Point, Range, Tree};
 
 #[derive(Debug)]
 pub struct HaskellPlugin;
@@ -42,6 +42,7 @@ impl LanguagePlugin for HaskellPlugin {
             reference_sites: ctx.reference_sites,
             class: None,
             called: HashSet::new(),
+            splices: None,
             haskell: HaskellFacts::default(),
         };
         w.walk(tree.root_node(), false);
@@ -64,6 +65,8 @@ struct HaskellWalker<'a> {
     class: Option<String>,
     /// Start bytes of the names recorded as called.
     called: HashSet<u32>,
+    /// The parser of the expressions in quasi-quotes, once one is met.
+    splices: Option<Parser>,
     haskell: HaskellFacts,
 }
 
@@ -142,7 +145,12 @@ impl<'a> HaskellWalker<'a> {
                 self.record_call(node);
                 self.walk_children(node);
             }
+            "quasiquote" => self.quasi_quote(node),
             "variable" | "qualified" if self.reference_sites => self.value_ref(node),
+            "field_update" if self.reference_sites => {
+                self.record_fields(node);
+                self.walk_children(node);
+            }
             _ => self.walk_children(node),
         }
     }
@@ -695,7 +703,9 @@ impl<'a> HaskellWalker<'a> {
             | "arithmetic_sequence"
             | "multi_way_if"
             | "projection"
-            | "record" => false,
+            | "record"
+            | "th_quoted_name"
+            | "top_splice" => false,
             // `x <- action`, never `name = …`.
             "bind"
                 if parent
@@ -712,6 +722,14 @@ impl<'a> HaskellWalker<'a> {
             {
                 false
             }
+            // `foreign export ccall start :: IO ()`: C calls it.
+            "signature"
+                if parent
+                    .parent()
+                    .is_some_and(|p| p.kind() == "foreign_export") =>
+            {
+                false
+            }
             _ => return,
         };
         if parent
@@ -721,18 +739,184 @@ impl<'a> HaskellWalker<'a> {
         {
             return;
         }
-        let Some((module, name)) = self.name_path(v) else {
-            return;
-        };
+        if let Some((module, name)) = self.name_path(v) {
+            self.push_value(module, name, v);
+        }
+    }
+
+    fn push_value(&mut self, module: String, name: String, site: Node) {
         self.facts.references.push(RefRecord {
             name,
             path_receiver: !module.is_empty(),
             receiver_hint: module,
-            site_line: (v.start_position().row as u32) + 1,
-            site_byte: v.start_byte() as u32,
+            site_line: (site.start_position().row as u32) + 1,
+            site_byte: site.start_byte() as u32,
             value_ref: true,
             ..Default::default()
         });
+    }
+
+    /// The expressions a template quasi-quote holds (`[hsx|<b>{f x}</b>|]`),
+    /// each parsed where it stands in the file.
+    fn quasi_quote(&mut self, node: Node) {
+        let (Some(quoter), Some(body)) = (
+            node.child_by_field_name("quoter"),
+            node.child_by_field_name("body"),
+        ) else {
+            return;
+        };
+        let quoter = last_segment(self.text(quoter));
+        let Some((_, opens)) = cgg_core::stdlib::HASKELL_SPLICE_QUOTERS
+            .iter()
+            .find(|(q, _)| *q == quoter)
+        else {
+            return;
+        };
+        let source = self.source;
+        let from = body.start_byte();
+        let mut at = Range {
+            start_byte: from,
+            end_byte: from,
+            start_point: body.start_position(),
+            end_point: body.start_position(),
+        };
+        for (start, end) in splices(&source[from..body.end_byte()], opens) {
+            at.start_point = advance(at.end_point, &source[at.end_byte..from + start]);
+            at.start_byte = from + start;
+            at.end_point = advance(at.start_point, &source[at.start_byte..from + end]);
+            at.end_byte = from + end;
+            let mut parser = self.splices.take().unwrap_or_else(|| {
+                let mut p = Parser::new();
+                // The language the file itself was parsed with.
+                let _ = p.set_language(&tree_sitter_haskell::LANGUAGE.into());
+                p
+            });
+            let tree = parser
+                .set_included_ranges(&[at])
+                .ok()
+                .and_then(|()| parser.parse(source, None));
+            self.splices = Some(parser);
+            if let Some(tree) = tree.filter(|t| !t.root_node().has_error()) {
+                self.facts
+                    .locals
+                    .extend(crate::locals::collect_haskell(&tree, source));
+                self.walk(tree.root_node(), false);
+            }
+        }
+    }
+
+    /// The bindings a record is built from without naming them as values:
+    /// `C { run }` reads `run`, and `C {..}` every `let` and `where`
+    /// binding around it (which of them are fields is the type's to say).
+    fn record_fields(&mut self, field: Node) {
+        let Some(name) = field.named_child(0) else {
+            return;
+        };
+        if name.kind() != "wildcard" {
+            if field.child_by_field_name("expression").is_none()
+                && let Some(v) = name.named_child(0)
+                && let Some((module, name)) = self.name_path(v)
+            {
+                self.push_value(module, name, v);
+            }
+            return;
+        }
+        let mut names: Vec<String> = Vec::new();
+        // A binding is no field of a record its own body builds.
+        let mut inside: Vec<String> = Vec::new();
+        let mut around = field.parent();
+        while let Some(n) = around {
+            if matches!(n.kind(), "function" | "bind") {
+                inside.extend(self.defined_name(n));
+            }
+            let mut c = n.walk();
+            for ch in n.named_children(&mut c) {
+                let binds = match ch.kind() {
+                    "local_binds" => Some(ch),
+                    "let" => ch.child_by_field_name("binds"),
+                    _ => None,
+                };
+                let Some(binds) = binds else { continue };
+                let mut c = binds.walk();
+                for d in binds.named_children(&mut c) {
+                    names.extend(
+                        self.defined_name(d)
+                            .filter(|_| matches!(d.kind(), "function" | "bind")),
+                    );
+                }
+            }
+            around = n.parent();
+        }
+        names.retain(|n| !inside.contains(n));
+        names.sort_unstable();
+        names.dedup();
+        for n in names {
+            self.push_value(String::new(), n, field);
+        }
+    }
+}
+
+/// The spans of the expressions in a quasi-quote's text, opened by one of
+/// `opens` and closed by the matching `}`. The text of a `<script>` or
+/// `<style>` element holds none that `{` alone opens.
+fn splices(text: &[u8], opens: &[&str]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        if opens.contains(&"{")
+            && let Some(close) = [("<script", "</script"), ("<style", "</style")]
+                .iter()
+                .find(|(tag, _)| rest.starts_with(tag.as_bytes()))
+                .map(|(_, close)| close.as_bytes())
+        {
+            i += rest
+                .windows(close.len())
+                .position(|w| w == close)
+                .unwrap_or(rest.len());
+            continue;
+        }
+        let Some(open) = opens.iter().find(|o| rest.starts_with(o.as_bytes())) else {
+            i += 1;
+            continue;
+        };
+        let start = i + open.len();
+        let (mut depth, mut quoted, mut j) = (1usize, false, start);
+        while j < text.len() {
+            match text[j] {
+                b'\\' if quoted => j += 1,
+                b'"' => quoted = !quoted,
+                b'{' if !quoted => depth += 1,
+                b'}' if !quoted => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        if depth > 0 {
+            break;
+        }
+        out.push((start, j));
+        i = j + 1;
+    }
+    out
+}
+
+/// Where the text after `at` ends.
+fn advance(at: Point, text: &[u8]) -> Point {
+    match text.iter().rposition(|&b| b == b'\n') {
+        Some(last) => Point {
+            row: at.row + text.iter().filter(|&&b| b == b'\n').count(),
+            column: text.len() - last - 1,
+        },
+        None => Point {
+            row: at.row,
+            column: at.column + text.len(),
+        },
     }
 }
 
@@ -767,6 +951,7 @@ fn in_type_or_pattern(n: Node) -> bool {
             return true;
         }
         match p.kind() {
+            "view_pattern" if is_field("expression") => return false,
             "data_type" | "newtype" | "type_synomym" | "type_family"
             | "type_instance" | "data_family" | "data_instance" | "deriving"
             | "deriving_instance" | "instance" | "class" | "context"
@@ -884,9 +1069,6 @@ mod tests {
         for (recv, name) in [
             ("", "g1"),
             ("", "g2"),
-            ("", "g3"),
-            ("", "g4"),
-            ("", "g5"),
             ("", "g6"),
             ("", "g7"),
             ("", "g8"),
@@ -900,6 +1082,14 @@ mod tests {
             );
         }
         let names: Vec<&str> = got.iter().map(|(_, n)| n.as_str()).collect();
+        // A composition and a bind call what they name.
+        for n in ["g3", "g4", "g5"] {
+            assert!(!names.contains(&n), "{n} recorded: {got:?}");
+            assert!(
+                f.references.iter().any(|r| r.name == n && !r.value_ref),
+                "{n} is no call"
+            );
+        }
         for n in ["head", "map", "Just", "Cfg", "handler"] {
             assert!(!names.contains(&n), "{n} recorded: {got:?}");
         }

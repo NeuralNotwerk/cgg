@@ -2397,7 +2397,7 @@ const HASKELL_OPERATOR_LOCALS: bool = false;
 /// infix patterns; never a constructor, a field name, a type or a view
 /// pattern's function. Top-level declarations are the module's, never
 /// locals.
-fn collect_haskell(tree: &Tree, src: &[u8]) -> Vec<LocalBinding> {
+pub(crate) fn collect_haskell(tree: &Tree, src: &[u8]) -> Vec<LocalBinding> {
     let mut out: Vec<LocalBinding> = Vec::new();
     let text = |n: Node<'_>| n.utf8_text(src).unwrap_or("");
     let mut push =

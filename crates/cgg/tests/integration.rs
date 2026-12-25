@@ -101,6 +101,7 @@ pub mod groovy_calls;
 pub mod haml;
 pub mod handler_factories;
 pub mod harness_coverage;
+pub mod haskell_names;
 pub mod hierarchy_lookup;
 pub mod inheritance_scope;
 pub mod inherited_overrides;

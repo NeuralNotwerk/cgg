@@ -2564,6 +2564,15 @@ pub fn link_file_in(
                 .filter(|(_, parent)| parent.is_none_or(|(a, b)| a <= site && site < b))
                 .collect();
             lexically_hidden = candidates.len() == 1 && visible.is_empty();
+            // Haskell: with no local of the name in scope the call is an
+            // imported function's, or a class method's.
+            if visible.is_empty()
+                && facts.language == "haskell"
+                && !locals.shadows_bare_call(rref)
+            {
+                lexically_hidden = false;
+                candidates.clear();
+            }
             // Innermost enclosing scope first: the smallest parent span,
             // and module level (no parent) last.
             if let Some(best) = visible
@@ -3793,7 +3802,7 @@ pub(crate) fn binds_same_name_set(language: &str) -> bool {
 /// Languages that define one function as several clauses, each extracted
 /// as its own definition under one qualified name. Same-name candidates
 /// there are not overloads to guess between: they are one function
-/// or one function per arity (Erlang/Elixir `f/1`
+/// or one per arity (Erlang/Elixir `f/1`
 /// and `f/2`, which the call's argument count tells apart).
 pub(crate) fn is_clause_language(language: &str) -> bool {
     matches!(language, "erlang" | "elixir")
@@ -4426,11 +4435,12 @@ mod tests {
                 .iter()
                 .map(|e| (e.site_byte, e.dst.as_u32(), e.confidence))
                 .collect();
-            assert_eq!(
-                got,
-                vec![(60, 1, Confidence::High), (250, 1, Confidence::Medium)],
-                "{lang}"
-            );
+            let mut want = vec![(60, 1, Confidence::High), (250, 1, Confidence::Medium)];
+            // Haskell: not in scope there, so an import's or no function.
+            if lang == "haskell" {
+                want.pop();
+            }
+            assert_eq!(got, want, "{lang}");
         }
         // Near miss: a language whose functions do not nest lexically
         // keeps its reading.
