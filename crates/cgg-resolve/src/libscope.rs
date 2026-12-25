@@ -2467,7 +2467,10 @@ impl<'a> LibIndex<'a> {
             return None;
         }
         let (own, _) = caller_qn?.rsplit_once("::")?;
-        let named = self.ex_names.get(&r.name)?;
+        // No Elixir function of the tree has the name.
+        let Some(named) = self.ex_names.get(&r.name) else {
+            return Some(Scoped::Ambiguous);
+        };
         if named
             .get(own.replace("::", ".").as_str())
             .into_iter()
