@@ -1494,15 +1494,22 @@ mod tests {
             .iter()
             .map(|d| (d.simple_name.as_str(), d.start_line, d.end_line))
             .collect();
-        for (name, line) in [("ra", 2), ("rb", 3), ("rc", 4), ("getCol", 5), ("pf", 6)] {
+        for (name, line) in [
+            ("ra", 2),
+            ("rb", 3),
+            ("rc", 4),
+            ("getCol", 5),
+            ("pf", 6),
+            ("lam", 8),
+        ] {
             assert!(
                 defs.iter()
                     .any(|(n, s, e)| *n == name && *s == line && *e == line),
                 "{name} at {line}: {defs:?}"
             );
         }
-        // Near misses: values, a lambda value and a destructuring stay values.
-        for name in ["value", "lam", "a", "b"] {
+        // Near misses: values and a destructuring stay values.
+        for name in ["value", "a", "b"] {
             assert!(!defs.iter().any(|(n, ..)| *n == name), "{name}: {defs:?}");
         }
         // Each `and` binding spans only itself.
@@ -1534,7 +1541,8 @@ mod tests {
     }
 
     /// WS26b: a function used as a value is a reference site only when the
-    /// run asks for them; an application's head is a call, never a value.
+    /// run asks for them; an application's head and what
+    /// `|>` pipes into are calls, never values.
     #[test]
     fn function_values_are_reference_sites() {
         let src = "module V\nlet h = List.map g1 [1]\nlet k = [1] |> List.map g2 |> M.g3\nlet c = g4 >> g5\nlet r = { Handler = g6; Other = M.G7 }\nlet l = [ g8; None ]\nlet a = [| g9 |]\nlet v = g10\nlet run () = head 1 + s.Length\n";
@@ -1548,7 +1556,6 @@ mod tests {
         for (recv, name) in [
             ("", "g1"),
             ("", "g2"),
-            ("M", "g3"),
             ("", "g4"),
             ("", "g5"),
             ("", "g6"),
@@ -1563,7 +1570,7 @@ mod tests {
             );
         }
         let names: Vec<&str> = got.iter().map(|(_, n)| n.as_str()).collect();
-        for n in ["head", "map", "None", "Length", "run"] {
+        for n in ["head", "map", "None", "Length", "run", "g3"] {
             assert!(!names.contains(&n), "{n} recorded: {got:?}");
         }
         assert!(

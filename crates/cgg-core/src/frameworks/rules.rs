@@ -36227,7 +36227,7 @@ pub fn gated_attributes(id: &str, language: &str) -> &'static [&'static str] {
 pub fn constructs_test_classes(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
-        ("xunit" | "nunit-runner" | "mstest", "csharp") | ("fsharp-nunit", "fsharp")
+        ("xunit" | "nunit-runner" | "mstest", "csharp")
     )
 }
 

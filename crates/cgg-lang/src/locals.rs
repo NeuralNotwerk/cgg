@@ -5936,11 +5936,11 @@ mod tests {
         let names: Vec<&str> = got.iter().map(|b| b.name.as_str()).collect();
         for want in [
             "a", "b", "c", "d", "opt", "x", "loop", "n", "r", "i", "g", "p", "q", "v",
-            "res", "this", "y",
+            "res", "this", "y", "top",
         ] {
             assert!(names.contains(&want), "{want} in {names:?}");
         }
-        for not in ["top", "f", "h", "priv", "Some", "int", "T", "M"] {
+        for not in ["f", "h", "priv", "Some", "int", "T", "M"] {
             assert!(!names.contains(&not), "{not} in {names:?}");
         }
         let at = |name: &str, needle: &str| {
