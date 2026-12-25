@@ -17787,16 +17787,16 @@ pub const SPECS: &[RuleSpec] = &[
         id: "fsharp-entrypoint",
         language: "fsharp",
         kind: TrustKind::Cli,
-        detect: &["System", "Argu", "CommandLine"],
+        detect: NONE,
         detect_paths: NONE,
         detect_calls: NONE,
-        attributes: NONE,
+        attributes: &["EntryPoint"],
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "`main` is the program entry. cgg keeps it out of the dead-code report by its name and mints no entry node for it. An `[<EntryPoint>]` function of any other name reads as dead.",
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -17872,7 +17872,14 @@ pub const SPECS: &[RuleSpec] = &[
         id: "fsharp-nunit",
         language: "fsharp",
         kind: TrustKind::Test,
-        detect: &["NUnit.Framework", "FsUnit", "NUnitLite"],
+        detect: &[
+            "NUnit.Framework",
+            "FsUnit",
+            "NUnitLite",
+            "Xunit",
+            "FsCheck",
+            "Microsoft.VisualStudio.TestTools.UnitTesting",
+        ],
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: &[
@@ -17885,13 +17892,22 @@ pub const SPECS: &[RuleSpec] = &[
             "OneTimeTearDown",
             "Fact",
             "Theory",
+            "Property",
+            "TestMethod",
+            "DataTestMethod",
+            "TestInitialize",
+            "TestCleanup",
+            "ClassInitialize",
+            "ClassCleanup",
+            "AssemblyInitialize",
+            "AssemblyCleanup",
         ],
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg enters members marked `[<Test>]`, `[<TestCase>]`, `[<TestCaseSource>]`, `[<Theory>]` or `[<Fact>]`, and the fixture hooks `[<SetUp>]`, `[<TearDown>]`, `[<OneTimeSetUp>]` and `[<OneTimeTearDown>]`. Not read: the data provider a `[<TestCaseSource>]` names by string.",
+        gap: "cgg enters the tests NUnit (`[<Test>]`, `[<TestCase>]`, `[<TestCaseSource>]`, `[<Theory>]`), xUnit (`[<Fact>]`, `[<Theory>]`), FsCheck (`[<Property>]`) and MSTest (`[<TestMethod>]`, `[<DataTestMethod>]`) run, and the set-up and tear-down hooks of NUnit and MSTest. Not read: the data a `[<TestCaseSource>]` or `[<MemberData>]` names by string, and a test given as a value (`let t = testCase ...`).",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -38511,8 +38527,10 @@ mod tests {
                     // Kotlin's `@JsExport`, Scala 3's `@main`, and
                     // ClojureScript's `^:export` / shadow-cljs reload hooks.
                     | "kotlin-js-export"
-                    // `@main` and `@_cdecl` are the language's own.
+                    // `@main`, `@_cdecl` and `[<EntryPoint>]` are the
+                    // language's own.
                     | "swift-main"
+                    | "fsharp-entrypoint"
                     | "swift-ffi-export"
                     | "scala-main"
                     | "cljs-export"

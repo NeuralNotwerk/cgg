@@ -688,6 +688,25 @@ fn overrides_seen_from(
         .collect()
 }
 
+/// Of the functions of one name in modules of one path that several
+/// projects each declare, those of the copy nearest the caller; all of
+/// them when no copy is nearer, or when the modules differ.
+fn nearest_module_copy(
+    graph: &Graph,
+    cids: Vec<CallableId>,
+    caller_file: FileId,
+) -> Vec<CallableId> {
+    let mut names = cids
+        .iter()
+        .filter_map(|c| graph.callables.get(c))
+        .map(|n| n.qualified_name.as_str());
+    let first = names.next();
+    if cids.len() < 2 || names.any(|n| Some(n) != first) {
+        return cids;
+    }
+    nearest_class_copies(graph, &cids, caller_file).unwrap_or(cids)
+}
+
 /// Copies of one class (the same qualified owner vendored into several
 /// samples or modules), or same-named classes reached through a base
 /// recorded by its bare name: the group the caller can see. A group is
@@ -5568,6 +5587,27 @@ pub fn resolve(
                 // other, which matches the module name as well.
                 let resolved = if lang == "nix" && !r.receiver_hint.is_empty() {
                     resolved.map(|cids| nix_import_targets_only(graph, facts, cids))
+                } else {
+                    resolved
+                };
+                // F#: a member of a value is never a `let` function, and a
+                // module's is reached through the path of a module in scope
+                // (`LibIndex::resolve_fsharp`).
+                let resolved = if lang == "fsharp"
+                    && !r.receiver_hint.is_empty()
+                    && !module_certain
+                    && libix.resolve_fsharp(facts.file, r).is_none()
+                {
+                    resolved
+                        .map(|mut cids| {
+                            cids.retain(|c| {
+                                graph.callables.get(c).is_none_or(|n| {
+                                    !crate::intra_file::fsharp_let(&n.signature_hint)
+                                })
+                            });
+                            cids
+                        })
+                        .filter(|cids| !cids.is_empty())
                 } else {
                     resolved
                 };
@@ -15116,10 +15156,24 @@ fn try_resolve_ref(
     }
     // WS34: F# `Mod.f` through the module path the file can see.
     if lang == "fsharp"
-        && let Some(cids) = libix.resolve_fsharp(caller_file, r)
+        && let Some((cids, certain, extension)) = libix.resolve_fsharp(caller_file, r)
     {
-        *module_certain = cids.len() == 1;
-        return Some(cids);
+        *module_certain = certain;
+        // Two extensions of one type are no copies of each other.
+        if extension {
+            return Some(cids);
+        }
+        return Some(nearest_module_copy(graph, cids, caller_file));
+    }
+    // A bare F# name reaches the modules opened before it.
+    if lang == "fsharp"
+        && let Some(scoped) = libix.resolve_fsharp_bare(graph, caller_file, r)
+    {
+        let crate::modules::Scoped::Bound { cids, certain } = scoped else {
+            return None;
+        };
+        *module_certain = certain;
+        return Some(nearest_module_copy(graph, cids, caller_file));
     }
     // WS12b: Elixir `Mod.f()` / `&Mod.f/1` / `__MODULE__.f()` / `:m.f()`
     // name module `Mod` through the file's aliases: its `f` of the call's

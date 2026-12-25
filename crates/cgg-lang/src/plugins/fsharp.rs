@@ -48,10 +48,64 @@ impl LanguagePlugin for FsharpPlugin {
             bases: Vec::new(),
             reference_sites: ctx.reference_sites,
             modules: Vec::new(),
+            type_indents: Vec::new(),
+            types: Vec::new(),
+            signature_file: path.extension().is_some_and(|e| e == "fsi"),
+            layout: tree
+                .root_node()
+                .has_error()
+                .then(|| layout_modules(tree.root_node(), source)),
         };
         w.walk(tree.root_node());
+        let layout = w.layout.take().unwrap_or_default();
+        let (mut seen, mut row) = (0, 0);
+        for (at, path) in layout.opens {
+            row += source[seen..at].iter().filter(|b| **b == b'\n').count();
+            seen = at;
+            w.facts.imports.push(ImportRecord {
+                scope: layout_open_scope(&layout.modules, at),
+                kind: "open".into(),
+                path,
+                alias: String::new(),
+                site_line: (row as u32) + 1,
+                site_byte: at as u32,
+            });
+        }
+        for m in layout.modules {
+            if m.auto_open || !m.header {
+                w.record_module(m.path.clone(), m.auto_open, (m.start, m.end));
+            }
+            if m.header && !m.path.is_empty() && !w.facts.packages.contains(&m.path) {
+                w.facts.packages.push(m.path);
+            }
+        }
+        if declares_rec(source) {
+            facts
+                .attributed_containers
+                .push(cgg_core::AttributedContainer {
+                    start_byte: 0,
+                    end_byte: source.len() as u32,
+                    attributes: vec![cgg_core::FSHARP_REC_ATTR.to_string()],
+                    owner: String::new(),
+                });
+        }
+        drop_implemented_slots(&mut facts.definitions);
         facts
     }
+}
+
+/// Whether a file declares a `module rec` or a `namespace rec`.
+fn declares_rec(source: &[u8]) -> bool {
+    source.split(|b| *b == b'\n').any(|line| {
+        let line = line.trim_ascii_start();
+        (line.starts_with(b"module ") || line.starts_with(b"namespace "))
+            && std::str::from_utf8(line).is_ok_and(|l| {
+                l.split_whitespace()
+                    .skip(1)
+                    .find(|w| !matches!(*w, "private" | "internal" | "public"))
+                    == Some("rec")
+            })
+    })
 }
 
 struct FsharpWalker<'a> {
@@ -67,6 +121,201 @@ struct FsharpWalker<'a> {
     /// `namespace A.B`, `X.Mod` for `module X.Mod`, then each nested
     /// `module Inner =` (WS34).
     modules: Vec<String>,
+    /// A `.fsi` file: its members are declared again in the `.fs`.
+    signature_file: bool,
+    /// In a file with a syntax error, the modules as the text lays them
+    /// out ([`layout_modules`]): the tree ends a module at the error and
+    /// may lose its header.
+    layout: Option<Layout>,
+    /// The indentation of the line each type of `scope` starts on: what is
+    /// written no deeper is not the type's.
+    type_indents: Vec<usize>,
+    /// The types declared so far, which a `type T with` extends in place.
+    types: Vec<String>,
+}
+
+/// What [`layout_modules`] reads.
+#[derive(Default)]
+struct Layout {
+    modules: Vec<LayoutModule>,
+    /// Each `open M`: its byte and `M`.
+    opens: Vec<(usize, String)>,
+}
+
+/// A namespace or module read off the text of a file with a syntax error.
+struct LayoutModule {
+    /// The full path (`A.B.Inner`).
+    path: String,
+    start: usize,
+    end: usize,
+    /// Declared by the file's `namespace`/`module A.B` line, not a nested
+    /// `module Inner =`.
+    header: bool,
+    auto_open: bool,
+}
+
+/// The namespaces and modules of a file, read by F#'s offside rule: a
+/// `namespace A.B` or `module A.B` line reaches the next such line, and a
+/// `module Inner =` line reaches the next line indented no deeper.
+/// Comments, strings, `#` directives and `module L = A.B` abbreviations
+/// declare none. The `open` lines are read with them.
+fn layout_modules(root: Node, source: &[u8]) -> Layout {
+    let Ok(text) = std::str::from_utf8(source) else {
+        return Layout::default();
+    };
+    let mut opens: Vec<(usize, String)> = Vec::new();
+    let mut out: Vec<LayoutModule> = Vec::new();
+    // The open modules: index into `out` and indentation.
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    let mut header: Option<usize> = None;
+    let mut auto_open = false;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let mut start = at;
+        at += line.len();
+        // A byte order mark is no part of the first line.
+        let line = match line.strip_prefix('\u{feff}') {
+            Some(l) => {
+                start = at - l.len();
+                l
+            }
+            None => line,
+        };
+        let body = line.trim_start();
+        let indent = line.len() - body.len();
+        let body = body.trim_end();
+        if body.is_empty() || body.starts_with(['#']) || body.starts_with("//") {
+            continue;
+        }
+        let from = start + indent;
+        let quoted = crate::locals::fsharp_in_text(root, from);
+        if quoted {
+            continue;
+        }
+        while let Some(&(m, i)) = open.last() {
+            if i < indent {
+                break;
+            }
+            out[m].end = start;
+            open.pop();
+        }
+        // The attributes of the line, and those of the lines above it.
+        let mut rest = body;
+        while let Some(attrs) = rest.strip_prefix("[<") {
+            let Some((list, after)) = attrs.split_once(">]") else {
+                break;
+            };
+            auto_open |= list.split(';').any(is_auto_open);
+            rest = after.trim_start();
+        }
+        if rest.is_empty() {
+            continue;
+        }
+        let auto = std::mem::take(&mut auto_open);
+        let Some((keyword, mut rest)) = rest.split_once(' ') else {
+            continue;
+        };
+        rest = rest.trim_start();
+        if keyword == "open" {
+            let path = rest.strip_prefix("type ").unwrap_or(rest).trim_start();
+            let path = path.split([' ', '\t', ';']).next().unwrap_or_default();
+            let module_path = path.split('.').all(|s| {
+                !s.is_empty()
+                    && s.chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '`'))
+            });
+            if module_path {
+                opens.push((from, path.to_string()));
+            }
+            continue;
+        }
+        if !matches!(keyword, "namespace" | "module") {
+            continue;
+        }
+        while let Some((_, after)) = rest
+            .split_once(' ')
+            .filter(|(w, _)| matches!(*w, "rec" | "private" | "internal" | "public"))
+        {
+            rest = after.trim_start();
+        }
+        let len = rest
+            .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.' | '\'')))
+            .unwrap_or(rest.len());
+        let (name, after) = rest.split_at(len);
+        let after = after.trim_start();
+        let nested = after.strip_prefix('=').map(str::trim_start);
+        let plain = |t: &str| {
+            t.is_empty()
+                || t.starts_with("//")
+                || t.starts_with("(*")
+                || t.starts_with("begin")
+        };
+        if name.is_empty() || name.split('.').any(str::is_empty) {
+            continue;
+        }
+        let (parent, is_header) = match (keyword, nested) {
+            ("module", Some(block)) if plain(block) => {
+                (open.last().map(|(m, _)| *m).or(header), false)
+            }
+            (_, None) if indent == 0 && plain(after) => (None, true),
+            _ => continue,
+        };
+        let path = match parent.map(|m| out[m].path.as_str()) {
+            Some(p) if !p.is_empty() => format!("{p}.{name}"),
+            _ => name.to_string(),
+        };
+        if is_header && let Some(h) = header {
+            out[h].end = start;
+        }
+        out.push(LayoutModule {
+            path: if is_header && name == "global" {
+                String::new()
+            } else {
+                path
+            },
+            start: from,
+            end: source.len(),
+            header: is_header,
+            auto_open: auto,
+        });
+        let m = out.len() - 1;
+        if is_header {
+            header = Some(m);
+        } else {
+            open.push((m, indent));
+        }
+    }
+    Layout {
+        modules: out,
+        opens,
+    }
+}
+
+/// Whether an attribute's text is `AutoOpen`, however it is qualified.
+fn is_auto_open(attribute: &str) -> bool {
+    let name = attribute.split('(').next().unwrap_or(attribute).trim();
+    let name = name.rsplit('.').next().unwrap_or(name);
+    matches!(name, "AutoOpen" | "AutoOpenAttribute")
+}
+
+/// Drops the slot of `abstract M : …` where the same type gives `M` a body
+/// (`default this.M() = …`): the body is the member a call reaches.
+fn drop_implemented_slots(defs: &mut Vec<DefRecord>) {
+    let slot = |d: &DefRecord| {
+        d.variant == DefVariant::InherentMethod
+            && d.attributes
+                .iter()
+                .any(|a| a == super::attrs::ABSTRACT_MARKER)
+    };
+    if !defs.iter().any(slot) {
+        return;
+    }
+    let bodies: std::collections::HashSet<String> = defs
+        .iter()
+        .filter(|d| !slot(d))
+        .map(|d| d.qualified_name.clone())
+        .collect();
+    defs.retain(|d| !slot(d) || !bodies.contains(&d.qualified_name));
 }
 
 /// The span an `open` is in scope in: from the `open` to the end of the
@@ -100,14 +349,57 @@ fn fsharp_open_scope(node: Node) -> Option<(u32, u32)> {
     None
 }
 
+/// [`fsharp_open_scope`] of a file read by its layout: the innermost
+/// nested module around the `open`, or its header when there are several.
+fn layout_open_scope(modules: &[LayoutModule], at: usize) -> Option<(u32, u32)> {
+    let holder = modules.iter().rev().find(|m| m.start <= at && at < m.end)?;
+    let whole = holder.header && modules.iter().filter(|m| m.header).nth(1).is_none();
+    (!whole).then_some((at as u32, holder.end as u32))
+}
+
 impl<'a> FsharpWalker<'a> {
     /// A module-level function's qualified name: its module path, then
     /// its name (`A.B.Mod.f`), so `Mod.f` written elsewhere can find it.
-    fn module_qn(&self, simple: &str) -> String {
-        if !self.scope.is_empty() || self.modules.is_empty() {
+    fn module_qn(&self, simple: &str, at: usize) -> String {
+        if !self.scope.is_empty() {
             return self.qn(simple);
         }
-        format!("{}.{simple}", self.modules.join("."))
+        match self.module_path(at) {
+            p if p.is_empty() => simple.to_string(),
+            p => format!("{p}.{simple}"),
+        }
+    }
+
+    /// The path of the namespace and modules around byte `at`.
+    fn module_path(&self, at: usize) -> String {
+        match &self.layout {
+            // Declared in order, a nested one after what holds it.
+            Some(layout) => layout
+                .modules
+                .iter()
+                .rev()
+                .find(|m| m.start <= at && at < m.end)
+                .map(|m| m.path.clone())
+                .unwrap_or_default(),
+            None => self.modules.join("."),
+        }
+    }
+
+    /// Records where the module `path` is, and whether what declares it
+    /// opens it too (`[<AutoOpen>]`).
+    fn record_module(&mut self, path: String, auto_open: bool, span: (usize, usize)) {
+        let mut attributes = vec![cgg_core::FSHARP_MODULE_ATTR.to_string()];
+        if auto_open {
+            attributes.push(cgg_core::FSHARP_AUTO_OPEN_ATTR.to_string());
+        }
+        self.facts
+            .attributed_containers
+            .push(cgg_core::AttributedContainer {
+                start_byte: span.0 as u32,
+                end_byte: span.1 as u32,
+                attributes,
+                owner: path,
+            });
     }
     fn text(&self, n: Node) -> &str {
         n.utf8_text(self.source).unwrap_or("")
@@ -127,7 +419,11 @@ impl<'a> FsharpWalker<'a> {
         let [block] = blocks.as_slice() else {
             return false;
         };
-        if !matches!(block.kind(), "long_identifier_or_op" | "long_identifier") {
+        // `A.B.C` reads as `A.B` dot `C`.
+        if !matches!(
+            block.kind(),
+            "long_identifier_or_op" | "long_identifier" | "dot_expression"
+        ) {
             return false;
         }
         let Some(id) = self.child_kind(node, "identifier") else {
@@ -137,7 +433,10 @@ impl<'a> FsharpWalker<'a> {
             self.text(id).trim().to_string(),
             self.text(*block).trim().to_string(),
         );
-        if alias.is_empty() || path.is_empty() {
+        let module_path = path
+            .split('.')
+            .all(|s| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_'));
+        if alias.is_empty() || !module_path {
             return false;
         }
         self.facts.imports.push(ImportRecord {
@@ -170,22 +469,73 @@ impl<'a> FsharpWalker<'a> {
         if self.reference_sites {
             self.capture_value_positions(node);
         }
+        // The grammar may hold in a type what follows it, after a syntax it
+        // misreads. A declaration opening its line no deeper than the type
+        // does is outside it.
+        if let Some(&indent) = self.type_indents.last()
+            && matches!(
+                node.kind(),
+                "function_or_value_defn"
+                    | "member_defn"
+                    | "module_defn"
+                    | "import_decl"
+                    | "type_definition"
+            )
+            && node.start_position().column <= indent
+        {
+            let scope = std::mem::take(&mut self.scope);
+            let bases = std::mem::take(&mut self.bases);
+            let indents = std::mem::take(&mut self.type_indents);
+            self.walk(node);
+            (self.scope, self.bases, self.type_indents) = (scope, bases, indents);
+            return;
+        }
         match node.kind() {
-            "anon_type_defn" => {
+            // Every kind of type holds members; `type T with …` extends the
+            // type it names (`System.String`: `String`).
+            "anon_type_defn"
+            | "record_type_defn"
+            | "union_type_defn"
+            | "enum_type_defn"
+            | "interface_type_defn"
+            | "type_extension"
+            | "type_abbrev_defn"
+            | "exception_definition" => {
                 let name = self
                     .child_kind(node, "type_name")
-                    .and_then(|n| self.child_kind(n, "identifier"))
-                    .map(|n| self.text(n).to_string())
+                    .and_then(|n| n.child_by_field_name("type_name"))
+                    .or_else(|| node.child_by_field_name("exception_name"))
+                    .map(|n| self.text(n))
+                    .map(|t| t.rsplit('.').next().unwrap_or(t).trim().to_string())
                     .unwrap_or_default();
                 if !name.is_empty() {
+                    let mut attributes =
+                        super::attrs::collect_with_preceding(node, self.source);
+                    if node.kind() != "type_extension" {
+                        self.types.push(name.clone());
+                    } else if !self.types.contains(&name) {
+                        attributes.push(cgg_core::FSHARP_EXTENSION_ATTR.to_string());
+                    }
+                    if !attributes.is_empty() {
+                        self.facts.attributed_containers.push(
+                            cgg_core::AttributedContainer {
+                                start_byte: node.start_byte() as u32,
+                                end_byte: node.end_byte() as u32,
+                                attributes,
+                                owner: name.clone(),
+                            },
+                        );
+                    }
                     let inherits = self.child_kind(node, "class_inherits_decl");
                     let bases = self.declared_bases(node, inherits);
                     self.scope.push(name);
+                    self.type_indents.push(line_indent(self.source, node));
                     self.bases.push(bases);
                     self.record_primary_constructor(node, inherits);
                     self.walk_children(node);
                     self.bases.pop();
                     self.scope.pop();
+                    self.type_indents.pop();
                 } else {
                     self.walk_children(node);
                 }
@@ -217,8 +567,22 @@ impl<'a> FsharpWalker<'a> {
                 }
                 .map(|n| self.text(n).trim().to_string())
                 .filter(|n| !n.is_empty() && n != "global");
+                let auto_open = super::attrs::collect(node, self.source)
+                    .iter()
+                    .any(|a| is_auto_open(a));
                 match name {
                     Some(n) => {
+                        if self.layout.is_none()
+                            && (auto_open || node.kind() == "module_defn")
+                        {
+                            let mut path = self.modules.join(".");
+                            if !path.is_empty() {
+                                path.push('.');
+                            }
+                            path.push_str(&n);
+                            let span = (node.start_byte(), node.end_byte());
+                            self.record_module(path, auto_open, span);
+                        }
                         if node.kind() != "module_defn"
                             && !self.facts.packages.contains(&n)
                         {
@@ -232,6 +596,8 @@ impl<'a> FsharpWalker<'a> {
                 }
                 return;
             }
+            // Read off the text with the modules.
+            "import_decl" if self.layout.is_some() => return,
             "import_decl" => {
                 if let Some(li) = self.child_kind(node, "long_identifier") {
                     let path = self.text(li).to_string();
@@ -254,6 +620,7 @@ impl<'a> FsharpWalker<'a> {
                 self.walk_children(node);
                 return;
             }
+            "infix_expression" => self.record_piped_call(node),
             _ => {}
         }
         self.walk_children(node);
@@ -280,6 +647,7 @@ impl<'a> FsharpWalker<'a> {
             .enumerate()
         {
             let Some(ident) = b.name else {
+                self.record_function_alias(&b);
                 continue;
             };
             let name = self.text(ident).to_string();
@@ -289,7 +657,7 @@ impl<'a> FsharpWalker<'a> {
             // The first binding starts at the `let` (and its attributes);
             // a later one at its `and`.
             let text = self.source.get(b.start..b.end).unwrap_or_default();
-            let qn = self.module_qn(&name);
+            let qn = self.module_qn(&name, b.start);
             self.facts.definitions.push(DefRecord {
                 simple_name: name,
                 qualified_name: qn,
@@ -322,6 +690,26 @@ impl<'a> FsharpWalker<'a> {
         }
     }
 
+    /// `let f = M.f` at module level: a bare `f` there is `M.f`. Recorded
+    /// as an abbreviation of the path, like a module's.
+    fn record_function_alias(&mut self, b: &crate::locals::FsharpLet) {
+        let Some(path) = crate::locals::fsharp_alias_target(b, self.source) else {
+            return;
+        };
+        if !self.scope.is_empty() || !path.starts_with(|c: char| c.is_uppercase()) {
+            return;
+        }
+        let alias = path.rsplit('.').next().unwrap_or_default().to_string();
+        self.facts.imports.push(ImportRecord {
+            scope: None,
+            kind: "module-abbrev".into(),
+            path: path.to_string(),
+            alias,
+            site_line: (b.start_row as u32) + 1,
+            site_byte: b.start as u32,
+        });
+    }
+
     fn record_member(&mut self, node: Node) {
         // `new(…) = Box(…)`: an additional constructor, named after its
         // type as the primary one is.
@@ -334,6 +722,10 @@ impl<'a> FsharpWalker<'a> {
                     node.end_position().row,
                 );
             }
+            return;
+        }
+        if let Some(sig) = self.child_kind(node, "member_signature") {
+            self.record_abstract_slot(node, sig);
             return;
         }
         let Some(method) = self.child_kind(node, "method_or_prop_defn") else {
@@ -381,6 +773,42 @@ impl<'a> FsharpWalker<'a> {
             // at all, so Azure Functions — a first-party .NET runtime —
             // had nothing to key on.
             attributes: super::attrs::collect_with_preceding(node, self.source),
+            base_types: self.bases.last().cloned().unwrap_or_default(),
+            ..Default::default()
+        });
+    }
+
+    /// `abstract M : int -> int` of an interface or class: a declaration
+    /// calls through the type reach, as another language's bodiless method
+    /// is. A property slot (`abstract Name : string`) is not called.
+    fn record_abstract_slot(&mut self, node: Node, sig: Node) {
+        let Some(name) = self.child_kind(sig, "identifier") else {
+            return;
+        };
+        let method = self
+            .child_kind(sig, "curried_spec")
+            .is_some_and(|s| self.child_kind(s, "->").is_some());
+        if self.signature_file
+            || !method
+            || self.scope.is_empty()
+            || self.child_kind(node, "abstract").is_none()
+        {
+            return;
+        }
+        let name = self.text(name).to_string();
+        let mut attributes = super::attrs::collect_with_preceding(node, self.source);
+        attributes.push(super::attrs::ABSTRACT_MARKER.to_string());
+        self.facts.definitions.push(DefRecord {
+            qualified_name: self.qn(&name),
+            simple_name: name,
+            variant: DefVariant::InherentMethod,
+            start_line: (node.start_position().row as u32) + 1,
+            end_line: (node.end_position().row as u32) + 1,
+            start_byte: node.start_byte() as u32,
+            end_byte: node.end_byte() as u32,
+            signature_hint: super::extract_signature(self.text(node)),
+            visibility: String::new(),
+            attributes,
             base_types: self.bases.last().cloned().unwrap_or_default(),
             ..Default::default()
         });
@@ -483,8 +911,62 @@ impl<'a> FsharpWalker<'a> {
             end_byte: end as u32,
             signature_hint: super::extract_signature(text),
             visibility: String::new(),
-            attributes: super::attrs::collect_with_preceding(node, self.source),
+            // Attributes above a type are the type's
+            // (`FileFacts::attributed_containers`).
+            attributes: if node.kind() == "member_defn" {
+                super::attrs::collect_with_preceding(node, self.source)
+            } else {
+                // `type T [<Inject>] (x: int)`.
+                self.child_kind(node, "primary_constr_args")
+                    .map(|a| super::attrs::collect(a, self.source))
+                    .unwrap_or_default()
+            },
             base_types: self.bases.last().cloned().unwrap_or_default(),
+            ..Default::default()
+        });
+    }
+
+    /// `x |> f`, `(x, y) ||> M.f`, `f <| x`: a call of the function the
+    /// operator applies, when it is a name. One with arguments of its own
+    /// (`x |> f a`) is an application, which [`Self::record_call`] reads.
+    fn record_piped_call(&mut self, node: Node) {
+        let Some(mut callee) = piped_callee(node, self.source) else {
+            return;
+        };
+        if callee.kind() == "typed_expression"
+            && let Some(applied) = callee.named_child(0)
+        {
+            callee = applied;
+        }
+        if !matches!(
+            callee.kind(),
+            "long_identifier_or_op" | "long_identifier" | "identifier"
+        ) {
+            return;
+        }
+        let path = match callee.kind() {
+            "long_identifier_or_op" => callee.named_child(0).unwrap_or(callee),
+            _ => callee,
+        };
+        let mut idents: Vec<String> = Vec::new();
+        if path.kind() == "identifier" {
+            idents.push(self.text(path).to_string());
+        } else {
+            let mut c = path.walk();
+            idents.extend(
+                path.named_children(&mut c)
+                    .filter(|k| k.kind() == "identifier")
+                    .map(|k| self.text(k).to_string()),
+            );
+        }
+        let Some(name) = idents.pop().filter(|n| !n.is_empty()) else {
+            return;
+        };
+        self.facts.references.push(RefRecord {
+            name,
+            receiver_hint: idents.join("."),
+            site_line: (callee.start_position().row as u32) + 1,
+            site_byte: callee.start_byte() as u32,
             ..Default::default()
         });
     }
@@ -646,14 +1128,20 @@ impl FsharpWalker<'_> {
                 values.extend(node.named_children(&mut c).skip(1));
             }
             "infix_expression" => {
-                // Only an operator that takes a function: `=` is also a
-                // named argument (`Foo(key = v)`), and arithmetic and
-                // comparison operands are data.
-                let applies = node
+                // Only an operator that takes a function: arithmetic and
+                // comparison operands are data, but `Foo(key = v)` passes
+                // `v` as a named argument.
+                let op = node
                     .named_children(&mut node.walk())
                     .find(|k| k.kind() == "infix_op")
-                    .is_some_and(|op| FUNCTION_OPERATORS.contains(&self.text(op)));
-                if !applies {
+                    .map_or("", |op| self.text(op));
+                if op == "=" && named_argument(node) {
+                    values.extend(last_named(node));
+                }
+                if !FUNCTION_OPERATORS.contains(&op) {
+                    for v in values {
+                        self.value_ref_in(v, 0);
+                    }
                     return;
                 }
                 let mut c = node.walk();
@@ -671,9 +1159,16 @@ impl FsharpWalker<'_> {
                 if callee {
                     operands.pop();
                 }
+                // The function a pipe applies is called, not passed.
+                if let Some(called) = piped_callee(node, self.source) {
+                    operands.retain(|o| o.id() != called.id());
+                }
                 values.extend(operands);
             }
-            "field_initializer" => values.extend(node.child_by_field_name("value")),
+            // `{ F = f }`, `x.OnClick <- f`.
+            "field_initializer" | "mutate_expression" => {
+                values.extend(node.child_by_field_name("value"))
+            }
             "list_expression" | "array_expression" | "tuple_expression" => {
                 let mut c = node.walk();
                 values.extend(node.named_children(&mut c));
@@ -769,6 +1264,49 @@ const FUNCTION_OPERATORS: &[&str] = &[
     "<!>", "<*>", "<&>", "<^>",
 ];
 
+/// Whether an `a = b` is an argument of its own in `f(a = b, …)`. In
+/// `f(a = g x)`, which the grammar reads as `(a = g) x`, `g` is called.
+fn named_argument(infix: Node) -> bool {
+    let (mut inner, mut at) = (infix, infix.parent());
+    while let Some(around) =
+        at.filter(|n| matches!(n.kind(), "tuple_expression" | "paren_expression"))
+    {
+        (inner, at) = (around, around.parent());
+    }
+    // `F<int>(…)` has its parentheses, or a lone argument, in the call itself.
+    at.is_some_and(|n| {
+        n.kind() == "application_expression"
+            && n.child(0).is_some_and(|head| head.id() != inner.id())
+    })
+}
+
+/// The operand a pipe operator applies: the right one of `x |> f`, the
+/// left one of `f <| x`. `None` for another operator, and where the
+/// grammar folded the operand's own arguments around the operator
+/// (`(xs |> f) a` for `xs |> f a`).
+fn piped_callee<'n>(infix: Node<'n>, source: &[u8]) -> Option<Node<'n>> {
+    let op = infix
+        .named_children(&mut infix.walk())
+        .find(|k| k.kind() == "infix_op")?;
+    let forward = match op.utf8_text(source).ok()? {
+        "|>" | "||>" | "|||>" => true,
+        "<|" | "<||" | "<|||" => false,
+        _ => return None,
+    };
+    if !forward {
+        return infix.named_child(0).filter(|n| n.id() != op.id());
+    }
+    let folded = infix.parent().is_some_and(|p| {
+        p.kind() == "application_expression"
+            && p.child(0).is_some_and(|f| f.id() == infix.id())
+            && !applies_to_block(p)
+    });
+    if folded {
+        return None;
+    }
+    last_named(infix).filter(|n| n.id() != op.id())
+}
+
 /// Whether an application's first argument is a block (`do …`, `if …`,
 /// a `let … in …`): the grammar folding a statement into an application
 /// (`while i < s.Length do …`), not a call.
@@ -786,6 +1324,15 @@ fn applies_to_block(app: Node) -> bool {
                 | "sequential_expression"
         )
     })
+}
+
+/// The indentation of the line `n` starts on.
+fn line_indent(source: &[u8], n: Node) -> usize {
+    let start = n.start_byte() - n.start_position().column;
+    source[start..]
+        .iter()
+        .take_while(|b| matches!(b, b' ' | b'\t'))
+        .count()
 }
 
 /// The last named child of `n`.
@@ -972,15 +1519,22 @@ mod tests {
             .iter()
             .map(|d| (d.simple_name.as_str(), d.start_line, d.end_line))
             .collect();
-        for (name, line) in [("ra", 2), ("rb", 3), ("rc", 4), ("getCol", 5), ("pf", 6)] {
+        for (name, line) in [
+            ("ra", 2),
+            ("rb", 3),
+            ("rc", 4),
+            ("getCol", 5),
+            ("pf", 6),
+            ("lam", 8),
+        ] {
             assert!(
                 defs.iter()
                     .any(|(n, s, e)| *n == name && *s == line && *e == line),
                 "{name} at {line}: {defs:?}"
             );
         }
-        // Near misses: values, a lambda value and a destructuring stay values.
-        for name in ["value", "lam", "a", "b"] {
+        // Near misses: values and a destructuring stay values.
+        for name in ["value", "a", "b"] {
             assert!(!defs.iter().any(|(n, ..)| *n == name), "{name}: {defs:?}");
         }
         // Each `and` binding spans only itself.
@@ -1012,7 +1566,8 @@ mod tests {
     }
 
     /// WS26b: a function used as a value is a reference site only when the
-    /// run asks for them; an application's head is a call, never a value.
+    /// run asks for them; an application's head and what
+    /// `|>` pipes into are calls, never values.
     #[test]
     fn function_values_are_reference_sites() {
         let src = "module V\nlet h = List.map g1 [1]\nlet k = [1] |> List.map g2 |> M.g3\nlet c = g4 >> g5\nlet r = { Handler = g6; Other = M.G7 }\nlet l = [ g8; None ]\nlet a = [| g9 |]\nlet v = g10\nlet run () = head 1 + s.Length\n";
@@ -1026,7 +1581,6 @@ mod tests {
         for (recv, name) in [
             ("", "g1"),
             ("", "g2"),
-            ("M", "g3"),
             ("", "g4"),
             ("", "g5"),
             ("", "g6"),
@@ -1041,7 +1595,7 @@ mod tests {
             );
         }
         let names: Vec<&str> = got.iter().map(|(_, n)| n.as_str()).collect();
-        for n in ["head", "map", "None", "Length", "run"] {
+        for n in ["head", "map", "None", "Length", "run", "g3"] {
             assert!(!names.contains(&n), "{n} recorded: {got:?}");
         }
         assert!(
@@ -1069,19 +1623,31 @@ mod tests {
         assert!(!calls.contains(&"xs"), "{calls:?}");
     }
 
-    /// WS26b near misses: a named argument or comparison (`=`) and an
-    /// arithmetic operand are data, and a `while … do` block the grammar
+    /// WS26b near misses: a comparison (`=`), a function called in a named
+    /// argument and an arithmetic operand are data, and a `while … do` block the grammar
     /// folds into an application is no call.
     #[test]
     fn data_operands_and_folded_blocks_are_not_functions() {
         let f = extract_with_refs(
-            "let f () =\n    Foo(key = keyFn) |> ignore\n    let n = a + sizeFn\n    while i < target.Length do\n        i <- i + 1\n",
+            "let f () =\n    let n = a + sizeFn\n    while i < target.Length do\n        i <- i + 1\n",
             true,
         );
         let names: Vec<&str> = f.references.iter().map(|r| r.name.as_str()).collect();
-        for n in ["keyFn", "sizeFn", "Length"] {
+        for n in ["sizeFn", "Length"] {
             assert!(!names.contains(&n), "{n}: {names:?}");
         }
+        // A named argument passes its value as a positional one does.
+        let f = extract_with_refs(
+            "let f () =\n    Foo(key = keyFn, k2 = called 1, k3 = B.also 2)\n    Foo<int>(key = keyFn2)\n    if a = cmpFn then 1 else 0\n",
+            true,
+        );
+        let values: Vec<&str> = f
+            .references
+            .iter()
+            .filter(|r| r.value_ref)
+            .map(|r| r.name.as_str())
+            .collect();
+        assert_eq!(values, ["keyFn", "keyFn2"]);
     }
 
     #[test]

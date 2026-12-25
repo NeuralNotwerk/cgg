@@ -3177,10 +3177,6 @@ fn collect_solidity(tree: &Tree, src: &[u8]) -> Vec<LocalBinding> {
     }
 }
 
-/// Whether an F# class's own `let` bindings (`type T() = let priv x =
-/// …`) are recorded as bindings over the type.
-const FSHARP_CLASS_LETS: bool = false;
-
 /// F# (WS27): the parameters of a `let` function and of a member (curried
 /// and tupled, typed, `?opt`, patterns) and a member's self identifier
 /// (`member this.M`), over the definition; `fun` patterns over the
@@ -3188,9 +3184,9 @@ const FSHARP_CLASS_LETS: bool = false;
 /// guard included; inside a function or expression, a `let` (`let!`,
 /// `use`, `use!` too) binds its name or pattern from the end of the
 /// binding to the end of its `in` body, a `let rec` from its own start;
-/// `for x in …` and `for i = … to …` over the loop. Module-level `let`s
-/// are the module's, and a class's own `let`s its private members
-/// (`FSHARP_CLASS_LETS`). In a pattern, a capitalized head is a union
+/// `for x in …` and `for i = … to …` over the loop. A module's or a
+/// class's own `let` value is bound to the end of the module or class; its
+/// functions are callables, not bindings. In a pattern, a capitalized head is a union
 /// case or active pattern, not a variable; field names, types and
 /// constants bind nothing.
 fn collect_fsharp(tree: &Tree, src: &[u8]) -> Vec<LocalBinding> {
@@ -3411,6 +3407,15 @@ pub(crate) fn fsharp_let_bindings<'n>(node: Node<'n>, src: &[u8]) -> Vec<FsharpL
             }
             j += 1;
         }
+        if node.has_error()
+            && let Some((e, row)) = fsharp_offside_end(node, seg_start, end, src)
+        {
+            (end, end_row) = (e, row);
+        }
+        let lambda = kids[i + 1..j].iter().any(|(k, field)| {
+            *field == Some("body")
+                && matches!(k.kind(), "fun_expression" | "function_expression")
+        });
         let mut b = FsharpLet {
             start: seg_start,
             end,
@@ -3453,6 +3458,11 @@ pub(crate) fn fsharp_let_bindings<'n>(node: Node<'n>, src: &[u8]) -> Vec<FsharpL
                     b.name = Some(h);
                     b.args = pk[1..].to_vec();
                 }
+                // `let f = fun x -> …`, `let f = function …`: a function
+                // whose parameters are the lambda's.
+                Some(h) if pat.kind() == "identifier_pattern" && lambda => {
+                    b.name = Some(h);
+                }
                 _ => b.pattern = Some(pat),
             }
         }
@@ -3462,6 +3472,100 @@ pub(crate) fn fsharp_let_bindings<'n>(node: Node<'n>, src: &[u8]) -> Vec<FsharpL
         i = j.max(i + 1);
     }
     out
+}
+
+/// Whether byte `at` is in a string or a comment.
+pub(crate) fn fsharp_in_text(root: Node<'_>, at: usize) -> bool {
+    std::iter::successors(root.descendant_for_byte_range(at, at + 1), |n| n.parent())
+        .take(4)
+        .any(|n| n.kind().contains("string") || n.kind().contains("comment"))
+}
+
+/// The path of `let f = A.B.f`, a value naming the function of its own
+/// name in another module: another place for it, not another meaning.
+pub(crate) fn fsharp_alias_target<'s>(
+    b: &FsharpLet<'_>,
+    src: &'s [u8],
+) -> Option<&'s str> {
+    let name = b.pattern?.utf8_text(src).ok()?.trim();
+    let body = std::str::from_utf8(src.get(b.left_end..b.end)?).ok()?;
+    let path = body.trim_start().strip_prefix('=')?.trim();
+    let (_, last) = path.rsplit_once('.')?;
+    let ident = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '\''))
+    };
+    (last == name && path.split('.').all(ident)).then_some(path)
+}
+
+/// Where the declaration written at `start` ends by F#'s offside rule, as
+/// `(byte, row)`, when that is before `end`: a syntax error makes the
+/// grammar read the declarations after one as its body. The end is before
+/// the first line that opens a declaration no deeper than its own.
+fn fsharp_offside_end(
+    node: Node<'_>,
+    start: usize,
+    end: usize,
+    src: &[u8],
+) -> Option<(usize, usize)> {
+    let line = src[..start]
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |i| i + 1);
+    let indent_of = |at: usize| {
+        src[at..]
+            .iter()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count()
+    };
+    let own = indent_of(line);
+    let mut last = start;
+    let mut at = line;
+    let next = |at: usize| {
+        src[at..end]
+            .iter()
+            .position(|b| *b == b'\n')
+            .map(|i| at + i + 1)
+    };
+    while let Some(l) = next(at) {
+        at = l;
+        let from = l + indent_of(l);
+        let rest = &src[from.min(end)..end];
+        let text = rest.split(|b| *b == b'\n').next().unwrap_or_default();
+        if text.trim_ascii().is_empty() || text.starts_with(b"//") {
+            continue;
+        }
+        let opens = [
+            &b"let "[..],
+            b"and ",
+            b"type ",
+            b"module ",
+            b"open ",
+            b"member ",
+            b"static ",
+            b"override ",
+            b"[<",
+        ]
+        .iter()
+        .any(|k| text.starts_with(k));
+        if opens
+            && indent_of(l) <= own
+            // Attributes of the declaration itself.
+            && !src[start..from].ends_with(b">]")
+            && src[start..from].contains(&b'=')
+            && !fsharp_in_text(node, from)
+        {
+            let row = node.start_position().row
+                + src[node.start_byte()..last]
+                    .iter()
+                    .filter(|b| **b == b'\n')
+                    .count();
+            return Some((last, row));
+        }
+        last = from + text.trim_ascii_end().len();
+    }
+    None
 }
 
 /// One `let` (`let!`, `let rec`, each binding of `let rec … and …`): its
@@ -3515,19 +3619,31 @@ fn fsharp_defn(
         for n in names {
             starlark_push(out, n, src, from, decl.end_byte(), node.start_byte(), false);
         }
-    } else if class_level && FSHARP_CLASS_LETS {
-        if let Some(ty) = chain.iter().rev().find(|a| a.kind() == "anon_type_defn") {
-            for n in names {
-                starlark_push(
-                    out,
-                    n,
-                    src,
-                    ty.start_byte(),
-                    ty.end_byte(),
-                    node.start_byte(),
-                    false,
-                );
-            }
+        return;
+    }
+    // A value of a module or of a class hides a function an `open` brings:
+    // from its own end to the end of what declares it.
+    let holder = chain.iter().rev().find(|a| {
+        matches!(
+            a.kind(),
+            "module_defn" | "named_module" | "namespace" | "file"
+        ) || class_level && a.kind() == "anon_type_defn"
+    });
+    let Some(holder) = holder else { return };
+    for b in bindings
+        .iter()
+        .filter(|b| b.name.is_none() && fsharp_alias_target(b, src).is_none())
+    {
+        for n in b.pattern.iter().flat_map(|p| fsharp_pattern_vars(*p, src)) {
+            starlark_push(
+                out,
+                n,
+                src,
+                node.end_byte(),
+                holder.end_byte(),
+                node.start_byte(),
+                false,
+            );
         }
     }
 }
@@ -5838,11 +5954,11 @@ mod tests {
         let names: Vec<&str> = got.iter().map(|b| b.name.as_str()).collect();
         for want in [
             "a", "b", "c", "d", "opt", "x", "loop", "n", "r", "i", "g", "p", "q", "v",
-            "res", "this", "y",
+            "res", "this", "y", "top",
         ] {
             assert!(names.contains(&want), "{want} in {names:?}");
         }
-        for not in ["top", "f", "h", "priv", "Some", "int", "T", "M"] {
+        for not in ["f", "h", "priv", "Some", "int", "T", "M"] {
             assert!(!names.contains(&not), "{not} in {names:?}");
         }
         let at = |name: &str, needle: &str| {

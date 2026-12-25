@@ -287,6 +287,91 @@ impl ScalaImports {
 /// scoped to (`None`: the file).
 type ScopedAlias = (Option<(u32, u32)>, String);
 
+/// The F# callables of one name in one module or type.
+#[derive(Debug, Default)]
+struct FsNamed {
+    ids: Vec<CallableId>,
+    /// Module functions, not members of a type.
+    function: bool,
+    /// Members an extension adds to a type of another file, whose own
+    /// members of the name win.
+    extension: bool,
+}
+
+/// An F# namespace or module whose names a file sees.
+#[derive(Debug, PartialEq, Eq)]
+struct FsScope {
+    path: String,
+    /// Where the `open` or nested `module` that brings it is; `None` for
+    /// the file's own namespaces and modules.
+    opened: Option<u32>,
+    /// The span it is in effect in (`None`: the rest of the file).
+    scope: Option<(u32, u32)>,
+}
+
+impl FsScope {
+    fn implied(path: String) -> Self {
+        FsScope {
+            path,
+            opened: None,
+            scope: None,
+        }
+    }
+
+    /// Whether its names are in scope at byte `site`.
+    fn at(&self, site: u32) -> bool {
+        self.opened.is_none_or(|at| at <= site)
+            && self.scope.is_none_or(|(s, e)| s <= site && site < e)
+    }
+}
+
+/// The spans in `f` of the F# `type T with …` whose type another file or a
+/// library declares, in order.
+pub(crate) fn fs_extension_spans(f: &FileFacts) -> Vec<(u32, u32)> {
+    if f.language != "fsharp" {
+        return Vec::new();
+    }
+    let mut spans: Vec<(u32, u32)> = f
+        .attributed_containers
+        .iter()
+        .filter(|c| {
+            c.attributes
+                .iter()
+                .any(|a| a == cgg_core::FSHARP_EXTENSION_ATTR)
+        })
+        .map(|c| (c.start_byte, c.end_byte))
+        .collect();
+    spans.sort_unstable();
+    spans
+}
+
+/// Whether one of `spans`, sorted and apart from each other, holds
+/// `start..end`.
+pub(crate) fn fs_within(spans: &[(u32, u32)], start: u32, end: u32) -> bool {
+    let after = spans.partition_point(|s| s.0 <= start);
+    after > 0 && end <= spans[after - 1].1
+}
+
+/// The F# modules `f` records with their spans.
+fn fs_module_containers(
+    f: &FileFacts,
+) -> impl Iterator<Item = &cgg_core::AttributedContainer> {
+    f.attributed_containers.iter().filter(|c| {
+        c.attributes
+            .iter()
+            .any(|a| a == cgg_core::FSHARP_MODULE_ATTR)
+    })
+}
+
+/// Adds an F# module path and every path around it.
+fn add_module_path(modules: &mut HashSet<String>, path: &str) {
+    let mut path = path;
+    while !path.is_empty() && !modules.contains(path) {
+        modules.insert(path.to_string());
+        path = path.rsplit_once('.').map_or("", |(p, _)| p);
+    }
+}
+
 /// A function of an Elixir module.
 #[derive(Debug)]
 struct ExFunc {
@@ -521,13 +606,14 @@ pub(crate) struct LibIndex<'a> {
     /// for `:mod.f()` written in Elixir.
     erl_funcs: HashMap<(String, String), Vec<CallableId>>,
     erl_modules: HashSet<String>,
-    /// F#: `(module path, name)` → the functions it declares (`A.B.Mod`,
-    /// `f` for `A.B.Mod.f`), and a type's static members (`T`, `M`).
-    fs_funcs: HashMap<(String, String), Vec<CallableId>>,
-    /// F#: file → the paths a module-qualified call written there may be
-    /// relative to: its own namespaces and modules (every prefix) and its
-    /// `open`s, nearest first.
-    fs_contexts: HashMap<FileId, Vec<ScopedAlias>>,
+    /// F#: name → module path → the functions of that name it declares
+    /// (`f`, `A.B.Mod` for `A.B.Mod.f`), and a type's members (`M`, `T`).
+    fs_names: HashMap<String, HashMap<String, FsNamed>>,
+    /// F#: every namespace and module path the tree declares.
+    fs_modules: HashSet<String>,
+    /// F#: file → the modules whose names are in scope there: its own
+    /// namespaces and modules (every prefix), then its `open`s in order.
+    fs_contexts: HashMap<FileId, Vec<FsScope>>,
     /// F# `module L = A.B` per file: `(file, "L") -> "A.B"`.
     fs_abbrevs: HashMap<(FileId, String), String>,
     /// What a name means in each Haskell module.
@@ -2524,60 +2610,183 @@ impl<'a> LibIndex<'a> {
         })
     }
 
-    /// An Elixir call written through a module (`Mod.f()`, `&Mod.f/1`,
-    /// `__MODULE__.f()`, `:ets.new()`): the `f` of the module the receiver
-    /// names — through the file's `alias`es, else a module nested in the
-    /// caller's (which Elixir aliases automatically), else the name as
-    /// written. Never another module's `f`. A module the tree does not
-    /// define is external; one that defines no `f` is refused, unless it
-    /// `use`s a dependency (whose macros may have generated it). `None`
-    /// when the receiver is not a module path.
+    /// F#: every module function and type member by name, the modules each
+    /// file's `open`s, namespaces and `[<AutoOpen>]` modules bring in, and
+    /// its module abbreviations.
     fn build_fsharp(&mut self, graph: &Graph, facts: &[FileFacts]) {
         if !facts.iter().any(|f| f.language == "fsharp") {
             return;
         }
+        let extensions: HashMap<FileId, Vec<(u32, u32)>> = facts
+            .iter()
+            .map(|f| (f.file, fs_extension_spans(f)))
+            .filter(|(_, spans)| !spans.is_empty())
+            .collect();
+        // A function in another function's body is no module's.
+        let nested = crate::cross_file::nested_function_ids(graph);
         for c in graph.callables.values() {
-            if c.language != "fsharp" || c.synthetic {
+            if c.language != "fsharp" || c.synthetic || nested.contains(&c.id) {
                 continue;
             }
-            if let Some((path, name)) = c.qualified_name.rsplit_once('.') {
-                self.fs_funcs
-                    .entry((path.to_string(), name.to_string()))
-                    .or_default()
-                    .push(c.id);
+            let (path, name) = c
+                .qualified_name
+                .rsplit_once('.')
+                .unwrap_or(("", &c.simple_name));
+            let named = self.fs_names.entry(name.to_string()).or_default();
+            let at = named.entry(path.to_string()).or_default();
+            at.ids.push(c.id);
+            at.function = c.kind == cgg_core::graph::CallableKind::Function;
+            at.extension |= extensions
+                .get(&c.file)
+                .is_some_and(|spans| fs_within(spans, c.start_byte, c.end_byte));
+            if at.function {
+                add_module_path(&mut self.fs_modules, path);
             }
         }
-        for v in self.fs_funcs.values_mut() {
-            v.sort_unstable();
+        for v in self.fs_names.values_mut().flat_map(HashMap::values_mut) {
+            v.ids.sort_unstable();
         }
-        for f in facts.iter().filter(|f| f.language == "fsharp") {
-            let mut ctx: Vec<ScopedAlias> = Vec::new();
-            // Its own namespaces and modules, innermost prefix first.
+        let fsharp = || facts.iter().filter(|f| f.language == "fsharp");
+        // Declaring path -> the modules opening it opens too.
+        let mut auto: HashMap<&str, Vec<&str>> = HashMap::new();
+        for f in fsharp() {
             for p in &f.packages {
-                let segs: Vec<&str> = p.split('.').collect();
-                for k in (1..=segs.len()).rev() {
-                    let pre = segs[..k].join(".");
-                    if !ctx.iter().any(|(_, c)| *c == pre) {
-                        ctx.push((None, pre));
+                add_module_path(&mut self.fs_modules, p);
+            }
+            for c in fs_module_containers(f) {
+                add_module_path(&mut self.fs_modules, &c.owner);
+                if !c
+                    .attributes
+                    .iter()
+                    .any(|a| a == cgg_core::FSHARP_AUTO_OPEN_ATTR)
+                {
+                    continue;
+                }
+                let parent = c.owner.rsplit_once('.').map_or("", |(p, _)| p);
+                let held = auto.entry(parent).or_default();
+                if !held.contains(&c.owner.as_str()) {
+                    held.push(&c.owner);
+                }
+            }
+        }
+        for held in auto.values_mut() {
+            held.sort_unstable();
+        }
+        // `path` and the `[<AutoOpen>]` modules it holds, at any depth.
+        let with_auto = |path: &str| -> Vec<String> {
+            let mut out = vec![path.to_string()];
+            let mut next = 0;
+            while next < out.len() {
+                for m in auto.get(out[next].as_str()).into_iter().flatten() {
+                    if !out.iter().any(|o| o == m) {
+                        out.push(m.to_string());
+                    }
+                }
+                next += 1;
+            }
+            out
+        };
+        for f in fsharp() {
+            let mut ctx: Vec<FsScope> = Vec::new();
+            // What needs no `open`: the root's own `[<AutoOpen>]` modules,
+            // then the file's namespaces and modules, outermost first.
+            for path in with_auto("").into_iter().skip(1) {
+                ctx.push(FsScope::implied(path));
+            }
+            for p in &f.packages {
+                let ends = p.match_indices('.').map(|(i, _)| i).chain([p.len()]);
+                for path in ends.flat_map(|e| with_auto(&p[..e])) {
+                    if !ctx.iter().any(|c| c.path == path) {
+                        ctx.push(FsScope::implied(path));
                     }
                 }
             }
-            // Its `open`s, each with the span it is in scope in (an
-            // `open` in a nested module is that module's).
-            for i in f.imports.iter().filter(|i| i.kind == "open") {
-                let p = i.path.trim().to_string();
-                if !p.is_empty() && !ctx.iter().any(|c| c.0 == i.scope && c.1 == p) {
-                    ctx.push((i.scope, p));
-                }
-            }
-            self.fs_contexts.insert(f.file, ctx);
             for i in f.imports.iter().filter(|i| i.kind == "module-abbrev") {
                 self.fs_abbrevs.insert(
                     (f.file, i.alias.trim().to_string()),
                     i.path.trim().to_string(),
                 );
             }
+            // Its `open`s and nested modules in order, an `open` read whole
+            // or relative to what is in scope where it is written.
+            // Where, its span, and the path an `open` writes or a module has.
+            type Brings<'a> = (u32, Option<(u32, u32)>, Option<&'a str>, &'a str);
+            let mut brings: Vec<Brings<'_>> = f
+                .imports
+                .iter()
+                .filter(|i| i.kind == "open")
+                .map(|i| {
+                    let written = i.path.trim().trim_start_matches("global.");
+                    (i.site_byte, i.scope, Some(written), "")
+                })
+                .chain(fs_module_containers(f).map(|c| {
+                    let span = (c.start_byte, c.end_byte);
+                    (c.start_byte, Some(span), None, c.owner.as_str())
+                }))
+                .collect();
+            brings.sort_by_key(|b| b.0);
+            for (at, scope, open, module) in brings {
+                let mut found: Vec<String> = Vec::new();
+                match open {
+                    Some("") => continue,
+                    None => found.push(module.to_string()),
+                    Some(written) => {
+                        let written = self.fs_expand_abbrev(f.file, written);
+                        found.extend(
+                            ctx.iter()
+                                .filter(|c| c.at(at))
+                                .map(|c| format!("{}.{written}", c.path))
+                                .filter(|p| self.fs_modules.contains(p)),
+                        );
+                        if self.fs_modules.contains(written.as_ref()) || found.is_empty()
+                        {
+                            found.push(written.into_owned());
+                        }
+                    }
+                }
+                for path in found.iter().flat_map(|p| with_auto(p)) {
+                    let scope = FsScope {
+                        opened: Some(at),
+                        scope,
+                        path,
+                    };
+                    if !ctx.contains(&scope) {
+                        ctx.push(scope);
+                    }
+                }
+            }
+            self.fs_contexts.insert(f.file, ctx);
         }
+    }
+
+    /// An F# path with a module abbreviation heading it (`module L = A.B`,
+    /// then `L.C`) read as its target.
+    fn fs_expand_abbrev<'p>(
+        &self,
+        file: FileId,
+        path: &'p str,
+    ) -> std::borrow::Cow<'p, str> {
+        let (head, rest) = path.split_once('.').map_or((path, ""), |(h, t)| (h, t));
+        match self.fs_abbrevs.get(&(file, head.to_string())) {
+            Some(t) if rest.is_empty() => t.clone().into(),
+            Some(t) => format!("{t}.{rest}").into(),
+            None => path.into(),
+        }
+    }
+
+    /// The scopes of `file` in effect at `site`, the last opened first and
+    /// what no `open` brings after them, innermost first.
+    fn fs_scopes_at(
+        &self,
+        file: FileId,
+        site: u32,
+    ) -> impl Iterator<Item = &FsScope> + '_ {
+        self.fs_contexts
+            .get(&file)
+            .into_iter()
+            .flatten()
+            .rev()
+            .filter(move |c| c.at(site))
     }
 
     /// F# `Mod.f` / `A.B.f` (WS34): the function `f` the module path names
@@ -2585,12 +2794,13 @@ impl<'a> LibIndex<'a> {
     /// and modules or its `open`s — and, for a type's static member,
     /// `T.M`. `None` when no in-tree module of that path declares `f`,
     /// which leaves the call to the ordinary steps (a library module such
-    /// as `List` or `Seq` stays external).
+    /// as `List` or `Seq` stays external). The flags say the answer is
+    /// certain, and that it is a member an extension adds.
     pub(crate) fn resolve_fsharp(
         &self,
         caller_file: FileId,
         r: &RefRecord,
-    ) -> Option<Vec<CallableId>> {
+    ) -> Option<(Vec<CallableId>, bool, bool)> {
         let rh = r.receiver_hint.trim();
         if rh.is_empty()
             || r.typed_receiver
@@ -2601,44 +2811,113 @@ impl<'a> LibIndex<'a> {
         {
             return None;
         }
-        let name = r.name.as_str();
-        let ctx = self
-            .fs_contexts
-            .get(&caller_file)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
-            .iter()
-            .filter(|(scope, _)| {
-                scope.is_none_or(|(s, e)| s <= r.site_byte && r.site_byte < e)
+        let named = self.fs_names.get(&r.name)?;
+        self.fs_through(caller_file, rh, r.site_byte, named)
+            .map(|at| {
+                (
+                    at.ids.clone(),
+                    at.ids.len() == 1 && !at.extension,
+                    at.extension,
+                )
             })
-            .map(|(_, p)| p);
-        // A module abbreviation heading the path (`module L = A.B`, then
-        // `L.f`) stands for its target, itself read whole or relative to
-        // the file's scopes; an abbreviation shadows a module of its name.
-        let (head, rest) = rh.split_once('.').map_or((rh, ""), |(h, t)| (h, t));
-        let rh_full = self
-            .fs_abbrevs
-            .get(&(caller_file, head.to_string()))
-            .map(|t| {
-                if rest.is_empty() {
-                    t.clone()
-                } else {
-                    format!("{t}.{rest}")
-                }
-            });
-        let rh = rh_full.as_deref().unwrap_or(rh);
-        let mut paths: Vec<String> = vec![rh.to_string()];
-        for p in ctx {
-            paths.push(format!("{p}.{rh}"));
-        }
-        // The first path that names an in-tree `f`: the nearest scope wins,
-        // as F#'s name resolution does.
-        paths
-            .iter()
-            .find_map(|p| self.fs_funcs.get(&(p.clone(), name.to_string())))
-            .cloned()
     }
 
+    /// Of the callables of one name, `named`, those the module path `path`
+    /// written at `site` in `file` leads to.
+    fn fs_through<'n>(
+        &self,
+        file: FileId,
+        path: &str,
+        site: u32,
+        named: &'n HashMap<String, FsNamed>,
+    ) -> Option<&'n FsNamed> {
+        // An abbreviation shadows a module of its name.
+        let path = self.fs_expand_abbrev(file, path);
+        // The nearest scope wins, as F#'s name resolution does; the path
+        // written whole is the outermost.
+        self.fs_scopes_at(file, site)
+            .find_map(|c| named.get(&format!("{}.{path}", c.path)))
+            .or_else(|| named.get(path.as_ref()))
+    }
+
+    /// A bare F# call the calling file does not answer: the function of the
+    /// module opened last before it, `[<AutoOpen>]` modules opened with
+    /// what holds them. [`Scoped::Ambiguous`] when the tree's functions of
+    /// the name are all in modules not opened there. `None` when nothing
+    /// here decides: a name that is also a member, a type or a function of
+    /// a file declaring no module. The function the call is written in, not
+    /// `rec` or the file would have answered, is no candidate.
+    pub(crate) fn resolve_fsharp_bare(
+        &self,
+        graph: &Graph,
+        caller_file: FileId,
+        r: &RefRecord,
+    ) -> Option<Scoped> {
+        if !r.receiver_hint.is_empty() || r.dot_call {
+            return None;
+        }
+        let named = self.fs_names.get(&r.name)?;
+        // `let f = M.f` of this file.
+        if let Some(target) = self.fs_abbrevs.get(&(caller_file, r.name.clone()))
+            && let Some((path, name)) = target.rsplit_once('.')
+            && name == r.name
+            && let Some(at) = self.fs_through(caller_file, path, r.site_byte, named)
+        {
+            return Some(Scoped::Bound {
+                certain: at.ids.len() == 1,
+                cids: at.ids.clone(),
+            });
+        }
+        let mut from: Option<Option<u32>> = None;
+        let mut cids: Vec<CallableId> = Vec::new();
+        for c in self.fs_scopes_at(caller_file, r.site_byte) {
+            // What one `open` brings is one scope.
+            if from.is_some_and(|at| at != c.opened) {
+                break;
+            }
+            if let Some(at) = named.get(&c.path).filter(|at| at.function) {
+                let around = |id: &CallableId| {
+                    graph.callables.get(id).is_some_and(|n| {
+                        n.file == caller_file
+                            && n.start_byte <= r.site_byte
+                            && r.site_byte < n.end_byte
+                    })
+                };
+                if at.ids.iter().all(around) {
+                    continue;
+                }
+                from = Some(c.opened);
+                for id in at.ids.iter().filter(|id| !around(id)) {
+                    if !cids.contains(id) {
+                        cids.push(*id);
+                    }
+                }
+                // Of the scopes no `open` brings, the innermost wins.
+                if c.opened.is_none() {
+                    break;
+                }
+            }
+        }
+        if !cids.is_empty() {
+            return Some(Scoped::Bound {
+                certain: cids.len() == 1,
+                cids,
+            });
+        }
+        named
+            .iter()
+            .all(|(path, at)| at.function && !path.is_empty())
+            .then_some(Scoped::Ambiguous)
+    }
+
+    /// An Elixir call written through a module (`Mod.f()`, `&Mod.f/1`,
+    /// `__MODULE__.f()`, `:ets.new()`): the `f` of the module the receiver
+    /// names — through the file's `alias`es, else a module nested in the
+    /// caller's (which Elixir aliases automatically), else the name as
+    /// written. Never another module's `f`. A module the tree does not
+    /// define is external; one that defines no `f` is refused, unless it
+    /// `use`s a dependency (whose macros may have generated it). `None`
+    /// when the receiver is not a module path.
     pub(crate) fn resolve_elixir(
         &self,
         caller_file: FileId,

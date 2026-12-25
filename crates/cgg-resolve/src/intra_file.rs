@@ -1022,6 +1022,35 @@ pub(crate) fn julia_module_sees(
         })
 }
 
+/// Whether an F# callable is a `let`, not a member: only its own scope or
+/// the path of its module names it, never a value (`x.f`).
+pub(crate) fn fsharp_let(signature: &str) -> bool {
+    let mut s = signature.trim_start();
+    while let Some((_, rest)) = s.strip_prefix("[<").and_then(|r| r.split_once(">]")) {
+        s = rest.trim_start();
+    }
+    matches!(s.split_whitespace().next(), Some("let" | "and"))
+}
+
+/// Whether an F# `let` is in scope in its own body: `let rec`, or an `and`
+/// after one.
+fn fsharp_let_rec(signature: &str) -> bool {
+    signature
+        .split_whitespace()
+        .find(|w| matches!(*w, "let" | "and"))
+        .is_some_and(|w| w == "and")
+        || signature.split_whitespace().any(|w| w == "rec")
+}
+
+/// Whether the F# call `recv.f` can reach `callee_qn`, a `let` of module
+/// (or type) `M` named `M.f`: when `M` is what `recv` ends in.
+pub(crate) fn fsharp_let_through(receiver: &str, callee_qn: &str) -> bool {
+    let last = |p: &str| p.rsplit('.').next().unwrap_or(p).trim().to_string();
+    callee_qn
+        .rsplit_once('.')
+        .is_some_and(|(module, _)| last(module) == last(receiver))
+}
+
 /// F#: the byte at which the bare name of the function `callee_qn`, written
 /// at `written`, comes into scope for code of `caller_qn` at `site`: where
 /// it is written when its module is the caller's or one around it, else the
@@ -1614,6 +1643,12 @@ pub fn link_file_in(
             }
         })
     };
+    let fsharp_rec = facts.language == "fsharp"
+        && facts
+            .attributed_containers
+            .iter()
+            .any(|c| c.attributes.iter().any(|a| a == cgg_core::FSHARP_REC_ATTR));
+    let fsharp_extensions = crate::libscope::fs_extension_spans(facts);
     for (ri, rref, macro_body) in facts
         .references
         .iter()
@@ -2436,6 +2471,37 @@ pub fn link_file_in(
             });
         }
 
+        // F#: only `let rec` puts a function in its own body (or `module
+        // rec` around it); `let f x = f x` calls the `f` before it.
+        if facts.language == "fsharp" && !fsharp_rec && rref.receiver_hint.is_empty() {
+            let site = rref.site_byte;
+            candidates.retain(|(_, d)| {
+                let around = d.start_byte <= site && site < d.end_byte;
+                !around
+                    || !fsharp_let(&d.signature_hint)
+                    || fsharp_let_rec(&d.signature_hint)
+            });
+        }
+        if facts.language == "fsharp" && !rref.receiver_hint.is_empty() {
+            // `T.M` with `M` added to a type of another file: the type's
+            // own `M` may be meant (`LibIndex::resolve_fsharp`).
+            if !fsharp_extensions.is_empty()
+                && rref.receiver_hint.starts_with(|c: char| c.is_uppercase())
+            {
+                candidates.retain(|(_, d)| {
+                    !crate::libscope::fs_within(
+                        &fsharp_extensions,
+                        d.start_byte,
+                        d.end_byte,
+                    )
+                });
+            }
+            candidates.retain(|(_, d)| {
+                !fsharp_let(&d.signature_hint)
+                    || fsharp_let_through(&rref.receiver_hint, &d.qualified_name)
+            });
+        }
+
         // Java, Kotlin: a bare construction reaches a class declared in a
         // scope around it. A class nested in another one of the file is
         // reached only by inheriting it, which the cross-file resolver reads.
@@ -2596,7 +2662,7 @@ pub fn link_file_in(
             // overload set, never bindings that shadow each other.
             // F#: a function of another module comes into scope at the
             // `open` that brings it, not where it is written.
-            if candidates.len() > 1
+            if !candidates.is_empty()
                 && facts.language == "fsharp"
                 && candidates.iter().all(|(i, d)| {
                     nesting.parent[*i as usize].is_none()
@@ -2604,6 +2670,10 @@ pub fn link_file_in(
                 })
                 && let Some(caller) = enclosing
             {
+                // A member is named by its type, which says nothing of the
+                // module holding it.
+                let caller_function =
+                    facts.definitions[caller].variant == DefVariant::FreeFunction;
                 let caller = facts.definitions[caller].qualified_name.as_str();
                 let bound = |d: &DefRecord| {
                     fsharp_bound_at(facts, caller, &d.qualified_name, d.start_byte, site)
@@ -2614,6 +2684,16 @@ pub fn link_file_in(
                     .max_by_key(|(at, (_, d))| (*at, d.start_byte))
                 {
                     candidates = vec![best.1];
+                } else if caller_function
+                    // `let rec f … and g …`: `f` sees the `g` below it.
+                    && !candidates
+                        .iter()
+                        .any(|(_, d)| d.signature_hint.starts_with("and "))
+                {
+                    // A module of the file the call's place does not open:
+                    // `LibIndex::resolve_fsharp_bare` reads the modules in
+                    // scope there, `[<AutoOpen>]` ones included.
+                    candidates.clear();
                 }
             }
             if candidates.len() > 1

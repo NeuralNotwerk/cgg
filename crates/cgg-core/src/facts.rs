@@ -82,6 +82,22 @@ pub const SQL_TRIGGER_ATTR: &str = "trigger";
 /// by a bare call in the form's scope and never from another file.
 pub const CLOJURE_LETFN_ATTR: &str = "letfn";
 
+/// Marks the [`AttributedContainer`] of an F# module, whose owner is the
+/// module's full path: every nested one, and any that is `[<AutoOpen>]`.
+pub const FSHARP_MODULE_ATTR: &str = "module";
+
+/// Marks an [`AttributedContainer`] over a whole F# file with a
+/// `module rec` or `namespace rec`, where every `let` sees itself.
+pub const FSHARP_REC_ATTR: &str = "rec";
+
+/// Marks the [`AttributedContainer`] of an F# `type T with …` whose file
+/// does not declare `T`: the type's own members win over its members.
+pub const FSHARP_EXTENSION_ATTR: &str = "extension";
+
+/// The attribute of an F# module opened with what declares it
+/// (`[<AutoOpen>]`), beside [`FSHARP_MODULE_ATTR`].
+pub const FSHARP_AUTO_OPEN_ATTR: &str = "AutoOpen";
+
 /// The attribute of a function declared in another function's body (Scala,
 /// Swift, Dart), whose qualified name is its enclosing type's member's: only
 /// a bare call inside the function around it reaches it.

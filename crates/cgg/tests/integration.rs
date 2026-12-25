@@ -94,6 +94,7 @@ pub mod frameworks_routers;
 pub mod frameworks_ruby_php;
 pub mod frameworks_rust_markers;
 pub mod frameworks_scripting;
+pub mod fsharp_names;
 pub mod go_entries;
 pub mod go_types;
 pub mod go_values;
