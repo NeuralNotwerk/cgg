@@ -630,7 +630,7 @@ impl<'a> ElixirWalker<'a> {
         let fun = self.text(right).to_string();
         let written: String = self.text(left).split_whitespace().collect();
         let module = match left.kind() {
-            "alias" => written,
+            "alias" => self.expand_module(&written),
             "atom" if written.starts_with(':') && !written.contains('"') => written,
             "identifier" | "dot"
                 if written.starts_with("__MODULE__")

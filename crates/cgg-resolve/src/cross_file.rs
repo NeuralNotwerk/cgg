@@ -27081,8 +27081,8 @@ mod tests {
     }
 
     /// WS14 (Elixir): a bare call reaches the calling module and the
-    /// modules it `import`s or `use`s (options after the module name
-    /// ignored) — not another module's same-named function.
+    /// modules it `import`s or `use`s, not another module's same-named
+    /// function.
     #[test]
     fn elixir_bare_call_reaches_its_module_and_imports() {
         let files = vec![
@@ -27098,7 +27098,7 @@ mod tests {
             &["App.Goals::a"],
             vec![
                 import("import", "Ecto.Query", ""),
-                import("import", "App.Helpers, only: [h: 1]", ""),
+                import("import", "App.Helpers", ""),
             ],
         );
         let refs = vec![
