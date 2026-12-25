@@ -573,7 +573,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Fortran | use module | — | Subroutines and functions | `.f90` `.f95` `.f03` `.f08` `.f` `.for` `.f77` `.ftn` `.fpp` |
 | Clojure | (ns :require ...) | — | defn/defmacro/deftype/defprotocol | `.clj` `.cljs` `.cljc` `.edn` |
 | Haskell | import lists, `hiding`, `qualified`/`as`, re-exports | class methods to their instances | Top-level, `let` and `where` bindings (equations as one), instance methods, calls in `hsx` and Shakespeare quasi-quotes | `.hs` `.lhs` |
-| OCaml | open, include, `Mod.f` paths, `module X = M` aliases, functor arguments, `dune` libraries | — | let/let rec, modules | `.ml` `.mli` |
+| OCaml | open, include, `Mod.f` paths, `module X = M` aliases, functor arguments, first-class modules written out (`(val (module A) : S)`), `dune` libraries | — | let/let rec, modules, `let%test`/`let%test_unit`/`let%expect_test` as callables named by line (`test_at_12`); `x \|> f` and `f @@ x` are calls | `.ml` `.mli` |
 | PowerShell | Import-Module (lists too), `#Requires -Modules`, dot-source (`$PSScriptRoot\x.ps1` too), using, a manifest's `RootModule`/`NestedModules` | `[Foo]$x`, `[Foo]::new()`, `New-Object Foo`, class properties, casts | Cmdlets, classes, filters; names ignore case; `Set-Alias`/`New-Alias` at script level; `Export-ModuleMember`, `.psd1` `FunctionsToExport` | `.ps1` `.psm1` `.psd1` |
 | Solidity | import "./X.sol" | `T x` locals and state variables | Contracts, libraries, modifiers; overloads narrowed by argument count | `.sol` |
 | F# | `open` (scoped, last one wins, `[<AutoOpen>]`), `A.B.f` paths, `module X = A.B` abbreviations | — | let bindings (`let f = fun …` too), members of every kind of type, abstract slots; `x \|> f` is a call | `.fs` `.fsi` `.fsx` |
@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(14802 callables, 48767 edges, 12390 cross-file, 3454ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(14802 callables, 48767 edges, 12390 cross-file, 3019ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -1433,7 +1433,8 @@ The qualified name is deliberately *not* the id, tempting as it looks.
 Qualified names are not unique — 282 of this repo's own 7,755 callables
 (0.17.0) share one with another callable, and 17.7% of callables corpus-wide
 shared `(language, file, owner, qualified name)` when last measured (before
-0.22.7 made the clauses of an Erlang or Elixir function one callable), because
+0.22.7 made the clauses of an Erlang or Elixir function one callable and
+0.22.8 did the same for the equations of a Haskell function), because
 C++, C#, Java and Erlang have overloads in quantity — so naming the nodes would
 merge distinct functions and silently reroute their edges. It is also *larger*:
 this repo's own graph with each edge's ids replaced by the two names is
@@ -2474,7 +2475,10 @@ private or that no route reaches, and Ruby routes and callbacks written in
 a mixed-in module. 0.22.7 changed it for Phoenix channel, socket and
 LiveView callbacks, entered only in a module that carries the contract,
 for raw `Phoenix.Socket.Transport` modules, entered by `connect` and
-`handle_in`, and for a Common Test suite's `group/1`.
+`handle_in`, and for a Common Test suite's `group/1`. 0.22.8 changed it
+for F#: an `[<EntryPoint>]` function of any name is entered, and so are
+xUnit, FsCheck and MSTest tests. It also gives an IHP or Yesod handler
+written as several equations one entry in place of one per equation.
 The table has not been regenerated.
 
 Those numbers are what cgg could see, not what exists. crates.io

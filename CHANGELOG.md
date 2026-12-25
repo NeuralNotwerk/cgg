@@ -119,7 +119,37 @@ these languages, and so do some node ids** (see Compatibility).
 
 ### Performance
 
-PERFORMANCE_TBD
+Release comparison against v0.22.7 (`scripts/compare-release.py`, all 500
+corpus repos, one at a time, cgg on its default threads; 0.22.7's timings
+read from the cache, only 0.22.8 timed): **795.7 s → 843.3 s (+6.0%), median
+per-repo delta +4.8%**. The machine ran other jobs during both runs. The 27
+repos whose counts change take 33.7 s → 35.5 s (+5.1%), and the 473 others
+762.0 s → 807.8 s (+6.0%) for the same counts.
+
+Instructions executed do not depend on the load, so development builds of both
+versions were counted with `valgrind --tool=cachegrind` at `--jobs 1`:
+
+| Repositories | 0.22.7 | 0.22.8 | Change |
+| --- | ---: | ---: | ---: |
+| 5 with Haskell | 147.3 G | 139.7 G | −5.1% |
+| 4 with OCaml | 116.2 G | 118.7 G | +2.2% |
+| 4 with F# | 148.0 G | 161.6 G | +9.2% |
+| 8 whose counts do not change | 1771.9 G | 1774.3 G | +0.1% |
+
+The most any of them pays is 14.3% (fsautocomplete). The 8 are among the 11
+repos that read more than 10% and a second slower in the timed run
+(app-openmeter-watermill, app-pygpt-llamaindex, app-rn-expensify,
+app-snlquest-kivy, app-superset-fab, dart-flutter, erlang-otp and
+groovy-gradle): none executes more than 2.0% more instructions. The
+other three, ql-codeql, scala-spark and zig-zig, take 1.0–1.3% more CPU time
+when both versions run side by side.
+
+Edges go from 14,813,561 to 14,831,253: most F# and OCaml trees gain them, and
+three repos lose more than 900 each (app-swate-saturn, haskell-pandoc and
+app-hackage-hedgehog), nearly all guesses by name. Unresolved calls go from
+6,670,790 to 6,682,260, since such calls are now listed there. Merged Haskell
+equations take callables from 5,943,921 to 5,938,499, and dead-code findings
+go from 1,526,286 to 1,489,248.
 
 ### Compatibility
 
