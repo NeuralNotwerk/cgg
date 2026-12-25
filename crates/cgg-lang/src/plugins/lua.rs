@@ -260,12 +260,17 @@ impl<'a> LuaWalker<'a> {
                     node.child_by_field_name("value"),
                 ) && val.kind() == "function_definition"
                     && let Some((simple, written)) = self.table_key(name)
-                    && let Some(table) = self.table_binding(node).or_else(|| {
-                        (self.depth == 0).then(|| self.table_path(node)).flatten()
-                    })
-                    && (name.kind() == "identifier" || self.depth == 0)
                 {
-                    self.push_def(simple, format!("{table}{written}"), val);
+                    if name.kind() == "identifier"
+                        && let Some(table) = self.table_binding(node)
+                    {
+                        self.push_def(simple, table + &written, val);
+                    } else if self.depth == 0
+                        && !super::lua_tables::computed_key(node)
+                        && let Some(table) = self.table_path(node)
+                    {
+                        self.push_keyed_def(simple, table + &written, val);
+                    }
                 }
                 self.walk_children(node);
                 return;
@@ -424,10 +429,11 @@ impl<'a> LuaWalker<'a> {
             "bracket_index_expression" if self.depth == 0 => {
                 if let Some((simple, _)) = name
                     .child_by_field_name("field")
+                    .filter(|k| k.kind() == "string")
                     .and_then(|k| self.table_key(k))
                     && let Some(qn) = self.target_path(name)
                 {
-                    self.push_def(simple, qn, node);
+                    self.push_keyed_def(simple, qn, node);
                 }
             }
             _ => {}
@@ -476,6 +482,9 @@ impl<'a> LuaWalker<'a> {
         let mut path = String::new();
         let mut table = field.parent()?;
         while let Some(outer) = table.parent().filter(|p| p.kind() == "field") {
+            if super::lua_tables::computed_key(outer) {
+                return None;
+            }
             let (_, written) = self.table_key(outer.child_by_field_name("name")?)?;
             path.insert_str(0, &written);
             table = outer.parent()?;
@@ -524,8 +533,10 @@ impl<'a> LuaWalker<'a> {
                 Some(format!("{}.{field}", table()?))
             }
             "bracket_index_expression" => {
-                let (_, written) =
-                    self.table_key(target.child_by_field_name("field")?)?;
+                let key = target
+                    .child_by_field_name("field")
+                    .filter(|k| k.kind() == "string")?;
+                let (_, written) = self.table_key(key)?;
                 Some(table()? + &written)
             }
             _ => None,
@@ -548,6 +559,14 @@ impl<'a> LuaWalker<'a> {
             .find(|c| c.kind() == "variable_list")?;
         let target = targets.named_children(&mut targets.walk()).nth(idx + nth)?;
         (target.kind() == "identifier").then(|| self.text(target).to_string())
+    }
+
+    /// One only a call through its table reaches ([`cgg_core::LUA_KEYED_ATTR`]).
+    fn push_keyed_def(&mut self, simple: String, qn: String, node: Node) {
+        self.push_def(simple, qn, node);
+        if let Some(d) = self.facts.definitions.last_mut() {
+            d.attributes.push(cgg_core::LUA_KEYED_ATTR.to_string());
+        }
     }
 
     fn push_def(&mut self, simple: String, qn: String, node: Node) {

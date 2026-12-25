@@ -624,6 +624,14 @@ impl<'a> Tree<'a> {
         out
     }
 
+    /// Whether file `fi` `require`s file `other`.
+    fn loads(&self, fi: usize, other: usize) -> bool {
+        self.facts[fi]
+            .imports
+            .iter()
+            .any(|i| self.module(fi, i.path.trim()) == Ok(other))
+    }
+
     fn answers(&mut self) -> Answers {
         let (mut calls, mut outside) = (Vec::new(), Vec::new());
         let facts = self.facts;
@@ -668,9 +676,12 @@ impl<'a> Tree<'a> {
                             .iter()
                             .map(|(file, start)| (facts[*file].file, *start))
                             .collect();
-                        // Another file's global may be another program's.
+                        // Another file's global may be another program's,
+                        // unless this file loads that one.
                         let doubtful = matches!(callee, LuaExpr::Global(_))
-                            && funcs.iter().any(|(file, _)| *file != fi);
+                            && funcs.iter().any(|(file, _)| {
+                                *file != fi && !self.loads(fi, *file)
+                            });
                         calls.push((
                             fi,
                             ri,

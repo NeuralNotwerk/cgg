@@ -87,6 +87,11 @@ pub const CLOJURE_LETFN_ATTR: &str = "letfn";
 /// a bare call inside the function around it reaches it.
 pub const NESTED_FN_ATTR: &str = "nested-fn";
 
+/// The attribute of a Lua function written under a string key, in a table
+/// nested in another or in the one the file returns: only a call through that
+/// table (`FileFacts::ns_calls`) reaches it, never one by its bare name.
+pub const LUA_KEYED_ATTR: &str = "table-key";
+
 /// The attribute of a Haskell type class instance's method or a class's
 /// default method: which body a call runs is chosen by the argument's
 /// type, which cgg does not infer, so an edge to one is never `high`.

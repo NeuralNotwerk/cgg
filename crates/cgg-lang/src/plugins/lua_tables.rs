@@ -42,6 +42,14 @@ pub(super) fn string_content<'s>(node: Node, source: &'s [u8]) -> Option<&'s str
     content.utf8_text(source).ok().filter(|s| !s.is_empty())
 }
 
+/// Whether a table constructor's key is a value (`[k] = v`), not a name.
+pub(super) fn computed_key(field: Node<'_>) -> bool {
+    field.child(0).is_some_and(|c| c.kind() == "[")
+        && field
+            .child_by_field_name("name")
+            .is_some_and(|k| k.kind() != "string")
+}
+
 /// The module `pcall(require, "m")` or `xpcall(require, handler, "m")`
 /// loads: the string literal, when the call is one of those.
 pub(super) fn protected_require<'t>(
@@ -370,7 +378,9 @@ impl<'s> Walk<'s> {
         let Some((on, key)) = self.member_parts(name, 0) else {
             return self.function(node, None);
         };
-        if on.known() {
+        if on == LuaExpr::Unknown && self.on_globals(name) {
+            self.out.globals.push((key, func));
+        } else if on.known() {
             self.out.fields.push(LuaField {
                 on: on.clone(),
                 key,
@@ -401,8 +411,8 @@ impl<'s> Walk<'s> {
                 let holds_owner = i == 0 && !method && self.text(p) == "self";
                 let value = table.clone().filter(|_| holds_owner);
                 let selves = value.is_some();
-                let at = self
-                    .declare(self.text(p), vec![value.unwrap_or(LuaExpr::Unknown)]);
+                let at =
+                    self.declare(self.text(p), vec![value.unwrap_or(LuaExpr::Unknown)]);
                 if selves {
                     self.out.selves.push(at);
                 }
@@ -429,7 +439,7 @@ impl<'s> Walk<'s> {
                 continue;
             };
             let key = match k.kind() {
-                "identifier" => self.text(k),
+                "identifier" if !computed_key(f) => self.text(k),
                 "string" => match string_content(k, self.source) {
                     Some(k) => k,
                     None => continue,

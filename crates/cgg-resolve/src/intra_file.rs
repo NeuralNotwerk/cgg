@@ -1763,6 +1763,7 @@ pub fn link_file_in(
             facts.definitions.as_slice()
         };
         let rust_file = facts.language == "rust";
+        let lua_file = facts.language == "lua";
         let mut candidates: Vec<(u32, &DefRecord)> = by_name
             .iter()
             .enumerate()
@@ -1784,6 +1785,9 @@ pub fn link_file_in(
             // A Clojure `letfn` function is a candidate only inside its
             // form (WS37).
             .filter(|(_, d)| clojure_letfn_visible(facts, d, rref.site_byte))
+            .filter(|(_, d)| {
+                !lua_file || !d.attributes.iter().any(|a| a == cgg_core::LUA_KEYED_ATTR)
+            })
             .map(|(i, d)| (i as u32, d))
             .collect();
         if php_namespaces && !rref.value_ref && !rref.receiver_hint.starts_with('$') {
