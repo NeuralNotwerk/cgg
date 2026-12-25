@@ -112,7 +112,9 @@ impl<'a> Tables<'a> {
                 });
             }
             for d in &f.definitions {
-                if asked.contains(d.simple_name.as_str())
+                // Of an `.mm` file, the members of its C++ classes.
+                if (d.cpp_member || f.language == "cpp")
+                    && asked.contains(d.simple_name.as_str())
                     && !d.is_minted_closure()
                     && !d.attributes.iter().any(|a| a == "macro")
                 {
@@ -509,6 +511,11 @@ pub fn settle(all: &mut [FileFacts]) {
         {
             return;
         }
+        // A function a header declares may have its body in an `.mm` file.
+        let mut files = files;
+        files.extend(all.iter().filter(|f| {
+            f.language == "objc" && f.definitions.iter().any(|d| d.cpp_member)
+        }));
         let tables = Tables::build(&files, &asked);
         all.par_iter()
             .map(|f| (f.language == "cpp").then(|| read(&tables, f)))

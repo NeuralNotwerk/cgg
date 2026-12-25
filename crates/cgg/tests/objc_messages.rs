@@ -455,6 +455,88 @@ fn a_macro_line_above_an_interface_keeps_its_types() {
     }
 }
 
+/// C++ files keep their edges where a class also has members in `.mm`
+/// files: a second platform body, a mock per test file, a factory's result.
+#[test]
+fn cpp_calls_survive_members_in_mm_files() {
+    let files = [
+        (
+            "fml/loop.h",
+            "namespace fml { class Loop { public: static int Create(int n = 1); }; }\n",
+        ),
+        (
+            "fml/loop.cc",
+            "#include \"loop.h\"\nnamespace fml { int Loop::Create(int n) { return 1; } }\n",
+        ),
+        (
+            "fml/darwin/loop.mm",
+            "#include \"../loop.h\"\nnamespace fml { int Loop::Create(int n) { return 2; } }\n",
+        ),
+        (
+            "fml/use.cc",
+            "#include \"loop.h\"\nvoid use() { fml::Loop::Create(); }\n",
+        ),
+    ];
+    let g = run(&files, |_| {}).graph;
+    let mut to: Vec<_> = g
+        .edges
+        .iter()
+        .filter(|e| g.callables[&e.src].simple_name == "use")
+        .map(|e| {
+            let file = &g.files[&g.callables[&e.dst].file].path;
+            (
+                file.file_name().unwrap().to_string_lossy().into_owned(),
+                e.confidence,
+            )
+        })
+        .collect();
+    to.sort_by(|a, b| a.0.cmp(&b.0));
+    let medium = cgg_core::Confidence::Medium;
+    assert_eq!(to, [("loop.cc".into(), medium), ("loop.mm".into(), medium)]);
+
+    let mocks: Vec<(String, String)> = (0..6)
+        .map(|i| {
+            (
+                format!("t/mock{i}.mm"),
+                format!("class Mock{i} {{ public: void OnFrame() {{}} }};\n"),
+            )
+        })
+        .collect();
+    let mut files: Vec<(&str, &str)> = vec![
+        ("shell.cc", "class Shell { public: void OnFrame() {} };\n"),
+        ("view.cc", "void View::Frame() { delegate_.OnFrame(); }\n"),
+    ];
+    files.extend(mocks.iter().map(|(p, s)| (p.as_str(), s.as_str())));
+    let es = edges(&files);
+    assert_eq!(from(&es, "View::Frame"), ["Shell::OnFrame medium"]);
+
+    let es = edges(&[
+        (
+            "ctx.h",
+            "template <class T> class Ref { public: T* operator->(); };\n\
+             class Ctx { public: bool Ok(); };\n\
+             class CtxMtl : public Ctx { public: static Ref<Ctx> Make(); };\n",
+        ),
+        (
+            "ctx.cc",
+            "#include \"ctx.h\"\nbool Ctx::Ok() { return true; }\n",
+        ),
+        (
+            "ctx_mtl.mm",
+            "#include \"ctx.h\"\nRef<Ctx> CtxMtl::Make() { return {}; }\n",
+        ),
+        (
+            "other.cc",
+            "class Other { public: bool Ok() { return false; } };\n",
+        ),
+        (
+            "go.cc",
+            "#include \"ctx.h\"\nvoid go() { auto c = CtxMtl::Make(); c->Ok(); }\n",
+        ),
+    ]);
+    assert_eq!(from(&es, "go"), ["Ctx::Ok high", "CtxMtl::Make high"]);
+}
+
 /// A fixture's hooks stay entries where their bodies are in an `.mm` file.
 #[test]
 fn a_gtest_fixture_of_an_mm_file_has_its_entries() {

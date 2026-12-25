@@ -135,9 +135,6 @@ pub(super) fn merge_cpp(
         return;
     }
     blank_objc_tokens(&code, &mut out);
-    if let Ok(p) = std::env::var("DBGCC") {
-        std::fs::write(p, &out).unwrap();
-    }
     let plugin = super::cpp::CppPlugin;
     let mut parser = tree_sitter::Parser::new();
     if parser.set_language(&plugin.ts_language()).is_err() {

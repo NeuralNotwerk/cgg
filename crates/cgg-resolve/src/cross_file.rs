@@ -743,6 +743,17 @@ fn nearest_class_copies(
     Some(first.1)
 }
 
+/// Whether `c` is a member of a C++ class written in an `.mm` file.
+fn objcpp_member(graph: &Graph, c: CallableId) -> bool {
+    graph.callables.get(&c).is_some_and(|n| {
+        n.language == "cpp"
+            && graph
+                .files
+                .get(&n.file)
+                .is_some_and(|f| f.language == "objc")
+    })
+}
+
 /// What [`qn_copies_near`] reads of the calling file.
 struct CopyScope<'a> {
     caller_file: FileId,
@@ -949,7 +960,11 @@ fn qn_copies_near(
         (decls.len() == 1).then_some(decls)
     };
     let Some(near) = nearest_class_copies(graph, &all, scope.caller_file) else {
-        return declaration();
+        // One class's member with a body per platform, one of them in an
+        // `.mm` file (`loop.cc`, `darwin/loop.mm`): either may be built.
+        let platform =
+            all.len() <= scope.fanout_cap && all.iter().any(|c| objcpp_member(graph, *c));
+        return declaration().or_else(|| platform.then_some(all));
     };
     if near.len() <= scope.fanout_cap || one_method(graph, &near, scope.fanout_cap) {
         Some(near)
@@ -2895,11 +2910,11 @@ pub fn resolve(
     // (`DefRecord::class_member`).
     let class_members: std::collections::HashSet<CallableId> = facts
         .iter()
-        .filter(|f| f.language == "cpp")
+        .filter(|f| matches!(f.language.as_str(), "cpp" | "objc"))
         .flat_map(|f| {
             f.definitions
                 .iter()
-                .filter(|d| d.class_member)
+                .filter(|d| d.class_member && (d.cpp_member || f.language == "cpp"))
                 .filter_map(|d| {
                     callables_by_span.get(&(f.file, d.start_byte, d.end_byte))
                 })
@@ -17452,6 +17467,19 @@ fn try_resolve_ref(
                     *capped = cids.len() as u32;
                     return None;
                 }
+                // A guess by name alone: the classes of `.mm` files (a mock
+                // per test) do not crowd out those of C++ files.
+                let cids = if lang == "cpp" && cids.len() > fanout_cap {
+                    let (mm, rest): (Vec<CallableId>, Vec<CallableId>) =
+                        cids.iter().partition(|c| objcpp_member(graph, **c));
+                    if mm.is_empty() || rest.is_empty() {
+                        cids
+                    } else {
+                        rest
+                    }
+                } else {
+                    cids
+                };
                 // The cap is decided on this set — exactly as base does —
                 // *before* the visibility filter runs. A set base would
                 // have suppressed as over-cap must stay suppressed: it
