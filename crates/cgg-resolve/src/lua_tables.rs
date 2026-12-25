@@ -71,6 +71,8 @@ struct Tree<'a> {
     /// Module name's last segment → each file's path as a module path.
     modules: HashMap<String, Vec<(Vec<String>, usize)>>,
     dirs: HashMap<usize, Vec<String>>,
+    /// The directories a `require("a.b")` of the tree is read from.
+    roots: HashSet<Vec<String>>,
     /// The calls that may make a table, by identity.
     calls: HashMap<TableId, &'a LuaExpr>,
     /// Members by name: file, index in [`LuaFacts::fields`].
@@ -108,6 +110,10 @@ fn module_path(f: &FileFacts) -> Vec<String> {
         .collect()
 }
 
+fn segments(module: &str) -> Vec<&str> {
+    module.split(['.', '/']).filter(|s| !s.is_empty()).collect()
+}
+
 /// Settles the Lua calls whose callee the source gives.
 pub fn settle(facts: &mut [FileFacts]) {
     if !facts.iter().any(|f| f.lua.is_some()) {
@@ -133,6 +139,7 @@ impl<'a> Tree<'a> {
             facts,
             modules: HashMap::new(),
             dirs: HashMap::new(),
+            roots: HashSet::new(),
             calls: HashMap::new(),
             members: HashMap::new(),
             globals: HashMap::new(),
@@ -189,6 +196,7 @@ impl<'a> Tree<'a> {
                 t.index_calls(fi, e);
             }
         }
+        t.roots = t.search_roots();
         let mut open = HashSet::new();
         for (fi, f) in facts.iter().enumerate() {
             for e in lua(f).into_iter().flat_map(|l| &l.open) {
@@ -266,24 +274,62 @@ impl<'a> Tree<'a> {
         out
     }
 
-    /// The file a `require` in file `from` loads: of several copies the one
-    /// nearest it, when one is. `Err(true)` when the tree has none.
-    fn module(&self, from: usize, name: &str) -> Result<usize, bool> {
-        let segs: Vec<&str> = name.split(['.', '/']).filter(|s| !s.is_empty()).collect();
-        let files: Vec<usize> = segs
-            .last()
-            .and_then(|l| self.modules.get(*l))
+    /// The files a module name may mean, each with the directory it is read
+    /// from.
+    fn copies(&self, name: &str) -> Vec<(&[String], usize)> {
+        let segs = segments(name);
+        let named = segs.last().and_then(|l| self.modules.get(*l));
+        named
             .into_iter()
             .flatten()
-            .filter(|(path, _)| {
-                path.len() >= segs.len()
-                    && path[path.len() - segs.len()..]
-                        .iter()
-                        .zip(&segs)
-                        .all(|(a, b)| a == b)
+            .filter_map(|(path, f)| {
+                let at = path.len().checked_sub(segs.len())?;
+                let same = path[at..].iter().zip(&segs).all(|(a, b)| a == b);
+                same.then_some((&path[..at], *f))
             })
+            .collect()
+    }
+
+    fn search_roots(&self) -> HashSet<Vec<String>> {
+        let mut names: Vec<&str> = self
+            .dirs
+            .keys()
+            .flat_map(|f| &self.facts[*f].imports)
+            .map(|i| i.path.trim())
+            .filter(|p| segments(p).len() > 1)
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        let roots = names.into_iter().flat_map(|n| self.copies(n));
+        roots.map(|(root, _)| root.to_vec()).collect()
+    }
+
+    /// The file a `require` in file `from` loads: of several copies the one
+    /// nearest it, when one is. `Err(true)` when the tree has none.
+    ///
+    /// The flag is whether the file is in its place: the caller is below the
+    /// directory the name is read from, or other modules are read from there.
+    /// `require("brotli")` is more likely a library than `plugins/brotli.lua`.
+    fn module(&self, from: usize, name: &str) -> Result<(usize, bool), bool> {
+        let mut copies = self.copies(name);
+        if copies.is_empty() {
+            return Err(true);
+        }
+        copies.retain(|(_, f)| *f != from);
+        let placed = |root: &[String]| {
+            self.dirs[&from].starts_with(root) || self.roots.contains(root)
+        };
+        let in_place: Vec<usize> = copies
+            .iter()
+            .filter(|(root, _)| placed(root))
             .map(|(_, f)| *f)
             .collect();
+        if in_place.is_empty() {
+            return match copies[..] {
+                [(_, only)] => Ok((only, false)),
+                _ => Err(false),
+            };
+        }
         let near = |f: &usize| {
             self.dirs[f]
                 .iter()
@@ -291,10 +337,10 @@ impl<'a> Tree<'a> {
                 .take_while(|(a, b)| a == b)
                 .count()
         };
-        let best = files.iter().map(near).max().ok_or(true)?;
-        let mut nearest = files.iter().filter(|f| near(f) == best);
+        let best = in_place.iter().map(near).max();
+        let mut nearest = in_place.iter().filter(|f| Some(near(f)) == best);
         match (nearest.next(), nearest.next()) {
-            (Some(f), None) => Ok(*f),
+            (Some(f), None) => Ok((*f, true)),
             _ => Err(false),
         }
     }
@@ -350,7 +396,7 @@ impl<'a> Tree<'a> {
                 })
                 .unwrap_or(Value::Unknown),
             LuaExpr::Require(module) => match self.module(fi, module) {
-                Ok(file) => {
+                Ok((file, _)) => {
                     let returns = &lua(&facts[file]).expect("a Lua module").returns;
                     if returns.is_empty() {
                         return Value::Unknown;
@@ -624,12 +670,29 @@ impl<'a> Tree<'a> {
         out
     }
 
-    /// Whether file `fi` `require`s file `other`.
-    fn loads(&self, fi: usize, other: usize) -> bool {
-        self.facts[fi]
-            .imports
-            .iter()
-            .any(|i| self.module(fi, i.path.trim()) == Ok(other))
+    /// Whether file `fi` `require`s file `other`, and whether from its place
+    /// ([`Self::module`]).
+    fn loads(&self, fi: usize, other: usize) -> Option<bool> {
+        let imports = self.facts[fi].imports.iter();
+        imports
+            .filter_map(|i| self.module(fi, i.path.trim()).ok())
+            .filter(|(file, _)| *file == other)
+            .map(|(_, placed)| placed)
+            .max()
+    }
+
+    /// Whether the callee starts at a module that is not in its place.
+    fn misplaced(&self, fi: usize, e: &LuaExpr) -> bool {
+        let given = match root(e) {
+            LuaExpr::Var(v) => {
+                &lua(&self.facts[fi]).expect("a Lua file").vars[*v as usize]
+            }
+            e => std::slice::from_ref(e),
+        };
+        given.iter().any(|e| {
+            matches!(root(e), LuaExpr::Require(m)
+                if matches!(self.module(fi, m), Ok((_, false))))
+        })
     }
 
     fn answers(&mut self) -> Answers {
@@ -678,10 +741,10 @@ impl<'a> Tree<'a> {
                             .collect();
                         // Another file's global may be another program's,
                         // unless this file loads that one.
-                        let doubtful = matches!(callee, LuaExpr::Global(_))
-                            && funcs.iter().any(|(file, _)| {
-                                *file != fi && !self.loads(fi, *file)
-                            });
+                        let global = matches!(callee, LuaExpr::Global(_));
+                        let doubtful = funcs.iter().any(|(file, _)| {
+                            *file != fi && !self.loads(fi, *file).unwrap_or(!global)
+                        });
                         calls.push((
                             fi,
                             ri,
@@ -701,6 +764,8 @@ impl<'a> Tree<'a> {
                     }
                     // An object of a table derived from it may have one.
                     _ if on_self || r.receiver_hint.is_empty() => {}
+                    // The library of that name may have it.
+                    None if self.misplaced(fi, callee) => {}
                     None => calls.push((fi, ri, NsCall::new(name(), Vec::new()))),
                     Some(Value::Outside(module)) => outside.push((fi, ri, module)),
                     _ => {}
