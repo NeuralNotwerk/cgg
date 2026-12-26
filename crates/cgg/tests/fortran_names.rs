@@ -1553,7 +1553,7 @@ end subroutine
     edges(
         &files,
         &[
-            "a.f90:17 -> a.f90:7 f high",
+            "a.f90:17 -> a.f90:8 f high",
             "a.f90:26 -> a.f90:28 apply high",
         ],
     );
@@ -1833,4 +1833,30 @@ end subroutine
             "a.f90:85 -> a.f90:29 t::p_int high",
         ],
     );
+}
+
+/// Every level asks for the type of the one inside, for each procedure that
+/// overloads the intrinsic: asked again each time, this takes minutes.
+#[test]
+fn nested_calls_of_an_overloaded_intrinsic_are_typed_once() {
+    let types = [
+        "logical",
+        "character(3)",
+        "complex",
+        "logical, dimension(2)",
+    ];
+    let mut a = String::from("module m\n  interface max\n");
+    for i in 0..types.len() {
+        a += &format!("    module procedure max_{i}\n");
+    }
+    a += "  end interface\ncontains\n";
+    for (i, t) in types.iter().enumerate() {
+        a += &format!("  integer function max_{i}(a, b)\n    {t} :: a, b\n  end\n");
+    }
+    a += "end module\nsubroutine u(k)\n  use m\n  call s(";
+    a += &"max(".repeat(11);
+    a += "k";
+    a += &", 1)".repeat(11);
+    a += ")\nend subroutine\nsubroutine s(x)\nend subroutine\n";
+    edges(&[("a.f90", &a)], &["a.f90:24 -> a.f90:26 s high"]);
 }

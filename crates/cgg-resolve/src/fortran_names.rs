@@ -131,7 +131,14 @@ struct Asker<'a, 't> {
     file: usize,
     exports: RefCell<HashMap<(At, &'a str), Option<Found<'a>>>>,
     modules: RefCell<HashMap<&'a str, (Vec<At>, bool)>>,
+    /// Types of arguments by where they are asked for and their address:
+    /// each procedure of a generic name asks for the same ones, at every
+    /// level of nested calls.
+    values: RefCell<HashMap<(At, *const FortranValue), Valued>>,
 }
+
+/// A type and a rank, where known.
+type Valued = Option<(Type, Option<u8>)>;
 
 /// What was settled of a file's references.
 #[derive(Default)]
@@ -345,6 +352,7 @@ impl<'a, 't> Asker<'a, 't> {
             file,
             exports: RefCell::default(),
             modules: RefCell::default(),
+            values: RefCell::default(),
         }
     }
 
@@ -1022,14 +1030,24 @@ impl<'a, 't> Asker<'a, 't> {
     }
 
     fn value_type(&self, at: At, value: &'a FortranValue) -> Option<(Type, Option<u8>)> {
-        match value {
-            FortranValue::Unknown => None,
-            FortranValue::Literal(t) => Some((Type::Intrinsic(t.clone()), Some(0))),
+        let key = (at, std::ptr::from_ref(value));
+        if let Some(known) = self.values.borrow().get(&key) {
+            return known.clone();
+        }
+        let of = match value {
+            FortranValue::Unknown => return None,
+            FortranValue::Literal(t) => {
+                return Some((Type::Intrinsic(t.clone()), Some(0)));
+            }
             FortranValue::Operation(o, of) => self.operation(at, o, of),
             FortranValue::Intrinsic(path, args) => self.intrinsic(at, path, args),
-            FortranValue::Array(first) => Some((self.value_type(at, first)?.0, Some(1))),
+            FortranValue::Array(first) => {
+                self.value_type(at, first).map(|(t, _)| (t, Some(1)))
+            }
             FortranValue::Name(path) => self.typed(at, path, 0),
-        }
+        };
+        self.values.borrow_mut().insert(key, of.clone());
+        of
     }
 
     /// The type an undeclared variable has by its first letter, where no
