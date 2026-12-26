@@ -153,7 +153,7 @@ cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
 | `-o` | stdout | Output file (use `-` for stdout) |
 | `--node-ids` | `short` for mermaid, `hash` elsewhere | How nodes are named: `short` numbers them `N0`, `N1`, … in graph order; `hash` uses the content-derived base36 id (`Cu7kwiat260`). A mermaid id repeats on every edge that touches its node, so numbering cuts bytes and cuts tokens further — on this repo's own `crates/` at 0.17.0, 1,089,052 -> 828,683 bytes (**-23.9%**) and 515,005 -> 333,202 tokens (**-35.3%**, measured with `o200k_base`; not re-measured since). Use `hash` to diff two revisions' diagrams or line one up against `-t json`. Does not apply to `-t json`, whose ids are the identity `--from-graph` reads back; asking for it there warns rather than silently doing nothing |
 | `--locations` | off | Annotate each call with the file and line where it occurs. Mermaid and DOT keep one arrow per caller/callee pair and list every site on it (`-->\|"src/lib.rs:42,88"\|`, `label="src/lib.rs:42,88"`). A `via` tag stays in front (`std src/lib.rs:42`). A rolled-up arrow has no single site and keeps its `Nx` count, as does an edge from a synthetic caller. Does not apply to `-t json`, which already records `site_line` on every edge and the caller's file on the source callable; asking for it there warns rather than changing the document. `--rollup` measures its budget against this rendering |
-| `--filter` | (none) | Regex on qualified names; prefix `glob:` for glob |
+| `--filter` | (none) | Regex on qualified names; prefix `glob:` for glob. When it, or the `--exclude-*` flags after it, leaves no callable, a note on stderr says so (also under `-q`) and the exit status stays 0 |
 | `--path-from` | (none) | Start of one shortest call path. Requires `--path-to`; each selector must name one qualified name (several different names is an error listing them; copies of one name are one endpoint). Direction is real: `--path-from caller --path-to callee`. Its own query: conflicts with `--filter`, `-n`, `--max-paths`, `--since` and `--report-unreferenced`; `--exclude-*` applies before the walk and `--rollup` after. Reference edges and descriptor-only relations are not calls and are not walked. The output is one real call site per hop, in path order, preferring among the shortest routes the one whose weakest hop is strongest; chords, reverse/cycle edges and competing parallel sites are left out, and a zero-hop answer is the node alone with no self-loop. Works on `--from-graph` too, where a filtered document still warns it was filtered. No path means no path in *this* graph: empty output and a stderr note |
 | `--path-to` | (none) | End of the path started by `--path-from`. See it for the rest |
 | `--since` | (none) | Add functions touched by `git diff <revspec>` as filter seeds (e.g. `HEAD~5`, `main..HEAD`) |
@@ -1492,7 +1492,8 @@ different paths, or CI and a laptop, produce identical ids.
 Manifests above the root (`package.json`, `go.mod`, `Cargo.toml`, tsconfig,
 Deno and pubspec files) are read only up to the directory holding `.git`.
 A subdirectory scanned outside any repository is named by its own files
-alone. Inside the root, files that are ignored or symlinks are not read,
+alone; for a Rust crate a note on stderr then names the directory to scan
+instead. Inside the root, files that are ignored or symlinks are not read,
 except that these manifests are read when only a `.gitignore` names them.
 
 The same callable therefore keeps the same id across runs of the same
@@ -1687,7 +1688,8 @@ function each call site actually targets:
    index — including through import aliases (`use a::b::Engine as Motor`)
 4. **FFI linking** — detect `#[pyfunction]`, `#[wasm_bindgen]`,
    `#[napi]`, `@JNI`, `[DllImport]`, `extern "C"` and link across
-   language boundaries
+   language boundaries; a symbol Rust looks up by name in a loaded library
+   (`lib.get(b"f")`, `dlsym`) reaches every C-linkage definition of it
 5. **Descriptor linking** — `$ref` and shape-member edges for the
    interface languages (Smithy, Protobuf, GraphQL, OpenAPI, AsyncAPI)
 6. **Framework entry points** — recognise where control enters from

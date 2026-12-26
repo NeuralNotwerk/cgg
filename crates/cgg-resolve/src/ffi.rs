@@ -451,11 +451,11 @@ fn c_linkage_functions<'w>(
                 .c_linkage
                 .as_ref()
                 .is_some_and(|l| l.defined.contains(&d.start_byte));
-            if cpp
-                && !own
-                && !words.any(|w| macros.contains(w))
-                && !(d.qualified_name == name && declared.contains(name))
-            {
+            let c_linkage = !cpp
+                || own
+                || words.any(|w| macros.contains(w))
+                || (d.qualified_name == name && declared.contains(name));
+            if !c_linkage {
                 continue;
             }
             let id = by_name.get(name).into_iter().flatten().find(|(id, _)| {

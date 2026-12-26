@@ -67,8 +67,12 @@ const KEEPING: &[&str] = &[
     "ok_or_else",
     "read",
     "unwrap",
+    "unwrap_or_else",
     "with_context",
 ];
+
+/// Methods that hand what their receiver holds to a closure.
+const HANDING: &[&str] = &["and_then", "inspect", "map", "with"];
 
 /// Conversions of a symbol's name that keep it.
 const NAME_METHODS: &[&str] = &[
@@ -547,6 +551,14 @@ impl Pass {
                 Some((Bound::Param(_, _, Some(ty)) | Bound::Value(_, Some(ty)), at)) => {
                     self.is_library_type(ty, at)
                 }
+                Some((Bound::Param(closure, 0, None), at)) => closure
+                    .parent()
+                    .and_then(|args| field(args.parent()?, "function"))
+                    .filter(|f| {
+                        field(*f, "field").is_some_and(|m| HANDING.contains(&at.text(m)))
+                    })
+                    .and_then(|f| field(f, "value"))
+                    .is_some_and(|v| self.is_library(v, at, depth + 1)),
                 Some((Bound::Value(Some(v), None), at)) => {
                     self.is_library(v, at, depth + 1)
                 }
@@ -682,23 +694,28 @@ impl Pass {
         }
     }
 
-    /// Read what an invocation of a macro of this file expands to.
+    /// Read what an invocation of a macro of this file expands to, or the
+    /// arguments of another file's (`assert!(lib.get(b"f").is_ok())`).
     fn read_macro(&mut self, node: Node, frame: &Frame, site: Node, depth: u32) {
         if depth > 3 {
             return;
         }
-        let Some(expanded) = field(node, "macro")
-            .and_then(|m| self.macros.get(frame.text(m)))
-            .and_then(|def| {
-                let args = frame.text(token_tree(node)?);
-                let args = args.get(1..args.len().checked_sub(1)?)?;
-                super::rust_macro::expand(def, args)
-            })
-        else {
+        let args = token_tree(node).map_or("", |t| frame.text(t));
+        let Some(args) = args.get(1..args.len().saturating_sub(1)) else {
             return;
         };
-        // An expression, or statements.
-        let text = format!("fn expansion() {{ {expanded} }}");
+        let name = field(node, "macro").map_or("", |m| frame.text(m));
+        let text = match self.macros.get(name) {
+            // An expression, or statements.
+            Some(def) => match super::rust_macro::expand(def, args) {
+                Some(expanded) => format!("fn expansion() {{ {expanded} }}"),
+                None => return,
+            },
+            None if args.contains('"') && args.contains('(') => {
+                format!("fn expansion() {{ arguments({args}) }}")
+            }
+            None => return,
+        };
         let Some(tree) = parse(&text) else {
             return;
         };
@@ -980,6 +997,7 @@ mod tests {
             "fn f(l: &Library) { let l = HashMap::new(); l.get(b\"a\"); }",
             "fn f(l: &Library) { l.get(b\"a b\"); l.get(n()); l.path(b\"a\"); }",
             "struct A { l: Library } struct B { l: Map } impl B { fn f(&self) { self.l.get(b\"a\"); } }",
+            "fn f(m: M, l: Library) { assert!(m.get(\"a\").is_some()); m.map(|l| l.get(b\"a\")); }",
             "fn f(m: M) { let x: &u8 = m.get(b\"a\").unwrap(); }",
         ] {
             assert!(names(&format!("{USE}{body}")).is_empty(), "{body}");
