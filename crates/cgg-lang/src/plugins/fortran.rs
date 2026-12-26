@@ -1,5 +1,6 @@
 //! Fortran plugin — callable extraction.
 
+use super::fortran_names::Names;
 use crate::LanguagePlugin;
 use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::FileId};
 use std::path::Path;
@@ -47,10 +48,12 @@ impl LanguagePlugin for FortranPlugin {
             source,
             facts: &mut facts,
             module: String::new(),
-            closed_module: String::new(),
+            names: Names::new(source, ctx.reference_sites),
             ctx: *ctx,
         };
         w.walk(tree.root_node());
+        let names = w.names.facts;
+        facts.fortran = Some(Box::new(names));
         facts
     }
 }
@@ -110,8 +113,7 @@ struct FortranWalker<'a> {
     source: &'a [u8],
     facts: &'a mut FileFacts,
     module: String,
-    /// The module that ended last, which a submodule may name.
-    closed_module: String,
+    names: Names<'a>,
     /// The registrar-verb gate: ESMF/NUOPC hand a component's phase
     /// routines to the framework by name
     /// (`call NUOPC_CompSpecialize(m, specLabel=l, specRoutine=Advance)`).
@@ -135,43 +137,58 @@ impl<'a> FortranWalker<'a> {
             // The module's name holds up to its `end module`: a program unit
             // written after it is not one of its procedures.
             "module" => {
-                let outer = std::mem::take(&mut self.module);
+                let name = node
+                    .children(&mut node.walk())
+                    .find(|c| c.kind() == "module_statement")
+                    .and_then(|s| self.module_name(s))
+                    .unwrap_or_default();
+                let outer = std::mem::replace(&mut self.module, name.clone());
+                let scope = self.names.enter_module(node, &name);
                 self.walk_children(node);
-                self.closed_module = std::mem::replace(&mut self.module, outer);
+                self.names.leave(scope);
+                self.module = outer;
             }
-            // The procedures of a submodule of the module just before it
-            // are that module's.
+            // The procedures of a submodule are its module's.
             "submodule" => {
-                let ancestor = node
+                let scope = self.names.enter_submodule(node);
+                let of = node
                     .children(&mut node.walk())
                     .find(|c| c.kind() == "submodule_statement")
                     .and_then(|s| s.child_by_field_name("ancestor"))
+                    .and_then(|a| a.named_child(0).or(Some(a)))
                     .map(|a| self.text(a).trim().to_string())
                     .unwrap_or_default();
-                let module = if ancestor.eq_ignore_ascii_case(&self.closed_module) {
-                    self.closed_module.clone()
-                } else {
-                    String::new()
-                };
-                let outer = std::mem::replace(&mut self.module, module);
+                let outer = std::mem::replace(&mut self.module, of);
                 self.walk_children(node);
+                self.names.leave(scope);
                 self.module = outer;
             }
+            // Outside a `module` node: a module the grammar lost the
+            // beginning or the end of.
             "module_statement" => {
-                self.extract_module(node);
+                if node.parent().is_none_or(|p| p.kind() != "module")
+                    && let Some(name) = self.module_name(node)
+                {
+                    self.names.enter_module(node, &name);
+                    self.module = name;
+                }
                 self.walk_children(node);
             }
-            // Outside a `module` node: a module the grammar lost the
-            // beginning of.
-            "end_module_statement" => self.module.clear(),
+            "end_module_statement" => {
+                if node.parent().is_none_or(|p| p.kind() != "module") {
+                    self.names.leave_module();
+                    self.module.clear();
+                }
+            }
             "use_statement" => {
                 self.record_import(node);
+                self.names.use_statement(node);
                 self.walk_children(node);
             }
             // Match the enclosing form so the byte range covers the
             // body, not just the header line — needed for intra-file
             // edges to attribute call sites to their containing routine.
-            "function" | "subroutine" | "program" => {
+            "function" | "subroutine" | "program" | "module_procedure" => {
                 let from = self.facts.definitions.len();
                 self.record_callable(node);
                 // A body inside an `interface` block declares a routine
@@ -187,10 +204,57 @@ impl<'a> FortranWalker<'a> {
                     from,
                     in_interface,
                 );
+                if in_interface {
+                    for d in &mut self.facts.definitions[from..] {
+                        d.attributes.push(cgg_core::AMBIENT_DECLARATION.into());
+                    }
+                }
+                let scope = self.names.enter_procedure(node);
+                self.walk_children(node);
+                self.names.leave(scope);
+            }
+            "interface" => {
+                self.names.interface(node);
+                self.walk_children(node);
+            }
+            "block_construct" | "associate_statement" | "type_statement" => {
+                let scope = self.names.enter_block(node);
+                self.walk_children(node);
+                if let Some(outer) = scope {
+                    self.names.leave(outer);
+                }
+            }
+            "derived_type_definition" => {
+                self.names.derived_type(node);
+                let outer = self.names.set_in_type(true);
+                self.walk_children(node);
+                self.names.set_in_type(outer);
+            }
+            "variable_declaration" | "variable_modification" => {
+                self.names.variables(node);
+                self.walk_children(node);
+            }
+            "common_statement" => self.names.common(node),
+            "private_statement" | "public_statement" => self.names.access(node),
+            "include_statement" | "preproc_include" => self.names.includes(),
+            "entry_statement" => self.names.entry(node),
+            "pointer_association_statement" => {
+                self.names.pointer_assignment(node);
+                self.walk_children(node);
+            }
+            "assignment_statement"
+            | "math_expression"
+            | "relational_expression"
+            | "logical_expression"
+            | "concatenation_expression"
+            | "unary_expression" => {
+                self.names.operator(node);
                 self.walk_children(node);
             }
             "call_expression" | "subroutine_call" => {
-                self.record_call(node);
+                if self.names.call(node) {
+                    self.record_call(node);
+                }
                 self.walk_children(node);
             }
             _ => self.walk_children(node),
@@ -209,17 +273,12 @@ impl<'a> FortranWalker<'a> {
         }
     }
 
-    fn extract_module(&mut self, node: Node) {
-        // module name ... end module
-        // Find the name child
-        for i in 0..node.child_count() {
-            if let Some(child) = node.child(i as u32)
-                && child.kind() == "name"
-            {
-                self.module = self.text(child).to_string();
-                break;
-            }
-        }
+    /// The name a `module` statement gives.
+    fn module_name(&self, statement: Node) -> Option<String> {
+        statement
+            .children(&mut statement.walk())
+            .find(|c| c.kind() == "name")
+            .map(|n| self.text(n).to_string())
     }
 
     fn record_import(&mut self, node: Node) {
@@ -349,6 +408,7 @@ impl<'a> FortranWalker<'a> {
             "subroutine" => "subroutine_statement",
             "function" => "function_statement",
             "program" => "program_statement",
+            "module_procedure" => "module_procedure_statement",
             _ => return,
         };
         let header = node

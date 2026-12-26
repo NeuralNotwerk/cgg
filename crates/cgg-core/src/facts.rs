@@ -1893,6 +1893,10 @@ pub struct FileFacts {
     /// (`cgg_resolve::nix_sets`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nix: Option<Box<crate::NixFacts>>,
+    /// Fortran: the scopes, names and types of the file
+    /// (`cgg_resolve::fortran_names`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fortran: Option<Box<crate::FortranFacts>>,
     /// R: the package the file belongs to, read by the driver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r_package: Option<RPackage>,
@@ -3516,6 +3520,7 @@ impl FileFacts {
             lua: None,
             starlark: None,
             nix: None,
+            fortran: None,
             r_package: None,
             r: None,
             dep_receivers: HashMap::new(),
