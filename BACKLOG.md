@@ -5,7 +5,7 @@ Each bullet says only what is left; finished items are deleted, and their
 record is `CHANGELOG.md` and the git history. When an item ships, delete
 its bullet here and describe it in `CHANGELOG.md`.
 
-The last round (0.22.10, 2026-12-26, `integrate/02210`) worked through the
+The last round (0.22.11, 2026-12-26, `integrate/02211`) worked through the
 bugs of Clojure, Zig and Solidity; the ones before it took Perl, R and Julia
 (0.22.9), Haskell, F# and OCaml (0.22.8), Elixir, Lua and Erlang (0.22.7),
 Bash, SQL and Groovy (0.22.6), Ruby, Objective-C and PowerShell (0.22.5),
@@ -71,7 +71,8 @@ output, P1 or P2. New framework rows, new readers and other features wait.
 | 0.22.8 | Haskell, F#, OCaml (done) |
 | 0.22.9 | Perl, R, Julia (done) |
 | 0.22.10 | Clojure, Zig, Solidity (done) |
-| 0.22.11 | CMake, Nix, Starlark |
+| 0.22.11 | CMake, Nix, Starlark (done) |
+| 0.22.12 | Fortran, VHDL, Apex |
 | later | the other T3 and T4 languages, two or three at a time |
 
 A shared-code fix that also corrects another language ships with it. An
@@ -334,8 +335,8 @@ first touch.
   (`_build`, `.lake`, `zig-cache`, …) are not in the walker's deny list;
   Apex externals are 0% attributed (`System.debug` is `unattributed`); F# is
   not in `OVERLOAD_ARITY_LANGS`; Fortran,
-  Bash, PowerShell, Nix and CMake record no value references outside
-  registrar arguments.
+  Bash, PowerShell and CMake record no value references outside registrar
+  arguments.
 - **Class records are not extended for the new `super` walk.** The
   `class-bases` view refs that 0.19.1 reads for `super` in TS/JS, Dart
   and Swift do not feed `ClassDecl`, so `--dynamic-dispatch` fan-out for
@@ -2157,9 +2158,6 @@ Left for later releases:
 
 ### CMake
 
-- **Callbacks named as arguments.** In `plugins/cmake.rs` read
-  `cmake_language(CALL f)` (after `DEFER` options) as a call of `f`; record
-  `variable_watch(V f)` / `SET_DEPENDENCY_PROVIDER f` as values or roots.
 - **`cmake` detection misses most projects.** Add `detect_paths:
   &["CMakeLists.txt"]` and a test, so
   `find_package(Qt6|Python|GTest|CUDAToolkit)` trees are disclosed.
@@ -2171,20 +2169,51 @@ Left for later releases:
   `littlefs_create_partition_image`; xiaozhi-esp32 detection).
 - **Zephyr and vcpkg.** CMake-side `find_package(Zephyr)` detection (zmk is
   silent) and vcpkg `portfile.cmake` disclosure.
+- **A command passed on and called through a variable.** `apply(cb_a)` with
+  `cmake_language(CALL ${fn})` in `apply`, and `foreach(f a b)
+  cmake_language(CALL ${f})`, leave `cb_a` in the dead-code report. Read an
+  argument that names an in-tree command as a value where a dynamic `CALL`
+  exists in the tree. Rare: none of the 12 CMake repos measured does it with a
+  literal name.
+- **`.cmake.in` templates are not read.** A helper called only from a
+  `configure_file()` template is reported dead, and `include()` of the
+  generated file finds nothing. The reverse too: `config.h.cmake` and
+  `x.pc.cmake` are templates of other formats and are parsed as CMake (12 files
+  with parse errors in fujinet).
+- **A conditional replacement of a built-in is `high`.** `if(Q)
+  function(message) … endif()` then `message(a)`: the call may run the
+  built-in, so the edge should be `medium`.
+- **A definition under a condition inside a function hides the file's own.**
+  Bash too (`shell_defs::reached`): `function(outer) if(X) function(f)
+  endfunction() endif() f() endfunction()` beside a file-level `f` binds only
+  the inner one, at `high`; both are possible. Needs the conditions around the
+  call site, which references do not carry.
+- **Files included side by side that define one command** (`include(a.cmake)
+  include(b.cmake)`, both with `dup`) give two `medium` edges; the later one is
+  in force when neither include is conditional.
 
 ### Nix
 
 - **Import-free flakes are undetected.** Add `detect_paths: ["flake.nix"]` to
-  `nix` and read `imports = [ … ]` elements (paths, `<home-manager/nixos>`) as
-  import records, so `import inputs.nixpkgs {}` trees are seen.
+  `nix`. (`imports` paths are import records since 0.22.11.)
 - **`nix` can enumerate flake outputs.** Methods row: `outputs`, `overlay(s).*`,
   `nixosModule(s).*`, `homeManagerModules.*`, `darwinModules.*`,
   `flakeModules.*`, `apply`, `check`/`merge`; nested `overlays`.
-- **Module system.** Mint a file callable for a top-level lambda (modules,
-  `callPackage` packages, overlays) and read `imports`, `callPackage ./p.nix`,
-  `import ./m` as entries (mitchellh/nixos-config: 21 files, 2 callables).
 - **hercules-ci and colmena.** Rows for hercules-ci `herculesCI` and colmena
   `makeHive` hosts, after nested attribute names and the module-system item.
+- **A Nix function wrapped in a call has no callable.** `f = lib.makeOverridable
+  (x: x);` (also `lib.fix`, `lib.makeExtensible`): `f v` has no edge.
+- **Nix paths built from a literal are not followed.** `import (./. +
+  "/p/one.nix")` and `import "${self}/p/one.nix"` have no edge.
+- **A Nix `with lib.x;` names no set.** `with lib.my.strs; quote 1` has no edge
+  to the `quote` of `strs.nix`, though `lib.my.strs.quote 1` has.
+- **Nix option values are not followed.** `cfg.hook 1` does not reach the
+  function a module or test assigns to `programs.p.hook`. The two sites of
+  `cfg.extraPython3Packages` and `cfg.extraPackages` in home-manager were
+  `medium` guesses by name before 0.22.11.
+- **A refused Nix call is counted unresolved, not external.** `x.generate` where
+  `x = pkgs.formats.json { }` and the tree has some `generate` is nixpkgs' own:
+  367 such sites in home-manager.
 
 ### Starlark
 
@@ -2192,12 +2221,6 @@ Left for later releases:
   add registrars `rule`, `aspect`, `repository_rule`, `module_extension`,
   `macro`, `provider`…; a test rule for
   `unittest.make`/`analysistest.make`/`analysis_test`.
-- **Starlark `load` imports the whole file.** Every definition of the loaded
-  file becomes visible, not just the listed names; aliased names
-  (`h2 = "f"`) are lost. Bind the listed names under their local names.
-- **`@own-repo` labels are external.** A label naming the tree's own
-  repository by name (`@myrepo//pkg:f.bzl`) binds nothing; read the
-  repository's name from `MODULE.bazel`/`WORKSPACE`.
 - **`bazel` detection.** `detect_paths` `MODULE.bazel`, `WORKSPACE(.bazel)`,
   `BUILD.bazel`, `REPO.bazel` (not bare `BUILD`), missing `@rules_*` prefixes;
   make `+` a cut in `prefix_keys` (`@@rules_python+//…`).
@@ -2208,15 +2231,26 @@ Left for later releases:
   `get_schema` (779 of 1,095 findings on tidbyt/community); `handler=` arguments
   need capture.
 - **Kurtosis.** cli row with `detect_calls` `import_module` rooting `run`
-  (ethereum-package 378 -> 147), and make `import_module()` an import record.
-- **Starlark `load`ed name vs nested function.** A name brought in by `load()`
-  should beat a same-named function nested in another function of the calling
-  file.
+  (ethereum-package 378 -> 147, measured before 0.22.11), and make
+  `import_module()` an import record. Calls of a module's members bind since
+  0.22.11.
 - **APPS claim for `bazel`.** Add `~bazel` to lua-kong if it still detects the
   rule (re-run cgg on it to confirm).
 - **Tilt.** cli row (`ext://`), after the Tiltfile file-name fix.
 - **Drone, Copybara, envd, lucicfg, ytt.** Drone `.drone.star` entry node,
   Copybara transforms, envd and lucicfg rows, and a detect-only ytt gap row.
+- **Starlark repository mappings are not read.** `bazel_dep(name = "x",
+  repo_name = "y")`, `local_path_override` and `local_repository(name, path)`
+  say which directory a label's repository is; only `module(…)` and
+  `workspace(…)` names are read. Fixture: `examples/MODULE.bazel` with
+  `bazel_dep(name = "rules_x", repo_name = "rx")`, and `load("@rx//:defs.bzl",
+  "m")` there: `m()` has no edge.
+- **A Starlark function called only through a list built by `append`.** `L =
+  []; L.append(f); for g in L: g()` gives no edge.
+- **A Starlark parameter's default is not followed.** `def w(cb = f): cb()`
+  gives no edge to `f`.
+- **A Starlark function handed to another is not followed.**
+  `partial.call(partial.make(f, 1))` reaches `_call`, never `f`.
 
 ### Fortran
 

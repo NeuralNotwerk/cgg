@@ -8,6 +8,120 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.22.11] - 2026-12-26
+
+Bug fixes for CMake, Nix and Starlark, the eleventh of the patch releases that
+take one group of languages at a time. Nix files that are functions are
+callables and `import`, `callPackage` and `imports` reach them, Starlark calls
+follow loaded names and structs, and CMake calls follow nested includes and
+commands named as arguments. **Default graphs change in these languages, and
+so do some node ids** (see Compatibility).
+
+### Fixed
+
+- **CMake commands named as arguments are read.** `cmake_language(CALL f …)`,
+  the same after `DEFER` options (`DIRECTORY`, `ID`, `ID_VAR`), and the
+  commands in the literal text of `cmake_language(EVAL CODE …)` are calls.
+  `variable_watch(V f)` and `cmake_language(SET_DEPENDENCY_PROVIDER f …)` name
+  `f` as a value, so it is no longer reported dead. A name built from a
+  variable (`CALL ${f}`) is still not followed.
+- **A CMake file's includes are followed through the files they include.** A
+  nested `include(Module)`, `include(${CMAKE_CURRENT_LIST_DIR}/x.cmake)`,
+  `find_package()` or `add_subdirectory()` was not. Where several files of the
+  tree could be the one included, the one in or above the including directory
+  is taken, else the nearest copies, at `medium`; before, every copy was bound,
+  or, past the fan-out cap, an arbitrary one. In CMake's own tree 881 calls go
+  from `medium` to `high`.
+- **A CMake command that several projects of a tree define** is bound, from a
+  file that includes neither, to the one loaded together with that file. Four
+  or more definitions gave no edge before, and two or three gave one to each.
+- **A CMake command defined again in one file** is the later definition; the
+  arms of an `if()` stay alternatives at `medium`. A call inside a function had
+  an edge to every definition, also where the function defines its own. Inside
+  a command that replaces `f`, `_f()` is the `f` it replaced.
+- **A built-in CMake command that another project of the tree replaces**
+  (`function(message)`) is counted as the built-in in files that do not include
+  the replacement, not as unresolved: 11,926 sites in CMake's own tree.
+- **`find_package()`, `include()` and `add_subdirectory()` reach a command that
+  replaces them**, and `function("name")` defines `name`, without the quotes.
+- **A Nix name is what its scope binds.** A plain set's attributes are not in
+  scope of one another, only a `rec` set's and a `let`'s are; a parameter hides
+  a set of its name (`my: my.f 1`); a `with` gives only names that nothing else
+  binds. Each gave a wrong `high` edge before.
+- **Nix calls are followed through attribute sets**: `x.f` where `x` is an
+  imported file, `(import ./x.nix).f`, `a // b`, `inherit (x) f`,
+  `(s.f or null) v`, `s."f"`, dotted attributes, partial applications
+  (`inc = add 1`), `__functor` and the pipes `|>` and `<|`. `x.f` used to reach
+  an `f` of every imported file.
+- **More Nix functions are found**: those written in parentheses or after
+  `let … in`, `with …;`, `assert …;` or `if`.
+- **`lib.f`, `pkgs.x.f`, `config.lib.f` no longer match any function `f` of the
+  tree**, only one in the set or file the path names last
+  (`lib.hm.strings.quote`: `strings.nix`), at `medium`. `builtins.f` and an
+  overlay's `prev.f` never reach the file's own `f`.
+- **A Nix function used as a value** (`map f xs`, `inherit f;`,
+  `apply = f;`) is no longer reported dead.
+- **Starlark: a `load` brings only the names it lists.** Every function of
+  the loaded file was visible, and an alias (`load("//p:f.bzl", h2 = "f")`)
+  was lost. Each listed name is now known by its local name, and followed
+  through a file that loads it and binds it again (`f = _f`).
+- **Starlark: labels of the tree's own repository.** `@name//pkg:f.bzl` is a
+  file of the tree when the `module(name = …, repo_name = …)` or
+  `workspace(name = …)` above the loading file gives that name, and
+  `--externals` no longer lists it as a library. When another repository of
+  the tree has the name (an `examples/` workspace loading the rules around
+  it), the edge is `medium`.
+- **Starlark: a function nested in another function is called only from
+  inside it.** A loaded or file-level function of the same name is the callee
+  elsewhere.
+- **Starlark: calls through structs, tables and results.** `paths.join()`
+  reaches the function in `paths = struct(join = _join)`, from another file
+  too; so do a function's result (`sets.make().insert()`), an entry of a dict
+  or list (`HANDLERS[kind]()`, `medium`), a local holding a function,
+  `Info(…)` with `provider(init = _init)`, and a member of a Kurtosis
+  `import_module` file. These calls had no edge, or one to a function that
+  shared the member's name.
+- **Starlark: calls of built-in objects are not the tree's functions.**
+  `native.register_toolchains()`, `ctx.actions.run()` and `items.append()`
+  were matched by name to any function of the tree. A member of a value of
+  unknown type now reaches only functions that a struct, a provider or a
+  dict made with `dict(…)` or `.update(…)` holds under that name, at
+  `medium`.
+
+### Added
+
+- **A Nix file that is a function is a callable.** A module
+  (`{ config, lib, … }: { … }`), a package or an overlay had none, so its calls
+  had no caller. It is named after the file (`vim.nix`), a `default.nix` with
+  its directory (`git/default.nix`). `import ./m.nix` (applied or not, with any
+  arguments, also through a directory's `default.nix`),
+  `callPackage ./p.nix { }` and the paths in an `imports = [ … ]` or
+  `modules = [ … ]` list are edges to it, at `high`. A path put together at run
+  time (`./. + "/x.nix"`, `"${self}/x.nix"`) gives none. Dead-code reports
+  never list these files, since a flake or a configuration outside the tree may
+  load them.
+- **The paths of a Nix `imports` or `modules` list are import records.**
+
+### Performance
+
+PERFORMANCE_TBD
+
+### Compatibility
+
+- The default graph of trees with CMake code changes as above. The audit now
+  counts `include()`, `find_package()` and `add_subdirectory()` among the
+  built-in calls. The id of a CMake command defined with a quoted name changes.
+- Nix graphs gain the file callables and their edges: in 13 repositories
+  with Nix files 1 to 28 callables each, and 2,062 in home-manager's tree, whose
+  graph goes from 1,046 to 3,064 edges and takes about 20% more work to build.
+- A Nix function with a quoted name is named without the quotes, so its id
+  changes.
+- In JSON a file callable has the attribute `nix-file`, and a function only a
+  `let` holds has `nested-fn`.
+- The default graph changes for trees with Starlark files. bazel-skylib goes
+  from 279 to 1,480 edges, nearly all of them calls through its structs
+  (`asserts.equals`, `paths.join`). Edges matched by name alone are gone.
+
 ## [0.22.10] - 2026-12-26
 
 Bug fixes for Clojure, Zig and Solidity, the tenth of the patch releases that
