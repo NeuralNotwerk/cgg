@@ -22,10 +22,10 @@ change in these languages, and so do some node ids** (see Compatibility).
 - **Fortran names are looked up by scope.** A call goes to what its own
   scope, the scopes around it and their `use`d modules declare, with `only:`
   lists, renames (`a => b`), re-exports and private names read. A renamed
-  import had no edge, a name private to one module could bind it, and a call
-  of an internal procedure could reach another procedure's at `high`. A call
-  of an external procedure in another file (`call work()`, `external`) had no
-  edge.
+  import that another module passes on had no edge, a name private to one
+  module could bind it, and a call of an internal procedure could reach
+  another procedure's at `high`. A subroutine's call of an external procedure
+  in another file (`call work()`, `external`) had no edge.
 - **Fortran type-bound calls have edges.** `call x%m()` and `x%f(1)` go
   through the declared type of `x`, `extends`, overriding bindings,
   `pass`/`nopass` and `select type`. A `deferred` binding reaches the types
@@ -110,7 +110,34 @@ change in these languages, and so do some node ids** (see Compatibility).
 
 ### Performance
 
-PERFORMANCE_TBD
+Release comparison against v0.22.11 (`scripts/compare-release.py`, all 500
+corpus repos, one at a time, cgg on its default threads; 0.22.11's timings read
+from the cache, only 0.22.12 timed): **804.6 s → 747.5 s (−7.1%), median
+per-repo delta −5.1%**. That is a less busy machine, not a faster cgg: the 489
+repos whose results do not change read 784.5 s → 727.3 s (−7.3%). Two
+measurements that do not depend on when each version ran:
+
+- 53 repos with unchanged edge counts, both release builds started together at
+  `--jobs 1`: 267.8 s → 269.2 s of CPU time (+0.5%), median +0.6%.
+- Instructions executed by development builds of both versions, counted with
+  `valgrind --tool=cachegrind` at `--jobs 1`:
+
+| Repositories | Change per repository |
+| --- | --- |
+| Fortran: MOM6, fpm, stdlib, ABAQUS_PDALAC | +18.1%, +16.0%, +12.2%, +9.6% |
+| VHDL: dvb_fpga, UVVM, NEORV32, Microwatt | +9.8%, +8.9%, +8.2%, +1.6% |
+| Apex: apex-recipes, NPSP | +7.7%, +5.4% |
+| 6 of other languages: gson, scrapy, scala-play, kong, geany, bat | −1.0% to +0.6% |
+| 2 that looked slower in the timings above: KOReader, bewCloud | +0.6%, +0.2% |
+
+MOM6 and fpm do more work because they get 2.0 and 1.6 times the edges.
+
+11 repos change. Edges go from 14,965,292 to 14,966,053, callables from
+5,966,000 to 5,967,080 and unresolved calls from 6,603,586 to 6,566,061. Four
+repos have fewer edges: UVVM and dvb_fpga, where one edge to the overload
+meant replaces one to each, and NPSP and apex-recipes, where calls on platform
+values no longer reach the project's methods by name. Dead-code findings go
+from 1,485,363 to 1,481,809.
 
 ### Compatibility
 
