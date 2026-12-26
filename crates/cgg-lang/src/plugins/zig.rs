@@ -1412,17 +1412,7 @@ impl<'a> ZigWalker<'a> {
             return;
         };
         let at = node.end_byte() as u32;
-        // `const a, const b = pair();`
-        let words = node
-            .children(&mut node.walk())
-            .filter(|c| matches!(c.kind(), "const" | "var"))
-            .count();
-        if words > 1 {
-            for n in names {
-                let name = self.text(n).to_string();
-                self.unknown_local(&name, at);
-                self.env.push((name, None));
-            }
+        if self.bind_destructured(node, at) {
             return;
         }
         let name = self.text(*first).to_string();
@@ -1438,6 +1428,33 @@ impl<'a> ZigWalker<'a> {
             None => value.and_then(|v| self.expr(v)),
         };
         self.env.push((name, bound));
+    }
+
+    /// `const a, var b: *T = pair();`: each is of its own type, if written.
+    fn bind_destructured(&mut self, node: Node, at: u32) -> bool {
+        let parts = children(node);
+        let end = parts.iter().position(|c| c.kind() == "=");
+        let parts = &parts[..end.unwrap_or(parts.len())];
+        if !parts.iter().any(|c| c.kind() == ",") {
+            return false;
+        }
+        for part in parts.split(|c| c.kind() == ",") {
+            let declared =
+                matches!(part.first().map(|c| c.kind()), Some("const" | "var"));
+            let Some(name) = part.get(1).filter(|n| declared && n.kind() == "identifier")
+            else {
+                continue;
+            };
+            let name = self.text(*name).to_string();
+            let ty = part
+                .iter()
+                .position(|c| c.kind() == ":")
+                .and_then(|i| part.get(i + 1))
+                .and_then(|t| self.type_expr(*t));
+            self.unknown_local(&name, at);
+            self.env.push((name, ty));
+        }
+        true
     }
 
     /// `@import("x").Y`, `struct { … }`, `@This()`: a name the resolver
