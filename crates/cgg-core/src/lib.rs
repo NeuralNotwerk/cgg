@@ -60,8 +60,10 @@ pub use externals::{
 };
 pub use facts::{
     AMBIENT_DECLARATION, ARG_VAR_PREFIX, AccessorUse, AssocCallLocal,
-    AttributedContainer, BuiltField, CLOJURE_LETFN_ATTR, CLOJURE_MULTIMETHOD_ATTR,
-    CLOJURE_PROTOCOL_ATTR, CLOJURE_REEXPORT_KIND, CallAssign, ClassDecl, ClassFieldDecl,
+    AttributedContainer, BuiltField, CLOJURE_CLJ_BRANCH, CLOJURE_CLJS_BRANCH,
+    CLOJURE_EXCLUDE_KIND, CLOJURE_GEN_CLASS_ATTR, CLOJURE_GEN_CLASS_MAIN_ATTR,
+    CLOJURE_LETFN_ATTR, CLOJURE_MULTIMETHOD_ATTR, CLOJURE_PROTOCOL_ATTR,
+    CLOJURE_REEXPORT_KIND, CLOJURE_REFER_AS_KIND, CallAssign, ClassDecl, ClassFieldDecl,
     ClosureArg, Construction, CppMacroLine, CppPlace, CppScopeMacro, CppTyped, CppUsing,
     DEFAULT_EXPORT_ATTR, DEREF_SUFFIX, DISABLED_CODE, DYN_BEAN_PROPERTY, DYN_MEMBERS_OF,
     DYN_MODULE_LOADERS, DYN_NAME_PATTERN, DefRecord, DefVariant, DynUse, EntryName,

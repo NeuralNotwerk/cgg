@@ -1118,6 +1118,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             }
         }
         cgg_lang::plugins::clojure::settle_defn_macros(&mut clojure_facts);
+        cgg_lang::plugins::clojure::settle_forms(&mut clojure_facts);
     }
 
     // SQL: unquoted names ignore case, so a call spelled differently from

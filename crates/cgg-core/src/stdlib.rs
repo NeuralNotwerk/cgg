@@ -2491,7 +2491,17 @@ pub const CLOJURE_BINDING_FORMS: &[&str] = &[
     "if-some",
     "when-first",
     "dotimes",
+    // Reagent's `let` with a `finally`.
+    "with-let",
 ];
+
+/// Macros that define a named test (`(deftest name …)` of `clojure.test`
+/// and `cljs.test`, `(defspec name …)` of test.check).
+pub const CLOJURE_TEST_FORMS: &[&str] = &["deftest", "deftest-", "defspec"];
+
+/// The methods every Java class inherits that a subclass may override.
+pub const JAVA_OBJECT_METHODS: &[&str] =
+    &["toString", "equals", "hashCode", "clone", "finalize"];
 
 /// Clojure forms whose binding vector rebinds vars (`(binding [*out* w]
 /// …)`, `(with-redefs [f stub] …)`): each name is the var itself, never a

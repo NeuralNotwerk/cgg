@@ -1821,6 +1821,14 @@ pub fn link_file_in(
             // A Clojure `letfn` function is a candidate only inside its
             // form (WS37).
             .filter(|(_, d)| clojure_letfn_visible(facts, d, rref.site_byte))
+            // Nor is a var of another namespace the file declares.
+            .filter(|(_, d)| {
+                facts.language != "clojure"
+                    || enclosing.is_none_or(|i| {
+                        crate::clojure_ns::namespace(&facts.definitions[i].qualified_name)
+                            == crate::clojure_ns::namespace(&d.qualified_name)
+                    })
+            })
             .filter(|(_, d)| {
                 !lua_file || !d.attributes.iter().any(|a| a == cgg_core::LUA_KEYED_ATTR)
             })
@@ -3608,23 +3616,33 @@ pub fn link_file_in(
                 } else {
                     reachable
                 };
+                // Clojure's branches are platforms: the caller's own is the
+                // one compiled with it.
+                let certain = facts.language == "clojure"
+                    && targets.len() == 1
+                    && caller.is_some_and(|c| !c.preproc_branches.is_empty());
                 for cand_idx in &targets {
                     out.edges.push(CallEdge {
                         src: src_id,
                         dst: def_ids[&(facts.file, *cand_idx)],
                         site_line: rref.site_line,
                         site_byte: rref.site_byte,
-                        confidence: Confidence::Medium,
+                        confidence: if certain {
+                            Confidence::High
+                        } else {
+                            Confidence::Medium
+                        },
                         via: Via::Direct,
                         resolver: resolver_id.clone(),
                         weight: 1,
-                        uncertain: Some(Uncertainty::Preprocessor),
+                        uncertain: (!certain).then_some(Uncertainty::Preprocessor),
                     });
                 }
             }
             // Bash: the arms of an `if` or `case` define one function
             // each its own way (`shell_defs`); any may be in force.
-            _ if facts.language == "bash"
+            // Clojure: the same under an `if`, or a later redefinition.
+            _ if matches!(facts.language.as_str(), "bash" | "clojure")
                 && candidates.len() <= fanout_cap
                 && (src.is_some() || module_src.is_some()) =>
             {
@@ -3748,7 +3766,7 @@ fn clojure_letfn_visible(facts: &FileFacts, d: &DefRecord, site: u32) -> bool {
 /// Languages whose same-file same-named definitions may be preprocessor
 /// alternatives (WS36). C++ is not listed: it binds a same-named set as
 /// an overload set already ([`binds_same_name_set`]).
-const PREPROC_ALTERNATIVE_LANGS: &[&str] = &["c", "objc"];
+const PREPROC_ALTERNATIVE_LANGS: &[&str] = &["c", "objc", "clojure"];
 
 /// Whether no two of `candidates` can be compiled together: each pair sits
 /// in different branches of one preprocessor chain
