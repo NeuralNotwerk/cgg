@@ -90,9 +90,11 @@ pub use facts::{
     RubyFacts, RubyIvar, RubyLevel, RubyMethod, RubyMixin, RubyType, SQL_TRIGGER_ATTR,
     STRING_REF_HINT, ScopedType, TestRole, TsHiding, TsMemberKind, TsScope,
     TsScopeMember, TypeSpan, UnifiedDecl, UnreachableRegion, VALUE_REF_HINT,
-    VHDL_ARCHITECTURE_ATTR, VHDL_PROCESS_ATTR, ValueCopy, VhdlAlias, VhdlArg, VhdlBare, VhdlCall, VhdlExpr, VhdlFacts, VhdlObject, VhdlParam, VhdlPart, VhdlSite, VhdlSubprogram, VhdlText, VhdlType, VhdlTypeDef, VhdlUse,
-    ViewRef, Vis, VuexCall, VuexFacts, VuexOn, ZigSite, ZigValue, first_template_arg,
-    is_declaration_file, last_scope_segment, looks_like_type_name, template_pointee,
+    VHDL_ARCHITECTURE_ATTR, VHDL_PROCESS_ATTR, ValueCopy, VhdlAlias, VhdlArg, VhdlBare,
+    VhdlCall, VhdlExpr, VhdlFacts, VhdlObject, VhdlParam, VhdlPart, VhdlSite,
+    VhdlSubprogram, VhdlText, VhdlType, VhdlTypeDef, VhdlUse, ViewRef, Vis, VuexCall,
+    VuexFacts, VuexOn, ZigSite, ZigValue, first_template_arg, is_declaration_file,
+    last_scope_segment, looks_like_type_name, template_pointee,
 };
 pub use frameworks::{
     EntryShape, FRAMEWORK_ENTRY_DISCLAIMER, FRAMEWORK_ENTRY_SENTINEL, FrameworkCoverage,

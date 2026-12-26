@@ -3085,7 +3085,8 @@ pub struct VhdlFacts {
     pub blocks: Vec<(u32, u32)>,
     /// Names of the packages declared here, with or without a body.
     pub packages: Vec<String>,
-    /// `(package, subprogram)` each package declaration makes visible.
+    /// `(package, subprogram)` each package declaration makes visible, and
+    /// `(package, "")` for a package declaration that parsed.
     pub exports: Vec<(String, String)>,
     /// `package p is new work.gp …`: `(p, gp)`.
     pub instances: Vec<(String, String)>,
@@ -3151,9 +3152,7 @@ pub enum VhdlExpr {
 }
 
 /// The characters of a string literal, least restrictive first.
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum VhdlText {
     /// `0` and `1` only, or none.
     Bits,

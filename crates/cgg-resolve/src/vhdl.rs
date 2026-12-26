@@ -30,9 +30,11 @@ use cgg_core::audit::{AuditUnresolvedCall, UnresolvedReason};
 use cgg_core::graph::{CallEdge, Confidence, Uncertainty, Via};
 use cgg_core::ids::{CallableId, FileId, ResolverId};
 use cgg_core::{
-    FileFacts, VhdlArg, VhdlExpr, VhdlFacts, VhdlParam, VhdlPart, VhdlSite,
-    VhdlTypeDef, VhdlUse,
+    FileFacts, VhdlArg, VhdlExpr, VhdlFacts, VhdlParam, VhdlPart, VhdlSite, VhdlTypeDef,
+    VhdlUse,
 };
+
+use rustc_hash::FxHashMap;
 
 use crate::cross_file::{CrossFileOutput, enclosing_callable_id};
 use crate::vhdl_types::{Fit, Place, Ty};
@@ -119,6 +121,24 @@ pub(crate) fn plain_path(parts: &[VhdlPart]) -> Option<String> {
     ids.map(|i| i.join("."))
 }
 
+/// Everything a region declares under one name.
+#[derive(Default)]
+pub(crate) struct Declared<'a> {
+    subprograms: Vec<u32>,
+    objects: Vec<Object<'a>>,
+    pub(crate) types: Vec<u32>,
+    /// The types that have it as an enumeration literal.
+    literals: Vec<u32>,
+}
+
+/// Where a name is declared.
+#[derive(Default)]
+struct Declarations<'a> {
+    regions: FxHashMap<&'a str, Declared<'a>>,
+    /// The packages among `regions`.
+    packages: Vec<&'a str>,
+}
+
 pub(crate) struct TypeDecl<'a> {
     pub(crate) file: FileId,
     pub(crate) region: &'a str,
@@ -149,16 +169,10 @@ pub(crate) struct VhdlUnits<'a> {
     pub(crate) subprograms: Vec<Subprogram<'a>>,
     /// Of each of `subprograms`.
     pub(crate) signatures: Vec<Signature>,
-    /// By region, then name.
-    by_name: HashMap<&'a str, HashMap<&'a str, Vec<u32>>>,
+    names: FxHashMap<&'a str, Declarations<'a>>,
     /// Names of the functions that need no argument.
     without_arguments: HashSet<&'a str>,
-    /// Region → what it declares that is no subprogram.
-    objects: HashMap<&'a str, HashMap<&'a str, Vec<Object<'a>>>>,
     pub(crate) types: Vec<TypeDecl<'a>>,
-    pub(crate) type_index: HashMap<&'a str, HashMap<&'a str, Vec<u32>>>,
-    /// Region → enumeration literal → the types that declare it.
-    literals: HashMap<&'a str, HashMap<&'a str, Vec<u32>>>,
     /// Symbols the tree defines as operators.
     pub(crate) operators: HashSet<&'a str>,
     /// File and design unit → the packages whose names are visible there,
@@ -268,18 +282,13 @@ impl<'a> VhdlUnits<'a> {
                 }
             }
             for o in &unit.objects {
-                ix.objects
-                    .entry(&o.region)
-                    .or_default()
-                    .entry(&o.name)
-                    .or_default()
-                    .push(Object {
-                        file: f.file,
-                        ty: &o.ty,
-                        source: o.source.as_deref(),
-                        inside: block(o.inside),
-                        private: o.private,
-                    });
+                ix.declare(&o.region, &o.name).objects.push(Object {
+                    file: f.file,
+                    ty: &o.ty,
+                    source: o.source.as_deref(),
+                    inside: block(o.inside),
+                    private: o.private,
+                });
             }
             for t in &unit.types {
                 let i = ix.types.len() as u32;
@@ -289,16 +298,15 @@ impl<'a> VhdlUnits<'a> {
                     name: &t.name,
                     def: &t.def,
                 });
-                let region = ix.type_index.entry(&t.region).or_default();
-                region.entry(&t.name).or_default().push(i);
+                ix.declare(&t.region, &t.name).types.push(i);
                 if let VhdlTypeDef::Enum(literals) = &t.def {
-                    let region = ix.literals.entry(&t.region).or_default();
                     for l in literals.iter().filter(|l| !l.starts_with('\'')) {
-                        region.entry(l).or_default().push(i);
+                        ix.declare(&t.region, l).literals.push(i);
                     }
                 }
             }
-            ix.operators.extend(unit.operators.iter().map(String::as_str));
+            ix.operators
+                .extend(unit.operators.iter().map(String::as_str));
             ix.packages.extend(unit.packages.iter().map(String::as_str));
             for (package, name) in &unit.exports {
                 ix.exports.entry(package).or_default().insert(name);
@@ -328,11 +336,13 @@ impl<'a> VhdlUnits<'a> {
             ix.libraries.remove(l);
         }
         ix.libraries.insert("work");
+        ix.index_packages();
         ix.see(facts);
         ix.signatures = (0..ix.subprograms.len())
             .map(|i| ix.signature(&ix.subprograms[i]))
             .collect();
         ix.name_aliases();
+        ix.index_packages();
         ix
     }
 
@@ -340,12 +350,26 @@ impl<'a> VhdlUnits<'a> {
         if s.returns.is_some() && s.params.iter().all(|p| p.default) {
             self.without_arguments.insert(name);
         }
-        let region = self.by_name.entry(s.region).or_default();
-        region
-            .entry(name)
-            .or_default()
-            .push(self.subprograms.len() as u32);
+        let i = self.subprograms.len() as u32;
+        self.declare(s.region, name).subprograms.push(i);
         self.subprograms.push(s);
+    }
+
+    fn declare(&mut self, region: &'a str, name: &'a str) -> &mut Declared<'a> {
+        let all = self.names.entry(name).or_default();
+        all.regions.entry(region).or_default()
+    }
+
+    pub(crate) fn declared(&self, region: &str, name: &str) -> Option<&Declared<'a>> {
+        self.names.get(name)?.regions.get(region)
+    }
+
+    fn index_packages(&mut self) {
+        for d in self.names.values_mut() {
+            let regions = d.regions.keys().copied();
+            d.packages = regions.filter(|r| self.packages.contains(r)).collect();
+            d.packages.sort_unstable();
+        }
     }
 
     /// `alias p is work.pkg;` names a package, not an object.
@@ -360,11 +384,11 @@ impl<'a> VhdlUnits<'a> {
                 };
                 if self.packages.contains(package.as_str())
                     && let Some(named) = self
-                        .objects
-                        .get_mut(o.region.as_str())
-                        .and_then(|m| m.get_mut(o.name.as_str()))
+                        .names
+                        .get_mut(o.name.as_str())
+                        .and_then(|m| m.regions.get_mut(o.region.as_str()))
                 {
-                    named.retain(|n| n.source != o.source.as_deref());
+                    named.objects.retain(|n| n.source != o.source.as_deref());
                     self.instances.entry(&o.name).or_insert(package);
                 }
             }
@@ -479,7 +503,11 @@ impl<'a> VhdlUnits<'a> {
 
     /// Of `files`, those `here` can mean: itself, else the ones sharing the
     /// longest directory path with it.
-    pub(crate) fn nearest(&self, here: FileId, files: BTreeSet<FileId>) -> BTreeSet<FileId> {
+    pub(crate) fn nearest(
+        &self,
+        here: FileId,
+        files: BTreeSet<FileId>,
+    ) -> BTreeSet<FileId> {
         if files.len() < 2 {
             return files;
         }
@@ -550,13 +578,25 @@ impl<'a> VhdlUnits<'a> {
         name: &'u str,
     ) -> impl Iterator<Item = &'a str> + use<'a, 'u> {
         let head = region.split('.').next().unwrap_or(region);
-        self.visible
-            .get(&(file, head))
-            .or_else(|| self.visible.get(&(file, "")))
-            .into_iter()
-            .flatten()
-            .filter(move |(_, only)| only.is_none_or(|n| n == name))
-            .map(|(p, _)| *p)
+        let declaring = self
+            .names
+            .get(name)
+            .map(|d| d.packages.as_slice())
+            .filter(|p| !p.is_empty())
+            .unwrap_or_default();
+        let visible = (!declaring.is_empty())
+            .then(|| {
+                self.visible
+                    .get(&(file, head))
+                    .or_else(|| self.visible.get(&(file, "")))
+            })
+            .flatten();
+        declaring.iter().copied().filter(move |d| {
+            visible
+                .into_iter()
+                .flatten()
+                .any(|(p, only)| p == d && only.is_none_or(|n| n == name))
+        })
     }
 
     /// The object `name` of `region`, seen from `file`.
@@ -566,8 +606,7 @@ impl<'a> VhdlUnits<'a> {
         region: &str,
         name: &str,
     ) -> Option<&Object<'a>> {
-        let all = self.objects.get(region)?.get(name)?;
-        self.choose(file, all.iter().collect())
+        self.choose(file, self.declared(region, name)?.objects.iter().collect())
     }
 
     /// The one of `all` that is nearest, if they do not differ.
@@ -585,7 +624,11 @@ impl<'a> VhdlUnits<'a> {
         }
         let first = *all.first()?;
         let same = |o: &&Object| o.ty == first.ty && o.source == first.source;
-        Some(if all.iter().all(same) { first } else { &UNKNOWN })
+        Some(if all.iter().all(same) {
+            first
+        } else {
+            &UNKNOWN
+        })
     }
 
     /// Add what `region`, `distance` regions out or a package seen from
@@ -601,13 +644,10 @@ impl<'a> VhdlUnits<'a> {
         let seen = |file: FileId, inside: Option<(u32, u32)>| {
             inside.is_none_or(|(a, b)| file == at.file && a <= at.byte && at.byte < b)
         };
-        for i in self
-            .by_name
-            .get(region)
-            .and_then(|m| m.get(name))
-            .into_iter()
-            .flatten()
-        {
+        let Some(declared) = self.declared(region, name) else {
+            return false;
+        };
+        for i in &declared.subprograms {
             let s = &self.subprograms[*i as usize];
             if seen(s.file, s.inside) {
                 let width = s.inside.map_or(u32::MAX, |(a, b)| b - a);
@@ -617,24 +657,15 @@ impl<'a> VhdlUnits<'a> {
                 });
             }
         }
-        for i in self
-            .literals
-            .get(region)
-            .and_then(|m| m.get(name))
-            .into_iter()
-            .flatten()
-        {
+        for i in &declared.literals {
             let t = Ty::Tree(*i);
             if !out.literals.iter().any(|l| self.same(*l, t)) {
                 out.literals.push(t);
             }
         }
-        let objects: Vec<&Object> = self
+        let objects: Vec<&Object> = declared
             .objects
-            .get(region)
-            .and_then(|m| m.get(name))
-            .into_iter()
-            .flatten()
+            .iter()
             .filter(|o| seen(o.file, o.inside) && !(outside && o.private))
             .collect();
         let Some(o) = self.choose(at.file, objects) else {
@@ -686,10 +717,10 @@ impl<'a> VhdlUnits<'a> {
     ) -> Lookup<'a, 'u> {
         let mut out = Lookup::default();
         let region = self
-            .by_name
-            .get_key_value(region)
-            .map(|(k, _)| *k)
-            .or_else(|| self.objects.get_key_value(region).map(|(k, _)| *k));
+            .names
+            .get(name)
+            .and_then(|d| d.regions.get_key_value(region))
+            .map(|(k, _)| *k);
         if let Some(region) = region {
             let outside = !outward(at.region).any(|r| r == region);
             self.look(at, region, (0, outside), name, &mut out);
@@ -727,9 +758,9 @@ impl<'a> VhdlUnits<'a> {
             required <= args.len()
                 && args.len() <= s.params.len()
                 && args.iter().all(|a| {
-                    a.formal
-                        .as_ref()
-                        .is_none_or(|f| f.is_empty() || s.params.iter().any(|p| p.name == *f))
+                    a.formal.as_ref().is_none_or(|f| {
+                        f.is_empty() || s.params.iter().any(|p| p.name == *f)
+                    })
                 })
         };
         let indexed = |s: &Subprogram| {
@@ -749,7 +780,8 @@ impl<'a> VhdlUnits<'a> {
         }
         // A copy of a unit in another file is another unit.
         if out.fits.len() > 1 {
-            let regions: BTreeSet<&str> = out.fits.iter().map(|c| sub(c).region).collect();
+            let regions: BTreeSet<&str> =
+                out.fits.iter().map(|c| sub(c).region).collect();
             for r in regions {
                 let mine = |c: &Candidate| sub(c).region == r;
                 let files: BTreeSet<FileId> = out
@@ -787,7 +819,8 @@ impl<'a> VhdlUnits<'a> {
                         Some(f) => s.params.iter().position(|p| p.name == f),
                         None => Some(i),
                     };
-                    let to = param.and_then(|p| signature.params.get(p).copied().flatten());
+                    let to =
+                        param.and_then(|p| signature.params.get(p).copied().flatten());
                     if let VhdlExpr::Aggregate(items) = &a.value {
                         return self.aggregate_fits(at, items, to, depth);
                     }
@@ -831,12 +864,14 @@ impl<'a> VhdlUnits<'a> {
         let (x, y) = (&self.subprograms[a as usize], &self.subprograms[b as usize]);
         let types = |i: u32| &self.signatures[i as usize].params;
         x.params.len() == y.params.len()
-            && x.params.iter().zip(y.params).enumerate().all(|(i, (p, q))| {
-                match (types(a)[i], types(b)[i]) {
+            && x.params
+                .iter()
+                .zip(y.params)
+                .enumerate()
+                .all(|(i, (p, q))| match (types(a)[i], types(b)[i]) {
                     (Some(s), Some(t)) => self.same(s, t),
                     _ => last(p) == last(q),
-                }
-            })
+                })
     }
 
     /// The use clauses in force in `file`, with those of the entity the
@@ -924,7 +959,8 @@ impl<'a> VhdlUnits<'a> {
         if args.is_empty() && function && !found.literals.is_empty() {
             return Found::Nothing;
         }
-        let kept = self.narrow(at, &found.subprograms, Some(args), (function, standard), 0);
+        let kept =
+            self.narrow(at, &found.subprograms, Some(args), (function, standard), 0);
         if kept.none_fits && standard {
             return Found::Nothing;
         }
@@ -956,9 +992,8 @@ impl<'a> VhdlUnits<'a> {
             .types
             .iter()
             .filter(|t| t.name == ty && *t.def == VhdlTypeDef::Protected)
-            .filter_map(|t| self.by_name.get(format!("{}.{ty}", t.region).as_str()))
-            .filter_map(|m| m.get(name))
-            .flatten()
+            .filter_map(|t| self.declared(&format!("{}.{ty}", t.region), name))
+            .flat_map(|d| &d.subprograms)
             .map(|of| Candidate {
                 of: *of,
                 level: (0, 0),
@@ -1236,7 +1271,14 @@ pub(crate) fn resolve_file(
                     site,
                     Some(VhdlSite::Predefined | VhdlSite::PredefinedProcedure)
                 );
-                ix.call(&at, receiver, &r.name, args, (function, standard), fanout_cap)
+                ix.call(
+                    &at,
+                    receiver,
+                    &r.name,
+                    args,
+                    (function, standard),
+                    fanout_cap,
+                )
             }
         };
         if matches!(found, Found::Nothing)

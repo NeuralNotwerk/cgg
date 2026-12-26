@@ -12,6 +12,7 @@ readme      = "README.md"
 categories  = { workspace = true }
 
 [dependencies]
+rustc-hash = { workspace = true }
 cgg-core  = { workspace = true }
 rayon     = { workspace = true }
 cgg-lang  = { workspace = true }

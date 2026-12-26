@@ -104,10 +104,13 @@ pub(crate) fn standard_function(name: &str) -> Option<&'static str> {
         "to_integer" | "conv_integer" => "integer",
         "to_unsigned" | "conv_unsigned" => "unsigned",
         "to_signed" | "conv_signed" => "signed",
-        "to_stdlogicvector" | "to_stdulogicvector" | "to_std_logic_vector"
-        | "to_std_ulogic_vector" | "to_slv" | "to_sulv" | "conv_std_logic_vector" => {
-            "std_ulogic_vector"
-        }
+        "to_stdlogicvector"
+        | "to_stdulogicvector"
+        | "to_std_logic_vector"
+        | "to_std_ulogic_vector"
+        | "to_slv"
+        | "to_sulv"
+        | "conv_std_logic_vector" => "std_ulogic_vector",
         "to_bitvector" | "to_bit_vector" | "to_bv" => "bit_vector",
         "to_bit" => "bit",
         "to_stdulogic" => "std_ulogic",
@@ -199,7 +202,11 @@ impl<'a> VhdlUnits<'a> {
         name: &str,
         depth: u32,
     ) -> Option<Option<Ty>> {
-        let Some(all) = self.type_index.get(region).and_then(|m| m.get(name)) else {
+        let Some(all) = self
+            .declared(region, name)
+            .map(|d| &d.types)
+            .filter(|t| !t.is_empty())
+        else {
             // `alias t is p.t;`.
             let o = self.object_in(file, region, name)?;
             let Some(VhdlExpr::Name(parts)) = o.source else {
@@ -344,7 +351,8 @@ impl<'a> VhdlUnits<'a> {
                 "=" | "/=" | "<" | "<=" | ">" | ">=" => Ty::Std("boolean"),
                 op => {
                     let a = one(self.eval(at, &x.0, depth))?;
-                    if matches!(op, "**" | "sll" | "srl" | "sla" | "sra" | "rol" | "ror") {
+                    if matches!(op, "**" | "sll" | "srl" | "sla" | "sra" | "rol" | "ror")
+                    {
                         return Some(vec![a]);
                     }
                     let b = one(self.eval(at, &x.1, depth))?;
@@ -366,8 +374,12 @@ impl<'a> VhdlUnits<'a> {
             Ty::Char(c) => text_of(c) == VhdlText::Any,
             _ => false,
         };
-        let literal =
-            |t| matches!(t, Ty::Std("character" | "string") | Ty::Text(_) | Ty::Char(_));
+        let literal = |t| {
+            matches!(
+                t,
+                Ty::Std("character" | "string") | Ty::Text(_) | Ty::Char(_)
+            )
+        };
         if string(a) && (string(b) || literal(b)) || string(b) && literal(a) {
             return Some(Ty::Message);
         }
@@ -392,11 +404,17 @@ impl<'a> VhdlUnits<'a> {
             matches!(
                 t,
                 Ty::Std(
-                    "std_ulogic_vector" | "unsigned" | "signed" | "bit_vector" | "ufixed" | "sfixed"
+                    "std_ulogic_vector"
+                        | "unsigned"
+                        | "signed"
+                        | "bit_vector"
+                        | "ufixed"
+                        | "sfixed"
                 )
             )
         };
-        let number = |t| matches!(t, Ty::Integer | Ty::Real | Ty::Std("integer" | "real"));
+        let number =
+            |t| matches!(t, Ty::Integer | Ty::Real | Ty::Std("integer" | "real"));
         if self.same(a, b) {
             return match a {
                 Ty::Std("time") if op == "/" => Some(Ty::Integer),
@@ -408,16 +426,16 @@ impl<'a> VhdlUnits<'a> {
             // `x` is a literal, or what a vector is combined with.
             let of_y = match x {
                 Ty::Integer | Ty::Real | Ty::Char(_) | Ty::Text(_) => {
-                    matches!(y, Ty::Std(_) | Ty::Tree(_)) && self.fits(x, Some(y)) == Fit::Yes
+                    matches!(y, Ty::Std(_) | Ty::Tree(_))
+                        && self.fits(x, Some(y)) == Fit::Yes
                 }
                 _ => false,
             };
             let with = vector(y)
                 && (matches!(x, Ty::Std("std_ulogic") | Ty::Char(_))
                     || !logical && matches!(x, Ty::Integer | Ty::Std("integer")));
-            let scaled = y == Ty::Std("time")
-                && number(x)
-                && (op == "*" || op == "/" && x == b);
+            let scaled =
+                y == Ty::Std("time") && number(x) && (op == "*" || op == "/" && x == b);
             if of_y || with || scaled {
                 return Some(y);
             }
@@ -513,7 +531,9 @@ impl<'a> VhdlUnits<'a> {
             } else if let (Some(p), Some(n)) = (self.package(name), id(1)) {
                 (name, next) = (n, 2);
                 found = self.lookup_in(at, p, name);
-            } else if let (Some(p), Some(n)) = (id(1).and_then(|p| self.package(p)), id(2)) {
+            } else if let (Some(p), Some(n)) =
+                (id(1).and_then(|p| self.package(p)), id(2))
+            {
                 (name, next) = (n, 3);
                 found = self.lookup_in(at, p, name);
             }
@@ -565,7 +585,11 @@ impl<'a> VhdlUnits<'a> {
                         next += 1;
                     }
                     if matches!(a.as_str(), "base" | "subtype" | "element") {
-                        let t = if a == "element" { self.element(t, 1) } else { Some(t) };
+                        let t = if a == "element" {
+                            self.element(t, 1)
+                        } else {
+                            Some(t)
+                        };
                         read = Read {
                             types: t.map(|t| vec![t]),
                             mark: true,
@@ -593,9 +617,8 @@ impl<'a> VhdlUnits<'a> {
     ) -> Read {
         if let Some((o, region)) = found.object {
             if let Some(t) = self
-                .type_index
-                .get(region)
-                .is_some_and(|m| m.contains_key(name))
+                .declared(region, name)
+                .is_some_and(|d| !d.types.is_empty())
                 .then(|| self.type_in(o.file, region, name, depth).flatten())
             {
                 return Read {
@@ -652,7 +675,9 @@ impl<'a> VhdlUnits<'a> {
             add(Ty::Std(t));
         }
         if types.is_empty() {
-            if found.is_empty() && let Some(t) = standard_type(name) {
+            if found.is_empty()
+                && let Some(t) = standard_type(name)
+            {
                 return Read {
                     types: Some(vec![Ty::Std(t)]),
                     mark: true,

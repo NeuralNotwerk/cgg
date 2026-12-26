@@ -22,7 +22,7 @@ use cgg_core::{
     VhdlBare, VhdlCall, VhdlExpr, VhdlFacts, VhdlObject, VhdlParam, VhdlPart, VhdlSite,
     VhdlSubprogram, VhdlText, VhdlType, VhdlTypeDef, VhdlUse, ids::FileId,
 };
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::Path;
 use tree_sitter::{Node, Tree};
 
@@ -55,7 +55,7 @@ impl LanguagePlugin for VhdlPlugin {
             unit: VhdlFacts::default(),
             scope: Vec::new(),
             region: String::new(),
-            declared: HashMap::new(),
+            declared: FxHashMap::default(),
             block: 0,
             choice: false,
             package_declaration: false,
@@ -77,7 +77,7 @@ struct VhdlWalker<'a> {
     /// The same, joined and in lower case.
     region: String,
     /// The objects and types each region has declared so far.
-    declared: HashMap<String, HashSet<String>>,
+    declared: FxHashMap<String, FxHashSet<String>>,
     /// The innermost block, generate statement or loop: see
     /// [`VhdlFacts::blocks`].
     block: u32,
@@ -286,7 +286,13 @@ impl<'a> VhdlWalker<'a> {
             }
             "package_declaration" | "package_definition" => {
                 if let Some(name) = self.field_text(node, "package") {
-                    self.unit.packages.push(name.to_ascii_lowercase());
+                    let package = name.to_ascii_lowercase();
+                    if node.kind() == "package_declaration" && !node.has_error() {
+                        // What its body adds is private, also when it
+                        // declares no subprogram at all.
+                        self.unit.exports.push((package.clone(), String::new()));
+                    }
+                    self.unit.packages.push(package);
                     let around = (self.package_declaration, self.package_body);
                     self.package_declaration = node.kind() == "package_declaration";
                     self.package_body = !self.package_declaration;
@@ -465,9 +471,8 @@ impl<'a> VhdlWalker<'a> {
                         Some(t) if subprogram => self.alias(id, t),
                         _ => {
                             let ty = self.subtype(node);
-                            let source = target
-                                .filter(|_| ty.is_empty())
-                                .map(|t| self.expr(t, 0));
+                            let source =
+                                target.filter(|_| ty.is_empty()).map(|t| self.expr(t, 0));
                             let name = self.lower(id);
                             self.object(name, ty, source);
                         }
@@ -662,10 +667,12 @@ impl<'a> VhdlWalker<'a> {
     }
 
     fn object(&mut self, name: String, ty: String, source: Option<VhdlExpr>) {
-        self.declared
-            .entry(self.region.clone())
-            .or_default()
-            .insert(name.clone());
+        if let Some(d) = self.declared.get_mut(&self.region) {
+            d.insert(name.clone());
+        } else {
+            let first = FxHashSet::from_iter([name.clone()]);
+            self.declared.insert(self.region.clone(), first);
+        }
         self.unit.objects.push(VhdlObject {
             region: self.region.clone(),
             name,
@@ -861,7 +868,7 @@ impl<'a> VhdlWalker<'a> {
     /// `attribute foreign of f : function is "VHPIDIRECT f";`.
     fn foreign(&mut self, node: Node) {
         let named = |k| self.child_kind(node, k);
-        if !named("library_attribute").is_some_and(|a| self.lower(a) == "foreign") {
+        if named("library_attribute").is_none_or(|a| self.lower(a) != "foreign") {
             return;
         }
         let list = named("entity_specification")
@@ -924,7 +931,9 @@ impl<'a> VhdlWalker<'a> {
                 let value = self
                     .child_kind(node, "bit_string_value")
                     .map_or("", |v| self.text(v));
-                let digits = value.chars().all(|c| c.is_ascii_hexdigit() || "_\"".contains(c));
+                let digits = value
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() || "_\"".contains(c));
                 VhdlExpr::Text(if digits {
                     VhdlText::Bits
                 } else {
@@ -990,6 +999,11 @@ impl<'a> VhdlWalker<'a> {
     }
 
     fn compound(&self, node: Node, depth: usize) -> VhdlExpr {
+        if node.named_child_count() == 1 {
+            return node
+                .named_child(0)
+                .map_or(VhdlExpr::Unknown, |n| self.expr(n, depth));
+        }
         let kids = self.operands(node);
         match kids.as_slice() {
             [one] => self.expr(*one, depth),
@@ -1468,14 +1482,21 @@ impl<'a> VhdlWalker<'a> {
         if !kids.first().is_some_and(step) {
             return;
         }
-        match kids.iter().position(|n| n.kind() != "selection" && !step(n)) {
+        match kids
+            .iter()
+            .position(|n| n.kind() != "selection" && !step(n))
+        {
             None if !self.choice => {
-                if let [one] = kids
-                    && self.hidden(&self.lower(*one))
-                {
-                    return;
-                }
-                let name = self.parts(node, 0);
+                let name = match kids {
+                    [one] => {
+                        let name = self.lower(*one);
+                        if self.hidden(&name) {
+                            return;
+                        }
+                        vec![VhdlPart::Id(name)]
+                    }
+                    _ => self.parts(node, 0),
+                };
                 self.bare(node, name);
             }
             Some(p) if kids[p].kind() == "parenthesis_group" => {
@@ -1626,7 +1647,7 @@ mod tests {
             ("tiny", Some(0), false, Some(VhdlSite::ProcedureOrComponent)),
             ("f", Some(1), true, None),
             ("work.p.tick", Some(2), false, Some(VhdlSite::Procedure)),
-            ("write", Some(2), true, Some(VhdlSite::Predefined)),
+            ("write", Some(2), true, Some(VhdlSite::PredefinedProcedure)),
         ];
         assert_eq!(
             refs.iter()
@@ -1635,18 +1656,24 @@ mod tests {
             want
         );
         assert_eq!(f.references[7].kwargs, ["n"]);
+        let params: Vec<_> = v.subprograms[0]
+            .params
+            .iter()
+            .map(|p| (p.name.as_str(), p.ty.as_str(), p.default))
+            .collect();
         assert_eq!(
-            v.params[0].1,
+            params,
             [
-                ("x".to_string(), false),
-                ("y".to_string(), false),
-                ("z".to_string(), true)
+                ("x", "integer", false),
+                ("y", "integer", false),
+                ("z", "integer", true)
             ]
         );
-        assert!(
-            v.objects
-                .contains(&("top.rtl".into(), "t".into(), "slv".into()))
-        );
+        assert!(v.objects.iter().any(|o| (
+            o.region.as_str(),
+            o.name.as_str(),
+            o.ty.as_str()
+        ) == ("top.rtl", "t", "slv")));
         assert_eq!(v.uses.len(), 2);
         assert_eq!(v.uses[1].name.as_deref(), Some("f"));
     }
