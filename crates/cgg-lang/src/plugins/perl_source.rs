@@ -972,6 +972,19 @@ impl Rewriter<'_> {
         if w == b"qq" {
             self.interpolated(open + 1, at - 1);
         }
+        // `tr/\\/\//`: an escaped backslash does not end for the grammar.
+        if matches!(w, b"tr" | b"y") {
+            let mut i = open + 1;
+            while i < at {
+                if src[i] == b'\\' {
+                    if src[i + 1] == b'\\' {
+                        self.fill(i, i + 2, b'x');
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+        }
         let flags = word_end(src, at);
         if matches!(w, b"m") && src[at..flags].contains(&b'c') {
             self.fill(at, flags, b' ');

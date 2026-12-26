@@ -23,9 +23,9 @@ ids** (see Compatibility).
 - **Perl subs after a parse error are no longer lost.** The grammar dropped
   the rest of a file after many ordinary forms: prototypes and attributes on
   a `sub`, signatures on an anonymous one, `try`/`catch ($e)`, hash keys like
-  `{s}` or `y =>`, many regexes, heredocs, POD, `use lib 'a', 'b'`,
-  `$h->{cb}(1)`, `$x->@*`. On eight Perl repositories 65 of 13,618 subs are
-  now missing, where 1,734 were.
+  `{s}` or `y =>`, many regexes, heredocs, POD, `tr/\\/\//`,
+  `use lib 'a', 'b'`, `$h->{cb}(1)`, `$x->@*`. On eight Perl repositories 65 of
+  13,618 subs are now missing, where 1,734 were.
 - **Perl qualified calls bind.** `&Foo::bar(1)` bound nothing, and
   `Foo::bar;`, `\&Foo::bar` and `goto &Foo::bar` were calls of `Foo`; all
   reach `Foo::bar`. `::f(1)` is `main::f`.
@@ -125,7 +125,34 @@ ids** (see Compatibility).
 
 ### Performance
 
-PERFORMANCE_TBD
+Release comparison against v0.22.8 (`scripts/compare-release.py`, all 500
+corpus repos, one at a time, cgg on its default threads; 0.22.8's timings
+read from the cache, only 0.22.9 timed): **843.3 s → 771.9 s (−8.5%), median
+per-repo delta −5.6%**. Most of that is the machine, which ran other jobs
+during both runs: the 474 repos whose counts do not change take 778.5 s →
+715.5 s (−8.1%), and the 26 others 64.8 s → 56.4 s (−12.9%).
+
+Instructions executed do not depend on the load, so development builds of both
+versions were counted with `valgrind --tool=cachegrind` at `--jobs 1`:
+
+| Repositories | Change per repository |
+| --- | --- |
+| Perl: irssi scripts, openQA, mojolicious, Ravada, db2samples | −18.7%, −5.5%, −3.5%, −1.5%, −0.8% |
+| Julia: Flux, Genie, Pluto, Franklin | +9.2%, +6.9%, +4.1%, +0.2% |
+| R: ggplot2, for 2.4 times the edges | +15.9% |
+| 3 whose counts do not change | −1.0% to +0.0% |
+
+Four repos read more than 10% and a second slower in the timed run. Three
+(app-julialang-franklin, app-kapua-camel, app-lichess-riverpod) execute between
+0.7% fewer and 0.2% more instructions; app-metabase-compojure takes 2.9%
+more CPU time when both versions run side by side.
+
+The timed run came before one fix in this release (`tr/\\/\//` in Perl), which
+changes four of the repos; the counts here include it, but not the timings and
+the dead-code total. Edges go from 14,831,253 to 14,839,053, callables from
+5,938,499 to 5,942,423 and unresolved calls from 6,682,260 to 6,679,454. The
+repos that lose edges (Genie 283, Ravada 228, AlphaPEM 144, Pluto 114) lose
+wrong guesses by name. Dead-code findings go from 1,489,248 to 1,488,694.
 
 ### Compatibility
 

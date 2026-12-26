@@ -1902,6 +1902,9 @@ Left for later releases:
   `require` says they share it.
 - **Perl list assignment of objects.** `my ($a, $b) = (P->new, 1); $a->m` and
   `my ($n) = P->new` leave the variable untyped.
+  A parameter of an anonymous sub or a later one of a named sub
+  (`my ($pref, $client) = @_; $client->m`) has no edge to the package's `m`,
+  where `my $client = shift` gives a `medium` one.
 - **Perl calls by a computed name.** `$self->$name()` with `my $name = 'vv'`,
   `$self->can('ww')->($self)` and `$self->$_ for qw(a b)` have no edge.
 

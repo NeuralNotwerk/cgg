@@ -161,6 +161,7 @@ fn everyday_forms_keep_the_rest_of_the_file() {
         "*{\"main::x\"} = sub { 1 };",
         "sub x { 1 }",
         "if ($a =~ m\\^b/\\) { 1 }",
+        r"$x =~ tr/\\/\//; $x =~ y{\\}{/}d;",
     ];
     for form in forms {
         let src = format!("{form}\nsub callee {{ 1 }}\nsub caller1 {{ callee() }}\n");
