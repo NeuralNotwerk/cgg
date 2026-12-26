@@ -76,6 +76,7 @@ fn says_static(signature: &str) -> bool {
 struct Bases<'a> {
     of: HashMap<&'a str, Vec<&'a str>>,
     members: HashSet<(&'a str, &'a str)>,
+    aliases: HashMap<&'a str, Vec<&'a str>>,
 }
 
 impl<'a> Bases<'a> {
@@ -83,6 +84,7 @@ impl<'a> Bases<'a> {
         let mut out = Self {
             of: HashMap::new(),
             members: HashSet::new(),
+            aliases: HashMap::new(),
         };
         for f in facts.iter().filter(|f| f.language == "cpp") {
             for c in &f.classes {
@@ -95,6 +97,10 @@ impl<'a> Bases<'a> {
                         .iter()
                         .map(|b| crate::cross_file::cpp_class_name(b)),
                 );
+            }
+            for a in &f.type_aliases {
+                let target = crate::cross_file::cpp_class_name(&a.replacement);
+                out.aliases.entry(&a.name).or_default().push(target);
             }
             for d in &f.definitions {
                 if let Some(s) = scope_of(&d.qualified_name) {
@@ -115,7 +121,8 @@ impl<'a> Bases<'a> {
             if !seen.insert(base) {
                 continue;
             }
-            let Some(next) = self.of.get(base) else {
+            let aliased = self.aliases.get(base);
+            let Some(next) = self.of.get(base).or(aliased) else {
                 return true;
             };
             if self.members.contains(&(base, method)) {

@@ -152,7 +152,7 @@ fn an_internal_definition_is_reached_through_a_pointer() {
 fn a_member_no_base_declares_stays_in_its_file() {
     let own = |n: u8| {
         format!(
-            "#include \"b.h\"\nnamespace {{ struct R{n} : R {{ void move(int) override {{}} int take() {{ return 0; }} }}; }}\n"
+            "#include \"b.h\"\nnamespace {{ struct R{n} : Recv {{ void move(int) override {{}} int take() {{ return 0; }} }}; }}\n"
         )
     };
     let (one, two) = (own(1), own(2));
@@ -160,7 +160,8 @@ fn a_member_no_base_declares_stays_in_its_file() {
         (
             "b.h",
             "struct R { virtual void move(int) = 0; };\n\
-             struct Path { Path& move(int); int take(); };\n",
+             struct Path { Path& move(int); int take(); };\n\
+             using Recv = R;\n",
         ),
         (
             "b.cc",
