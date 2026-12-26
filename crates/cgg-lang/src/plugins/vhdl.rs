@@ -1247,7 +1247,7 @@ impl<'a> VhdlWalker<'a> {
             .first()
             .is_some_and(|n| STANDARD_PROCEDURES.contains(&self.lower(*n).as_str()));
         let site = if known {
-            VhdlSite::Predefined
+            VhdlSite::PredefinedProcedure
         } else if args.is_none() && self.child_kind(call, "label_declaration").is_some() {
             VhdlSite::ProcedureOrComponent
         } else {
@@ -1367,7 +1367,10 @@ impl<'a> VhdlWalker<'a> {
             site_byte: byte,
             arity,
             kwargs,
-            paren_less: matches!(site, None | Some(VhdlSite::Predefined)),
+            paren_less: matches!(
+                site,
+                None | Some(VhdlSite::Predefined | VhdlSite::PredefinedProcedure)
+            ),
             ..Default::default()
         });
     }

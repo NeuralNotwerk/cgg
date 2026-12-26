@@ -3264,9 +3264,11 @@ pub enum VhdlSite {
     Configuration,
     /// `p(…);`.
     Procedure,
-    /// `f(…)` or `p(…);` under a name the standard packages declare
-    /// (`to_string`), which the tree may overload.
+    /// `f(…)` under a name the standard packages declare (`to_string`),
+    /// which the tree may overload.
     Predefined,
+    /// `p(…);` under one (`write`).
+    PredefinedProcedure,
     /// `u : x;`, a procedure without arguments or a component without
     /// ports.
     ProcedureOrComponent,
