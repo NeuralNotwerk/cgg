@@ -23,6 +23,7 @@ pub mod dynuse;
 pub mod elixir;
 pub mod erlang;
 pub mod fortran;
+mod fortran_names;
 pub mod fsharp;
 mod generated;
 pub mod glsl;

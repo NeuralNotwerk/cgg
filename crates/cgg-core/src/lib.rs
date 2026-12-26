@@ -24,6 +24,7 @@ pub mod deadcode;
 pub mod external;
 pub mod externals;
 pub mod facts;
+pub mod fortran;
 pub mod frameworks;
 pub mod graph;
 pub mod ids;
@@ -94,6 +95,11 @@ pub use facts::{
     VHDL_ARCHITECTURE_ATTR, VHDL_PROCESS_ATTR, ValueCopy, VhdlFacts, VhdlSite, VhdlUse,
     ViewRef, Vis, VuexCall, VuexFacts, VuexOn, ZigSite, ZigValue, first_template_arg,
     is_declaration_file, last_scope_segment, looks_like_type_name, template_pointee,
+};
+pub use fortran::{
+    FortranArg, FortranBinding, FortranEntity, FortranFacts, FortranIndex, FortranScope,
+    FortranScopeKind, FortranSeg, FortranSite, FortranSiteKind, FortranType,
+    FortranTypeRef, FortranUse, FortranValue, FortranVar,
 };
 pub use frameworks::{
     EntryShape, FRAMEWORK_ENTRY_DISCLAIMER, FRAMEWORK_ENTRY_SENTINEL, FrameworkCoverage,

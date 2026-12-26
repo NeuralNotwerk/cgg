@@ -1660,6 +1660,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         let _s = cgg_core::profile::span("resolve::nix-sets");
         cgg_resolve::nix_sets::settle(&mut all_facts);
     }
+    {
+        let _s = cgg_core::profile::span("resolve::fortran-names");
+        cgg_resolve::fortran_names::settle(&mut all_facts);
+    }
     // Swift and Scala `a.store.log.put()`: `a` is typed by the propagation,
     // the members after it by their declarations.
     let value_chains = cgg_resolve::member_types::open_value_chains(&mut all_facts);

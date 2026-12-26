@@ -9849,13 +9849,7 @@ end module
             )
         })
         .collect();
-    for (name, site) in [
-        ("weights", 9),
-        ("cb", 14),
-        ("tbl", 20),
-        ("scale", 25),
-        ("scale", 26),
-    ] {
+    for (name, site) in [("weights", 9), ("cb", 14), ("tbl", 20), ("scale", 26)] {
         assert!(
             !edges.iter().any(|(_, _, l)| *l == site),
             "{name} line {site}: {edges:?}"
@@ -9865,6 +9859,8 @@ end module
             "{name} line {site}: {shadowed:?}"
         );
     }
+    // The statement function's own definition is no call.
+    assert!(!edges.iter().any(|(_, _, l)| *l == 25), "{edges:?}");
     assert!(
         edges
             .iter()

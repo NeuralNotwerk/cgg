@@ -4579,7 +4579,7 @@ pub fn resolve(
                         ));
                         // Starlark: the function of another file, or one
                         // a struct holds (`cfg = ns.transition`).
-                        if lang == "starlark"
+                        if matches!(lang.as_str(), "starlark" | "fortran")
                             && let Some(ns) = facts.ns_calls.get(&ri)
                         {
                             out.top_level.push(crate::factories::TopLevelBinding {
@@ -4621,7 +4621,7 @@ pub fn resolve(
                     let settled = facts
                         .ns_calls
                         .get(&ri)
-                        .filter(|_| lang == "starlark")
+                        .filter(|_| matches!(lang.as_str(), "starlark" | "fortran"))
                         .map(|ns| modix.definitions_at(&ns.qn, &ns.defs));
                     // A rule, a provider or another repository's function.
                     if settled.as_ref().is_some_and(Vec::is_empty) {
@@ -4801,7 +4801,13 @@ pub fn resolve(
                 // Nor a Julia one whose type is known (`m::Model`, `m(x)`).
                 let local_known = matches!(
                     lang.as_str(),
-                    "apex" | "lua" | "julia" | "nix" | "solidity" | "starlark"
+                    "apex"
+                        | "fortran"
+                        | "julia"
+                        | "lua"
+                        | "nix"
+                        | "solidity"
+                        | "starlark"
                 ) && facts.ns_calls.contains_key(&ri);
                 if locals.shadows_bare_call(r) && !names_a_macro && !local_known {
                     // A local whose type is known is an instance: calling
@@ -5263,7 +5269,7 @@ pub fn resolve(
                             // A bare Lua, Nix or R name is no module's.
                             refused_module = (!matches!(
                                 lang.as_str(),
-                                "lua" | "nix" | "r" | "starlark"
+                                "fortran" | "lua" | "nix" | "r" | "starlark"
                             ) || !path.is_empty())
                             .then(|| path.to_string());
                             None
@@ -6763,6 +6769,21 @@ pub fn resolve(
                         UnresolvedReason::CandidatesInOtherFiles {
                             candidates: elsewhere.len() as u32,
                         },
+                    ));
+                } else if let Some(&candidates) = facts
+                    .fortran
+                    .as_ref()
+                    .and_then(|f| f.missed_entries.get(&r.site_byte))
+                {
+                    // A Fortran `entry` is in the tree, but no callable.
+                    out.unresolved.push(AuditUnresolvedCall::new(
+                        enclosing,
+                        facts.file,
+                        r.site_line,
+                        r.site_byte,
+                        r.name.clone(),
+                        r.receiver_hint.clone(),
+                        UnresolvedReason::CandidatesInOtherFiles { candidates },
                     ));
                 }
             }

@@ -1721,7 +1721,10 @@ pub fn link_file_in(
         if rref.receiver_hint == cgg_core::VALUE_REF_HINT {
             // Starlark: what the value holds is known (`starlark_names`);
             // cross-file binds it.
-            if facts.language == "starlark" && facts.ns_calls.contains_key(&ri) {
+            // Fortran likewise (`fortran_names`).
+            if matches!(facts.language.as_str(), "starlark" | "fortran")
+                && facts.ns_calls.contains_key(&ri)
+            {
                 continue;
             }
             let Some(src_id) = src.or(module_src) else {
@@ -3549,7 +3552,9 @@ pub fn link_file_in(
                         || member_doubt && facts.language == "nix"
                     {
                         Some(Uncertainty::GuessedType)
-                    } else if member_doubt && facts.language == "r" {
+                    } else if member_doubt
+                        && matches!(facts.language.as_str(), "r" | "fortran")
+                    {
                         Some(Uncertainty::Candidates)
                     } else if lexically_hidden || member_doubt {
                         Some(Uncertainty::OutOfScope)
@@ -3572,8 +3577,10 @@ pub fn link_file_in(
                         // The modules handed to one functor; the methods of
                         // one R generic.
                         // The entries of one Starlark table.
-                        || matches!(facts.language.as_str(), "ocaml" | "r" | "starlark")
-                            && facts.ns_calls.contains_key(&ri)
+                        || matches!(
+                            facts.language.as_str(),
+                            "ocaml" | "r" | "starlark" | "fortran"
+                        ) && facts.ns_calls.contains_key(&ri)
                         || clang_overloads(&facts.language, &candidates))
                     && (looked_up
                         || by_place && facts.ns_calls.contains_key(&ri)
@@ -3611,7 +3618,7 @@ pub fn link_file_in(
                     && targets.len() > fanout_cap
                     && (fanout_cap == 0
                         || is_clause_language(&facts.language)
-                        || matches!(facts.language.as_str(), "ocaml" | "r")
+                        || matches!(facts.language.as_str(), "ocaml" | "r" | "fortran")
                         // A Clang intrinsics header declares one name for
                         // dozens of vector types: a set that says nothing.
                         || facts.language == "c")

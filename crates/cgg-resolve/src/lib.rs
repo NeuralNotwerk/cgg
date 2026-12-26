@@ -32,6 +32,7 @@ pub mod dispatch;
 pub mod externals;
 pub mod factories;
 pub mod ffi;
+pub mod fortran_names;
 pub mod frameworks;
 pub mod go_fields;
 pub mod go_iface;
