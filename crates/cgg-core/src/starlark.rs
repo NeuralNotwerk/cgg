@@ -104,7 +104,8 @@ pub struct StarlarkFacts {
     pub element_calls: Vec<StarSite>,
     /// Names and members written as values.
     pub values: Vec<StarSite>,
-    /// What `struct(k = f)` and a provider's `Info(k = f)` hold, by key.
+    /// What `struct(k = f)`, a provider's `Info(k = f)` and the dicts such
+    /// are made of hold, by key.
     pub members: Vec<(String, StarExpr)>,
     /// The names a `MODULE.bazel` or `WORKSPACE` file gives its repository:
     /// for the repository's own files, and for the others.

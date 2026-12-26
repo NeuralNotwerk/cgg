@@ -577,7 +577,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | PowerShell | Import-Module (lists too), `#Requires -Modules`, dot-source (`$PSScriptRoot\x.ps1` too), using, a manifest's `RootModule`/`NestedModules` | `[Foo]$x`, `[Foo]::new()`, `New-Object Foo`, class properties, casts | Cmdlets, classes, filters; names ignore case; `Set-Alias`/`New-Alias` at script level; `Export-ModuleMember`, `.psd1` `FunctionsToExport` | `.ps1` `.psm1` `.psd1` |
 | Solidity | import "./X.sol", `{A as B}`, `* as M`, remapped paths | Parameters, locals, state variables, struct fields, casts, call results | Contracts, libraries, modifiers, Yul functions; `super` in linearized order; `using … for` by scope; overloads narrowed by argument count and type | `.sol` |
 | F# | `open` (scoped, last one wins, `[<AutoOpen>]`), `A.B.f` paths, `module X = A.B` abbreviations | — | let bindings (`let f = fun …` too), members of every kind of type, abstract slots; `x \|> f` is a call | `.fs` `.fsi` `.fsx` |
-| Starlark | load("//path:f.bzl", …) | — | def/call/attribute; Bazel/Buck/Pants | `.bzl` `.star` `.bazel`, `BUILD`, `BUILD.bazel`, `WORKSPACE`, `BUCK` |
+| Starlark | load("//path:f.bzl", "f", g = "h"), the tree's own `@repo//` labels | — | def/call/attribute, functions in `struct(…)` and dicts; Bazel/Buck/Pants | `.bzl` `.star` `.bazel`, `BUILD`, `BUILD.bazel`, `WORKSPACE`, `BUCK` |
 | CMake | include(), add_subdirectory() | — | function()/macro()/normal commands | `.cmake`, `CMakeLists.txt` |
 | Nix | import &lt;path&gt; | — | function-valued bindings, apply expressions | `.nix` |
 | Verilog / SV | — | — | Modules, tasks, functions; module instantiation as edges. Task/function *calls* are not captured, so `` `include `` yields no edges | `.v` `.vh` `.sv` `.svh` |

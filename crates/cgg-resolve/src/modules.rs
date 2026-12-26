@@ -2196,8 +2196,8 @@ pub(crate) struct FileModules {
     lua: HashMap<String, String>,
     /// The files the calling file's include-style imports reach: the C
     /// family's `#include` closure, and the files a Bash `source`, Ruby
-    /// `require`, R `source()`, PowerShell dot-source, Solidity `import`,
-    /// Starlark `load` or CMake `include` names (WS19). A name the
+    /// `require`, R `source()`, PowerShell dot-source, Solidity `import`
+    /// or CMake `include` names (WS19). A name the
     /// closure declares is read from these files, never from a same-named
     /// definition elsewhere in the tree.
     /// Keyed as the closure walk left it (file → remaining depth).

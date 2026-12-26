@@ -458,9 +458,11 @@ impl<'s> Names<'s> {
             }
             _ => {}
         }
-        // `struct(run = _run)`, `ToolInfo(run = _run)`.
+        // `struct(run = _run)`, `ToolInfo(run = _run)`, and what is handed to
+        // one as `**fields`.
         let last = name.rsplit('.').next().unwrap_or(name);
-        if name == "struct"
+        if matches!(name, "struct" | "dict")
+            || last == "update"
             || last
                 .trim_start_matches('_')
                 .starts_with(|c: char| c.is_ascii_uppercase())

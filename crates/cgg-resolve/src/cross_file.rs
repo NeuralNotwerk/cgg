@@ -15813,8 +15813,7 @@ fn try_resolve_ref(
                 }
                 // Every other include-style language the same (WS19): a
                 // Bash `source`, Ruby `require`, R `source()`, PowerShell
-                // dot-source, Solidity `import`, Starlark `load` or CMake
-                // `include` names the file whose definition the call
+                // dot-source, Solidity `import` or CMake `include` names the file whose definition the call
                 // reaches; `by_qn` keeps an arbitrary same-named copy.
                 if !c_family
                     && let Some(scoped) = included_copies(
