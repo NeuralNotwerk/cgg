@@ -261,6 +261,14 @@ impl<'a> SwiftWalker<'a> {
                 if !name.is_empty() {
                     let full = self.qn(&name);
                     super::record_class_bases(self.facts, node, &full, &bases);
+                    crate::member_values::record(
+                        "swift",
+                        node,
+                        self.source,
+                        full.clone(),
+                        &bases,
+                        self.facts,
+                    );
                     let keyword = match node.child_by_field_name("declaration_kind") {
                         Some(k) => self.text(k).to_string(),
                         None => "protocol".to_string(),

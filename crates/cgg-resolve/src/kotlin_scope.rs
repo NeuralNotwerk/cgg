@@ -78,6 +78,10 @@ pub(crate) struct KotlinNames {
     companion_members: HashSet<(FileId, u32)>,
     /// The packages of the tree, whatever language declares them.
     packages: HashSet<String>,
+    /// The names Kotlin's default imports bring that a class outside any
+    /// other is declared under too: which one is meant takes the file's
+    /// package and imports.
+    pub(crate) default_named: HashSet<String>,
 }
 
 /// [`KotlinNames`] with the graph's callables.
@@ -201,6 +205,14 @@ impl KotlinNames {
             aliases, classes, ..
         } = &mut s;
         aliases.retain(|path, _| !classes.contains_key(path));
+        for path in s.classes.keys() {
+            let (owner, name) = path.rsplit_once('.').unwrap_or(("", path));
+            if cgg_core::stdlib::kotlin_default_class(name)
+                && !s.classes.contains_key(owner)
+            {
+                s.default_named.insert(name.to_string());
+            }
+        }
         s
     }
 
@@ -223,6 +235,9 @@ impl KotlinNames {
                         .is_some_and(|n| n.singles.contains_key(&ty));
                     if !shadowed && cgg_core::stdlib::kotlin_default_type(&ty) {
                         return Named::Std(ty);
+                    }
+                    if !shadowed && self.default_named.contains(&ty) {
+                        return Named::Outside(format!("kotlin.{ty}"));
                     }
                     return match self.outside_path(file, &ty) {
                         Some(p) => Named::Outside(p),

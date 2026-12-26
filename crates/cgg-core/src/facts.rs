@@ -1309,6 +1309,36 @@ pub struct RubyIvar {
     pub value: Option<String>,
 }
 
+/// A type's body, or one of several, and the values it declares
+/// ([`FileFacts::member_scopes`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberScope {
+    /// The type's path, as its members' qualified names spell it.
+    pub owner: String,
+    pub start_byte: u32,
+    pub end_byte: u32,
+    /// Its supertypes as written.
+    pub bases: Vec<String>,
+    /// A Swift `extension` of the type.
+    pub extends: bool,
+    pub values: Vec<MemberValue>,
+}
+
+/// A field, property or primary constructor parameter.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberValue {
+    pub name: String,
+    /// The declaration's span.
+    pub start_byte: u32,
+    pub end_byte: u32,
+    /// C#: the last name of its type, where that says whether it can be
+    /// called: a call passes over a field that cannot. Empty: a call of the
+    /// name means this value.
+    pub type_name: String,
+    /// Not inherited.
+    pub private: bool,
+}
+
 /// What a call through a TypeScript namespace, or on a Go receiver typed
 /// through struct fields, names ([`FileFacts::ns_calls`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1843,6 +1873,11 @@ pub struct FileFacts {
     /// In-memory only.
     #[serde(skip)]
     pub ns_calls: HashMap<usize, NsCall>,
+    /// C#, Dart, Swift, Groovy: the types the file declares or extends,
+    /// with the values each declares, read once before linking
+    /// (`cgg_resolve::member_values`). In-memory only.
+    #[serde(skip)]
+    pub member_scopes: Vec<MemberScope>,
     /// The start bytes of the definitions bound at the file's own level,
     /// not inside a function or a call's argument, where the plugin tells
     /// them apart (R).
@@ -3689,6 +3724,7 @@ impl FileFacts {
             type_spans: Vec::new(),
             ts_scopes: Vec::new(),
             ns_calls: HashMap::new(),
+            member_scopes: Vec::new(),
             module_level_defs: Vec::new(),
             julia_scopes: None,
             solidity: None,

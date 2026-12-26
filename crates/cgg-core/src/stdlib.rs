@@ -841,6 +841,48 @@ pub fn kotlin_default_type(name: &str) -> bool {
         || matches!(name, "Result" | "Sequence")
 }
 
+/// The other classes of Kotlin/JVM's default imports (`kotlin.text.*`,
+/// `kotlin.collections.*`, `kotlin.ranges.*`, `java.lang.*`) a project is
+/// likely to name one of its own after.
+const KOTLIN_DEFAULT_CLASSES: &[&str] = &[
+    "ArrayDeque",
+    "ArrayList",
+    "Character",
+    "CharRange",
+    "Class",
+    "ClosedRange",
+    "HashMap",
+    "HashSet",
+    "IndexedValue",
+    "IntProgression",
+    "IntRange",
+    "Integer",
+    "LinkedHashMap",
+    "LinkedHashSet",
+    "LongRange",
+    "MatchGroup",
+    "MatchResult",
+    "Math",
+    "Module",
+    "Nothing",
+    "Package",
+    "Process",
+    "ProcessBuilder",
+    "Regex",
+    "RegexOption",
+    "Runtime",
+    "StackTraceElement",
+    "StringBuffer",
+    "StringBuilder",
+    "System",
+];
+
+/// Whether `name` is a class every Kotlin file names without an import,
+/// one of [`kotlin_default_type`] or not.
+pub fn kotlin_default_class(name: &str) -> bool {
+    kotlin_default_type(name) || KOTLIN_DEFAULT_CLASSES.contains(&name)
+}
+
 /// Whether `language` makes `name` (a type or annotation, its last
 /// segment) visible in every file without an import: [`IMPLICIT_IMPORTS`].
 pub fn implicitly_imported(language: &str, name: &str) -> bool {

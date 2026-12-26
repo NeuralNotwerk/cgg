@@ -215,6 +215,8 @@ impl<'a> Declared<'a> {
                 t.nested.insert(name);
             }
         }
+        t.nested
+            .extend(names.default_named.iter().map(String::as_str));
         let mut paths: HashSet<&str> = HashSet::new();
         for (fi, f) in facts.iter().enumerate() {
             let kotlin = f.language == "kotlin";
@@ -1458,6 +1460,27 @@ impl Types<'_, '_> {
                 out.push((i, Found::Receiver(c)));
                 continue;
             }
+            // `Result.success(1)`, `Pair(1, 2).f()`: Kotlin's own class, not
+            // one of the name in a package this file does not open.
+            if self.names.default_named.contains(&r.receiver_hint) {
+                let at = self.place(fi, r.site_byte, "", DEPTH);
+                let id = self.facts[fi].file;
+                let ty = match self.local(at, &r.receiver_hint) {
+                    None => self.names.named(id, at.around, &r.receiver_hint),
+                    Some(_) => Named::Unknown,
+                };
+                match ty {
+                    Named::Std(t) => {
+                        out.push((i, Found::Outside(format!("kotlin.{t}"))));
+                        continue;
+                    }
+                    Named::Outside(p) => {
+                        out.push((i, Found::Outside(p)));
+                        continue;
+                    }
+                    Named::Class(_) | Named::Unknown => {}
+                }
+            }
             if r.typed_receiver || r.receiver_hint == cgg_core::VALUE_REF_HINT {
                 continue;
             }
@@ -1738,7 +1761,8 @@ impl Types<'_, '_> {
                     }
                     let constructed = matches!(&self.value(v).init,
                         KtExpr::Call(c) if matches!(&c.callee,
-                            KtExpr::Name(f) if is_type_name(f)));
+                            KtExpr::Name(f) if is_type_name(f)
+                                && !self.names.default_named.contains(f)));
                     v.0 != fi || self.value(v).ty.is_empty() && !constructed
                 })
             }
