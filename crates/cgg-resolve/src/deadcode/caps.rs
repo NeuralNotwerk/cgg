@@ -189,7 +189,9 @@ pub(crate) fn measure(
             // An Elixir function's protocol is its module's, a Haskell
             // method's class its instance's.
             let protocol = matches!(n.language.as_str(), "elixir" | "haskell")
-                && a.starts_with(cgg_core::CLOJURE_PROTOCOL_ATTR);
+                && a.starts_with(cgg_core::CLOJURE_PROTOCOL_ATTR)
+                // Where a Nix function is written.
+                || n.language == "nix";
             !protocol && !KEYWORD_MARKERS.contains(&a.as_str())
         }) {
             attrs.insert(n.language.clone(), true);

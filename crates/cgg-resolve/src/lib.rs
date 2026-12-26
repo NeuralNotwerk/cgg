@@ -49,6 +49,7 @@ pub mod lua_tables;
 pub mod member_types;
 mod modules;
 pub mod names;
+pub mod nix_sets;
 pub mod objc_calls;
 pub mod ocaml_modules;
 pub mod property_edges;

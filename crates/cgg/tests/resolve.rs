@@ -9289,7 +9289,7 @@ fn nix_parameters_and_let_bindings_shadow_functions() {
     write(
         tmp.path(),
         "default.nix",
-        r#"{ pkgs, cb ? null, ... }@args:
+        r#"{ pkgs, mine, cb ? null, ... }@args:
 let
   # A `let` function: calls bind it.
   helper = x: x + 1;
@@ -9312,7 +9312,7 @@ rec {
   # `with` never shadows a lexical name, nor names one.
   dynamic = y: with pkgs; mkThing y;
   # A qualified select is never shadowed by a local of its last name.
-  selected = step: pkgs.step step;
+  selected = step: mine.step step;
   # An `inherit` from an import names that file's function.
   withImport = y: let inherit (import ./lib.nix { }) mkPath; in mkPath y;
   # Two functions' own `let` functions of one name: each binds its own.

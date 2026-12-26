@@ -2676,6 +2676,21 @@ pub const ERLANG_DATA_PAIR_CALLS: &[&str] = &["is_record", "erlang:is_record"];
 /// (WS27).
 pub const NIX_IMPORT_BUILTIN: &str = "import";
 
+/// What a module or flake file is handed under these names is
+/// nixpkgs' or the evaluated configuration, not a set of the tree: a
+/// function reached through one is the tree's only where the path names the
+/// set or file it is written in.
+pub const NIX_OUTSIDE_SETS: &[&str] =
+    &["config", "lib", "nixpkgs", "options", "pkgs", "stdenv"];
+
+/// The functions nixpkgs adds to every package.
+pub const NIX_PACKAGE_FUNCTIONS: &[&str] = &[
+    "override",
+    "overrideAttrs",
+    "overrideDerivation",
+    "overrideScope",
+];
+
 /// Lua globals a host program installs before any script runs: OpenResty's
 /// `ngx` and `ndk`, Kong's `kong`, LÖVE's `love`, Neovim's `vim`. A call
 /// through one (`ngx.say()`, `love.graphics.draw()`, `vim.api.nvim_*()`)

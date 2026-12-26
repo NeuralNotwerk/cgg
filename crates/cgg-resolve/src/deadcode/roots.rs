@@ -1421,6 +1421,19 @@ pub(crate) fn discover_with(
             );
             continue;
         }
+        // A Nix module, package or overlay file: a configuration, a flake or
+        // `nix-build` loads it by its path.
+        if node.attributes.iter().any(|a| a == cgg_core::NIX_FILE_ATTR) {
+            set.push(
+                graph,
+                *id,
+                RootKind::LifecycleCallback,
+                "nix:file",
+                "a file Nix loads by its path".to_string(),
+                &mut seen,
+            );
+            continue;
+        }
         // `(defn -run [this] …)` in a `:gen-class` namespace: Java calls
         // it through the class.
         if lang == "clojure"
