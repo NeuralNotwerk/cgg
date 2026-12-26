@@ -286,6 +286,38 @@ fn zig_file_alias(t: &cgg_core::TypeSpan) -> bool {
     t.start_byte == 0 && !t.name.contains('.')
 }
 
+/// Whether `d` is the function read off an unnamed struct
+/// (`const f = struct { fn f() … }.f;`) and `site` is where that constant
+/// is in scope: the function and the container around the struct.
+fn zig_picked(
+    facts: &FileFacts,
+    d: &DefRecord,
+    around: Option<usize>,
+    site: u32,
+) -> bool {
+    let (start, end) = zig_innermost(facts, d.start_byte, d.end_byte);
+    let picked = facts
+        .type_spans
+        .iter()
+        .any(|t| t.start_byte == start && t.end_byte == end && t.kind == d.simple_name);
+    let holds = |s: u32, e: u32| s <= site && site < e;
+    picked
+        && around.is_none_or(|p| {
+            let p = &facts.definitions[p];
+            holds(p.start_byte, p.end_byte)
+        })
+        && facts
+            .type_spans
+            .iter()
+            .filter(|t| {
+                t.start_byte <= start
+                    && end <= t.end_byte
+                    && (t.start_byte, t.end_byte) != (start, end)
+            })
+            .min_by_key(|t| t.end_byte - t.start_byte)
+            .is_none_or(|t| holds(t.start_byte, t.end_byte))
+}
+
 /// The containers one Zig file names.
 struct ZigTypes<'a> {
     facts: &'a FileFacts,
@@ -2210,17 +2242,28 @@ pub fn link_file_in(
                 // A definition nested in another is a local function, which
                 // the lexical scoping below judges (a Kotlin primary
                 // constructor spans its class: no function holds members).
-                if nesting.parent[*i as usize].is_some_and(|p| {
-                    facts.definitions[p].variant != DefVariant::Constructor
-                }) || reach.in_scope_at(
-                    scope,
-                    facts,
-                    enclosing,
-                    &callers,
-                    *i as usize,
-                    d,
-                    rref.site_byte,
-                ) {
+                // A Zig one is always a container's, also in a function.
+                if scope != MemberScope::Span
+                    && nesting.parent[*i as usize].is_some_and(|p| {
+                        facts.definitions[p].variant != DefVariant::Constructor
+                    })
+                    || reach.in_scope_at(
+                        scope,
+                        facts,
+                        enclosing,
+                        &callers,
+                        *i as usize,
+                        d,
+                        rref.site_byte,
+                    )
+                    || scope == MemberScope::Span
+                        && zig_picked(
+                            facts,
+                            d,
+                            nesting.parent[*i as usize],
+                            rref.site_byte,
+                        )
+                {
                     return true;
                 }
                 if scope == MemberScope::Delegating || typeless || rref.loose_self {
@@ -2843,6 +2886,16 @@ pub fn link_file_in(
             candidates.retain(|(_, d)| {
                 want.is_some_and(|w| w == zig_innermost(facts, d.start_byte, d.end_byte))
             });
+        }
+        // `.init(1)` is one of the type its place expects, which the
+        // cross-file resolver reads; where that is not written, the file's
+        // one `init` is a guess.
+        if facts.language == "zig" && rh.is_empty() && rref.dot_call {
+            if facts.zig_receiver(rref).is_some_and(|t| !t.is_empty()) {
+                candidates.clear();
+            } else {
+                named_for_module = true;
+            }
         }
         if rust_path || facts.language == "zig" {
             // Settled above.

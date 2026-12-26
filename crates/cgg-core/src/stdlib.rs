@@ -4053,6 +4053,17 @@ pub fn fn_defining_macro(name: &str, cpp: bool) -> Option<FnMacroNaming> {
     })
 }
 
+/// Declarations Zig's standard library looks for on a value's type and
+/// calls itself (`std.fmt` with `{f}`, `std.json`), each with the numbers of
+/// parameters it is called with.
+pub const ZIG_STD_HOOKS: &[(&str, &[usize])] = &[
+    ("format", &[2, 4]),
+    ("formatNumber", &[3]),
+    ("jsonStringify", &[2]),
+    ("jsonParse", &[3]),
+    ("jsonParseFromValue", &[3]),
+];
+
 /// C and C++ type keywords and the standard library's type names: never a
 /// value, though a macro argument (`va_arg(ap, int)`, `luaM_newvector(L,
 /// n, int)`) puts one where a value stands (WS27).

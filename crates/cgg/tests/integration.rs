@@ -193,6 +193,7 @@ pub mod user_rules;
 pub mod value_types;
 pub mod vuex;
 pub mod walker;
+pub mod zig_receivers;
 
 /// Every `tests/*.rs` file must be a module above: with `autotests = false`
 /// cargo no longer builds a file it is not told about, so a new test file

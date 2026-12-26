@@ -38,6 +38,11 @@ impl LanguagePlugin for ZigPlugin {
             pending: Vec::new(),
             reference_sites: ctx.reference_sites,
             decl_names: std::collections::HashSet::new(),
+            env: Vec::new(),
+            declares: false,
+            in_struct: true,
+            expected: std::collections::HashMap::new(),
+            literal_heads: Vec::new(),
         };
         if ctx.reference_sites {
             let mut names = std::collections::HashSet::new();
@@ -46,6 +51,7 @@ impl LanguagePlugin for ZigPlugin {
         }
         w.walk(tree.root_node());
         w.type_locals();
+        w.settle_literal_heads();
         // A build script names the modules its packages are imported as:
         // `b.addModule("pkg", .{ .root_source_file = b.path("src/main.zig") })`
         // makes `@import("pkg")` that file (WS14).
@@ -92,6 +98,72 @@ struct ZigWalker<'a> {
     /// `const Self = @This()`, `pub const x = …`): a value through one of
     /// them names a declaration, never a field.
     decl_names: std::collections::HashSet<String>,
+    /// The parameters, locals and captures in scope, innermost last, each
+    /// with its type expression (`cgg_core::ZigSite`); `None` when that is
+    /// not known.
+    env: Vec<(String, Option<String>)>,
+    /// The next node walked is a direct child of a container or the file.
+    declares: bool,
+    /// The container whose members are walked is a `struct` or the file.
+    in_struct: bool,
+    /// Decl literals (`.init(1)`) by node id, with the type their place
+    /// gives them.
+    expected: std::collections::HashMap<usize, String>,
+    /// The `zig_sites` whose receiver starts at a declaration: read once
+    /// every declaration of the file is known.
+    literal_heads: Vec<usize>,
+}
+
+/// A call's receiver as a type expression: read off what is in scope, or
+/// starting at a declaration of the file.
+enum Recv {
+    Read(String),
+    Declared(String),
+}
+
+/// What an expression starts at.
+#[derive(Clone, Copy, PartialEq)]
+enum Head {
+    Local,
+    Declared,
+    Other,
+}
+
+/// The pointer, optional and slice types that sit before a path: the
+/// grammar reads `*mod.T` as the member `T` of `*mod`.
+const TYPE_PREFIXES: &[&str] =
+    &["nullable_type", "pointer_type", "slice_type", "array_type"];
+
+/// The function of the grammar's `(*List)(u8)`, written `*List(u8)`.
+fn unprefixed(mut n: Node) -> Node {
+    while TYPE_PREFIXES.contains(&n.kind())
+        && let Some(last) = n
+            .named_child_count()
+            .checked_sub(1)
+            .and_then(|i| n.named_child(i as u32))
+    {
+        n = last;
+    }
+    n
+}
+
+/// `mod.T` of the grammar's `(*mod).T`, for a plain path.
+fn plain_path(n: Node, src: &[u8]) -> Option<String> {
+    let plain =
+        |t: &str| !t.is_empty() && t.chars().all(|c| c.is_alphanumeric() || c == '_');
+    match n.kind() {
+        "identifier" => {
+            let t = n.utf8_text(src).ok()?;
+            plain(t).then(|| t.to_string())
+        }
+        "field_expression" => {
+            let o = unprefixed(n.child_by_field_name("object")?);
+            let m = n.child_by_field_name("member")?.utf8_text(src).ok()?;
+            let o = plain_path(o, src)?;
+            plain(m).then(|| format!("{o}.{m}"))
+        }
+        _ => None,
+    }
 }
 
 /// The names declared at container level (outside any function, test or
@@ -133,6 +205,8 @@ struct ZigFn {
     /// peeled (`!?*Surface` → `Surface`), when that is a plain name or
     /// path.
     ret: Option<String>,
+    /// The same as a type expression.
+    returns: Option<String>,
     /// Its first parameter's name and peeled type (the receiver of a
     /// method call `x.m()`).
     first_param: Option<(String, String)>,
@@ -149,6 +223,8 @@ struct PendingLocal {
 }
 
 enum PendingTy {
+    /// Not one this pass reads.
+    Unknown,
     /// Written (`const x: T = …`, `T{ … }`).
     Known(String),
     /// What a call returns (`self.m() orelse return`, `try m()`).
@@ -179,14 +255,7 @@ fn peel_type(mut n: Node, src: &[u8]) -> Option<String> {
                 n = n.named_child(n.named_child_count().checked_sub(1)? as u32)?;
             }
             "error_union_type" => n = n.child_by_field_name("ok")?,
-            "identifier" | "field_expression" => {
-                let t = n.utf8_text(src).ok()?.trim();
-                let plain = t.split('.').all(|seg| {
-                    !seg.is_empty()
-                        && seg.chars().all(|c| c.is_alphanumeric() || c == '_')
-                });
-                return plain.then(|| t.to_string());
-            }
+            "identifier" | "field_expression" => return plain_path(n, src),
             _ => return None,
         }
     }
@@ -219,6 +288,22 @@ fn returns_its_argument(call: Node, src: &[u8]) -> bool {
             .any(|a| peel_type(a, src).is_some_and(|t| upper(&t)))
 }
 
+fn children<'t>(n: Node<'t>) -> Vec<Node<'t>> {
+    n.children(&mut n.walk()).collect()
+}
+
+fn is_orelse(n: Node) -> bool {
+    n.child_by_field_name("operator")
+        .is_some_and(|o| o.kind() == "orelse")
+}
+
+/// `const x = …`, `var x: T = …`: the grammar reads an assignment (`x =
+/// …;`) as a declaration without either word.
+fn is_declaration(n: Node) -> bool {
+    n.children(&mut n.walk())
+        .any(|c| matches!(c.kind(), "const" | "var"))
+}
+
 /// The type a call builds, with the arguments dropped: `List(u8)` →
 /// `List()`, `m.List(u8).init(x)` → `m.List().init()`, behind the same
 /// pointers and optionals [`peel_type`] drops. `None` unless every part is
@@ -234,7 +319,7 @@ fn call_shape(mut n: Node, src: &[u8]) -> Option<String> {
                 if returns_its_argument(n, src) {
                     return None;
                 }
-                let f = n.child_by_field_name("function")?;
+                let f = unprefixed(n.child_by_field_name("function")?);
                 if let Some(path) = peel_type(f, src) {
                     return Some(format!("{path}()"));
                 }
@@ -253,8 +338,60 @@ impl<'a> ZigWalker<'a> {
         n.utf8_text(self.source).unwrap_or("")
     }
 
+    /// Walk `node`, dropping the locals it declared once it ends (a
+    /// declaration's and a capture's belong to what is around it).
     fn walk(&mut self, node: Node) {
+        if node.child_count() == 0 {
+            self.declares = false;
+            return;
+        }
+        let depth = self.env.len();
+        self.visit(node);
+        if !matches!(
+            node.kind(),
+            "variable_declaration" | "comptime_statement" | "payload"
+        ) {
+            self.env.truncate(depth);
+        }
+    }
+
+    fn visit(&mut self, node: Node) {
+        let declares = std::mem::take(&mut self.declares);
         match node.kind() {
+            "source_file" => {
+                self.walk_members(node);
+                return;
+            }
+            "using_namespace_declaration" if declares => {
+                // What the container gains is not read.
+                self.declare_value("usingnamespace".to_string(), String::new(), false);
+            }
+            "container_field" if declares => {
+                self.declare_field(node);
+            }
+            "if_statement" | "if_expression" | "while_statement" | "while_expression"
+            | "for_statement" | "for_expression" | "catch_expression" => {
+                self.walk_captures(node, None);
+                return;
+            }
+            "switch_expression" => {
+                let on = node.named_child(0).and_then(|n| self.expr(n));
+                for ch in children(node) {
+                    if ch.kind() == "switch_case" {
+                        let depth = self.env.len();
+                        self.walk_captures(ch, on.as_deref());
+                        self.env.truncate(depth);
+                    } else {
+                        self.walk(ch);
+                    }
+                }
+                return;
+            }
+            // `else |err|`, `errdefer |err|`: an error.
+            "payload" => {
+                self.capture(node, &[]);
+                return;
+            }
             "function_declaration" => {
                 let name = node
                     .child_by_field_name("name")
@@ -283,6 +420,7 @@ impl<'a> ZigWalker<'a> {
                         ret: node
                             .child_by_field_name("type")
                             .and_then(|t| peel_type(t, self.source)),
+                        returns: None,
                         first_param,
                     });
                     self.fn_stack.push(self.fns.len() - 1);
@@ -308,6 +446,7 @@ impl<'a> ZigWalker<'a> {
                         ..Default::default()
                     });
                     self.type_result(node);
+                    self.bind_params(node);
                     self.walk_children(node);
                     self.fn_stack.pop();
                     return;
@@ -332,10 +471,11 @@ impl<'a> ZigWalker<'a> {
                     },
                     start_byte: node.start_byte() as u32,
                     end_byte: node.end_byte() as u32,
+                    kind: self.picked_member(node),
                     ..Default::default()
                 });
                 self.containers.push((path, node.start_byte() as u32));
-                self.walk_children(node);
+                self.walk_members(node);
                 self.containers.pop();
                 return;
             }
@@ -343,6 +483,9 @@ impl<'a> ZigWalker<'a> {
             // the name is that declaration of the aliased container, which
             // the resolver follows (`const link = @import("link.zig")`).
             "variable_declaration" => {
+                if declares {
+                    self.declare_variable(node);
+                }
                 if self.reference_sites {
                     // `const h = handler;`, `cb = &Self.f;`: the value.
                     let ty = node.child_by_field_name("type").map(|t| t.id());
@@ -357,22 +500,41 @@ impl<'a> ZigWalker<'a> {
                 if node.parent().is_some_and(|p| p.kind() == "source_file") {
                     self.record_alias(node, false);
                 }
+                self.expect_declared(node);
                 if self.declare_type(node) {
+                    return;
+                }
+                if !is_declaration(node) {
+                    // `x = f();` declares nothing.
+                    self.walk_children(node);
                     return;
                 }
                 if self.in_fn() {
                     // `const IO = @import("io.zig").IO;` in a function: an
                     // alias the resolver follows like a file-level one.
                     self.record_alias(node, true);
+                    let before = self.pending.len();
                     self.record_local(node);
+                    if self.pending.len() == before
+                        && let Some((name, _)) = self.name_and_value(node)
+                    {
+                        self.unknown_local(&name, node.end_byte() as u32);
+                    }
                 }
                 self.walk_children(node);
+                if !declares {
+                    self.bind_local(node);
+                }
                 return;
             }
             "call_expression" => {
                 let func = node
                     .child_by_field_name("function")
-                    .map(|n| self.text(n).to_string())
+                    .map(unprefixed)
+                    .map(|n| {
+                        plain_path(n, self.source)
+                            .unwrap_or_else(|| self.text(n).to_string())
+                    })
                     .unwrap_or_default();
                 if self.reference_sites {
                     // `std.sort.block(T, xs, {}, lessThan)`: arguments.
@@ -395,6 +557,8 @@ impl<'a> ZigWalker<'a> {
                     } else {
                         (func, String::new())
                     };
+                    let zig = self.receiver(node);
+                    self.site(node, &name, &recv, zig);
                     self.facts.references.push(RefRecord {
                         name,
                         receiver_hint: recv,
@@ -407,9 +571,26 @@ impl<'a> ZigWalker<'a> {
                 self.walk_children(node);
                 return;
             }
-            "return_expression" if self.reference_sites => {
+            "return_expression" => {
                 if let Some(v) = node.named_child(0) {
-                    self.value(v);
+                    if self.reference_sites {
+                        self.value(v);
+                    }
+                    if let Some(t) = self
+                        .fn_stack
+                        .last()
+                        .filter(|_| self.in_fn())
+                        .and_then(|&f| self.fns[f].returns.clone())
+                    {
+                        self.expect(v, &t);
+                    }
+                }
+            }
+            "struct_initializer" => {
+                if let (Some(t), Some(list)) = (node.named_child(0), node.named_child(1))
+                    && let Some(t) = self.type_expr(t)
+                {
+                    self.expect_fields(list, &t);
                 }
             }
             // `.handler = f`, `x.cb = f`: the right-hand side.
@@ -470,8 +651,13 @@ impl<'a> ZigWalker<'a> {
                             site_byte: node.start_byte() as u32,
                         });
                     }
+                    return;
                 }
-                return;
+                self.builtin(node, &bi);
+                // `@TypeOf(f())` runs nothing.
+                if bi == "@TypeOf" {
+                    return;
+                }
             }
             _ => {}
         }
@@ -494,6 +680,16 @@ impl<'a> ZigWalker<'a> {
                 ) else {
                     return;
                 };
+                // `struct { fn less(…) … }.less`: its own, in scope inside it.
+                if CONTAINERS.contains(&obj.kind()) {
+                    if let Some(inside) = obj.child(0) {
+                        let name = self.text(m).to_string();
+                        let own = Recv::Read(format!("@at:{}", obj.start_byte()));
+                        self.site(inside, &name, "", Some(own));
+                        self.push_value(inside, name, String::new());
+                    }
+                    return;
+                }
                 let recv = self.text(obj).to_string();
                 let segs: Vec<&str> = recv.split('.').collect();
                 let plain = segs.iter().all(|seg| {
@@ -627,6 +823,26 @@ impl<'a> ZigWalker<'a> {
         Some((self.text(*name).to_string(), *value))
     }
 
+    /// `f` of `struct { fn f() … }.f`, empty for any other container.
+    fn picked_member(&self, container: Node) -> String {
+        let mut inner = container;
+        while let Some(up) = inner.parent() {
+            match up.kind() {
+                "parenthesized_expression" => inner = up,
+                "field_expression" => {
+                    return up
+                        .named_children(&mut up.walk())
+                        .last()
+                        .filter(|n| n.id() != inner.id() && n.kind() == "identifier")
+                        .map(|n| self.text(n).to_string())
+                        .unwrap_or_default();
+                }
+                _ => break,
+            }
+        }
+        String::new()
+    }
+
     /// `const T = struct { … }` and `const Self = @This();` outside any
     /// function: record the type's span and walk its body as a
     /// container. True when `node` was such a declaration (and walked).
@@ -645,7 +861,7 @@ impl<'a> ZigWalker<'a> {
                 ..Default::default()
             });
             self.containers.push((path, start));
-            self.walk_children(value);
+            self.walk_members(value);
             self.containers.pop();
             return true;
         }
@@ -871,6 +1087,7 @@ impl<'a> ZigWalker<'a> {
             .rev()
             .find(|t| t.var_name == name && start <= t.scope_byte && t.scope_byte < at)
             .map(|t| t.type_name.as_str())
+            .filter(|t| !t.is_empty())
     }
 
     /// A call shape whose first name may be a value: `t0.mul().sq()` with
@@ -923,11 +1140,9 @@ impl<'a> ZigWalker<'a> {
                 };
             }
             let ty = match p.ty {
+                PendingTy::Unknown => None,
                 PendingTy::Known(t) if t.contains('(') => {
-                    match self.shape_of_local(&t, p.caller, p.at) {
-                        Some(t) => Some(t),
-                        None => continue,
-                    }
+                    self.shape_of_local(&t, p.caller, p.at)
                 }
                 PendingTy::Known(t) => {
                     let within = self.fns.get(p.caller).and_then(|f| f.container);
@@ -993,14 +1208,13 @@ impl<'a> ZigWalker<'a> {
                     found
                 }
             };
-            if let Some(ty) = ty {
-                self.facts.local_types.push(cgg_core::LocalType {
-                    var_name: p.var,
-                    type_name: ty,
-                    scope_byte: p.at,
-                    type_module: String::new(),
-                });
-            }
+            // An empty type: the name is bound here, to what is not known.
+            self.facts.local_types.push(cgg_core::LocalType {
+                var_name: p.var,
+                type_name: ty.unwrap_or_default(),
+                scope_byte: p.at,
+                type_module: String::new(),
+            });
         }
     }
 
@@ -1075,6 +1289,715 @@ impl<'a> ZigWalker<'a> {
             site_line: (node.start_position().row as u32) + 1,
             site_byte: node.start_byte() as u32,
         });
+    }
+
+    /// Walk the members of a container or of the file.
+    fn walk_members(&mut self, node: Node) {
+        let outer = self.in_struct;
+        let this = matches!(node.kind(), "struct_declaration" | "source_file");
+        for ch in children(node) {
+            self.declares = true;
+            self.in_struct = this;
+            self.walk(ch);
+        }
+        self.declares = false;
+        self.in_struct = outer;
+    }
+
+    /// Walk a statement whose captures (`|x|`) are bound to what it tests,
+    /// iterates or, for a `switch` case, switches `on`.
+    fn walk_captures(&mut self, node: Node, on: Option<&str>) {
+        for ch in children(node) {
+            if ch.kind() != "payload" {
+                self.walk(ch);
+                continue;
+            }
+            let types: Vec<Option<String>> = match node.kind() {
+                "if_statement" | "if_expression" | "while_statement"
+                | "while_expression" => vec![
+                    node.child_by_field_name("condition")
+                        .and_then(|c| self.expr(c)),
+                ],
+                "for_statement" | "for_expression" => node
+                    .named_children(&mut node.walk())
+                    .take_while(|c| c.kind() != "payload")
+                    .map(|c| self.expr(c))
+                    .collect(),
+                "switch_case" => vec![self.case_type(node, on)],
+                _ => Vec::new(),
+            };
+            self.capture(ch, &types);
+        }
+    }
+
+    /// What a `switch` case captures: the field its label names, or the
+    /// value itself after `else`. `inline` cases of several labels give one
+    /// type each.
+    fn case_type(&self, case: Node, on: Option<&str>) -> Option<String> {
+        let on = on?;
+        let inline = case
+            .children(&mut case.walk())
+            .any(|c| c.kind() == "inline" || self.text(c) == "inline");
+        let labels: Vec<Node> = case
+            .named_children(&mut case.walk())
+            .take_while(|c| c.kind() != "payload")
+            .collect();
+        match labels.as_slice() {
+            [] if !inline => Some(on.to_string()),
+            [one, rest @ ..] if rest.is_empty() || !inline => {
+                if one.kind() != "field_expression"
+                    || one.child_by_field_name("object").is_some()
+                {
+                    return None;
+                }
+                let m = self.text(one.child_by_field_name("member")?);
+                Some(format!("{on}.{m}"))
+            }
+            _ => None,
+        }
+    }
+
+    /// Bind the names of a payload to `types`, in order.
+    fn capture(&mut self, payload: Node, types: &[Option<String>]) {
+        let names: Vec<Node> = payload
+            .named_children(&mut payload.walk())
+            .filter(|n| n.kind() == "identifier")
+            .collect();
+        for (i, n) in names.into_iter().enumerate() {
+            let name = self.text(n).to_string();
+            self.unknown_local(&name, payload.end_byte() as u32);
+            self.env.push((name, types.get(i).cloned().flatten()));
+        }
+    }
+
+    /// Record that `name` is bound at `at` to a value `local_types` holds no
+    /// type of, so that a same-named local of another block is not read.
+    fn unknown_local(&mut self, name: &str, at: u32) {
+        if let Some(&caller) = self.fn_stack.last().filter(|_| self.in_fn())
+            && name != "_"
+        {
+            self.pending.push(PendingLocal {
+                var: name.to_string(),
+                at,
+                caller,
+                ty: PendingTy::Unknown,
+            });
+        }
+    }
+
+    /// Bind a function's parameters, and note what it returns.
+    fn bind_params(&mut self, node: Node) {
+        let outer = self.env.len();
+        let params: Vec<Node> = node
+            .children(&mut node.walk())
+            .filter(|c| c.kind() == "parameters")
+            .flat_map(|ps| {
+                ps.named_children(&mut ps.walk())
+                    .filter(|p| p.kind() == "parameter")
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        for p in &params {
+            let name = p
+                .child_by_field_name("name")
+                .map(|n| self.text(n).to_string())
+                .unwrap_or_default();
+            let ty = p.child_by_field_name("type").and_then(|t| {
+                // `self: anytype`: an instance of the container around it.
+                if name == "self" && self.text(t) == "anytype" {
+                    Some("@This!".to_string())
+                } else {
+                    self.type_expr(t)
+                }
+            });
+            self.env.push((name, ty));
+        }
+        let Some(t) = node.child_by_field_name("type") else {
+            return;
+        };
+        let returns = self.type_expr(t);
+        if returns.is_none()
+            && let Some(head) = peel_type(t, self.source)
+            && let Some(at) = self.env.iter().rposition(|(n, _)| *n == head)
+        {
+            let own = at
+                .checked_sub(outer)
+                .map(|i| (i as u32, params.len() as u32));
+            self.facts
+                .zig_param_returns
+                .push((node.start_byte() as u32, own));
+        }
+        if let Some(&f) = self.fn_stack.last() {
+            self.fns[f].returns = returns;
+        }
+    }
+
+    /// `const x: T = …`, `const x = a.b;` in a function, test or block.
+    fn bind_local(&mut self, node: Node) {
+        let ty = node.child_by_field_name("type");
+        let names: Vec<Node> = node
+            .named_children(&mut node.walk())
+            .filter(|n| n.kind() == "identifier" && Some(n.id()) != ty.map(|t| t.id()))
+            .collect();
+        let Some(first) = names.first() else {
+            return;
+        };
+        let at = node.end_byte() as u32;
+        if self.bind_destructured(node, at) {
+            return;
+        }
+        let name = self.text(*first).to_string();
+        let value = self.name_and_value(node).map(|(_, v)| v);
+        if let Some(v) = value
+            && ty.is_none()
+            && self.imports_or_declares(v)
+        {
+            return;
+        }
+        let bound = match ty {
+            Some(t) => self.type_expr(t),
+            None => value.and_then(|v| self.expr(v)),
+        };
+        self.env.push((name, bound));
+    }
+
+    /// `const a, var b: *T = pair();`: each is of its own type, if written.
+    fn bind_destructured(&mut self, node: Node, at: u32) -> bool {
+        let parts = children(node);
+        let end = parts.iter().position(|c| c.kind() == "=");
+        let parts = &parts[..end.unwrap_or(parts.len())];
+        if !parts.iter().any(|c| c.kind() == ",") {
+            return false;
+        }
+        for part in parts.split(|c| c.kind() == ",") {
+            let declared =
+                matches!(part.first().map(|c| c.kind()), Some("const" | "var"));
+            let Some(name) = part.get(1).filter(|n| declared && n.kind() == "identifier")
+            else {
+                continue;
+            };
+            let name = self.text(*name).to_string();
+            let ty = part
+                .iter()
+                .position(|c| c.kind() == ":")
+                .and_then(|i| part.get(i + 1))
+                .and_then(|t| self.type_expr(*t));
+            self.unknown_local(&name, at);
+            self.env.push((name, ty));
+        }
+        true
+    }
+
+    /// `@import("x").Y`, `struct { … }`, `@This()`: a name the resolver
+    /// follows, in scope in its block.
+    fn imports_or_declares(&self, mut v: Node) -> bool {
+        while v.kind() == "field_expression" {
+            match v.child_by_field_name("object") {
+                Some(o) => v = o,
+                None => return false,
+            }
+        }
+        CONTAINERS.contains(&v.kind())
+            || v.kind() == "builtin_function"
+                && v.children(&mut v.walk()).any(|c| {
+                    c.kind() == "builtin_identifier"
+                        && matches!(self.text(c), "@import" | "@This")
+                })
+    }
+
+    fn declare_value(&mut self, name: String, expr: String, field: bool) {
+        self.facts.zig_values.push(cgg_core::ZigValue {
+            container: self.containers.last().map_or(u32::MAX, |(_, s)| *s),
+            name,
+            field,
+            expr,
+        });
+    }
+
+    /// A field of a container: its type, or, for one without (an enum's
+    /// value, a union's empty field), the container itself.
+    fn declare_field(&mut self, node: Node) {
+        let Some(name) = node
+            .child_by_field_name("name")
+            .map(|n| self.text(n).to_string())
+            .filter(|n| !n.is_empty())
+        else {
+            return;
+        };
+        let expr = match node.child_by_field_name("type") {
+            Some(t) => {
+                let expr = self.type_expr(t);
+                if let (Some(e), Some(v)) =
+                    (&expr, node.named_child(node.named_child_count() as u32 - 1))
+                    && v.id() != t.id()
+                {
+                    self.expect(v, e);
+                }
+                expr.unwrap_or_default()
+            }
+            // `struct { u8, Key }`: a tuple's, which has no name.
+            None if self.in_struct => return,
+            None => "@This!".to_string(),
+        };
+        self.declare_value(name, expr, true);
+    }
+
+    /// `var log: Log = .{};`, `pub const default = Config{};` in a container
+    /// or the file. What names a module or a type otherwise is recorded as
+    /// an import (`record_alias`) or by its span.
+    fn declare_variable(&mut self, node: Node) {
+        let Some(name) = node
+            .named_child(0)
+            .filter(|n| n.kind() == "identifier")
+            .map(|n| self.text(n).to_string())
+        else {
+            return;
+        };
+        let value = self.name_and_value(node).map(|(_, v)| v);
+        let expr = match (node.child_by_field_name("type"), value) {
+            // `= undefined`, `= null` give no value of their own.
+            (Some(t), _) => self.type_expr(t),
+            (None, Some(v)) if self.imports_or_declares(v) => return,
+            (None, v) => v.and_then(|v| self.expr(v)),
+        };
+        self.declare_value(name, expr.unwrap_or_default(), false);
+    }
+
+    /// `const x: T = .init(1)`: the type the value's place gives it.
+    fn expect_declared(&mut self, node: Node) {
+        let of = match node.child_by_field_name("type") {
+            Some(t) => self.type_expr(t),
+            // `x.y = .init(1);`
+            None if !is_declaration(node) => {
+                node.named_child(0).and_then(|l| self.expr(l))
+            }
+            None => None,
+        };
+        let last = node
+            .named_child_count()
+            .checked_sub(1)
+            .and_then(|i| node.named_child(i as u32));
+        if let (Some(t), Some(v)) = (of, last) {
+            self.expect(v, &t);
+        }
+    }
+
+    /// The value `v` is of type `ty`: note it for the decl literals `v` is
+    /// or holds.
+    fn expect(&mut self, v: Node, ty: &str) {
+        match v.kind() {
+            "call_expression" => {
+                if v.child_by_field_name("function").is_some_and(|f| {
+                    f.kind() == "field_expression"
+                        && f.child_by_field_name("object").is_none()
+                }) {
+                    self.expected.insert(v.id(), ty.to_string());
+                }
+            }
+            "try_expression" | "parenthesized_expression" | "unary_expression" => {
+                if let Some(c) = v.named_child(0) {
+                    self.expect(c, ty);
+                }
+            }
+            "catch_expression" | "binary_expression"
+                if v.kind() == "catch_expression" || is_orelse(v) =>
+            {
+                for c in [
+                    v.named_child(0),
+                    v.named_child(v.named_child_count() as u32 - 1),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    self.expect(c, ty);
+                }
+            }
+            "if_expression" => {
+                let cond = v.child_by_field_name("condition").map(|c| c.id());
+                let arms: Vec<Node> = v
+                    .named_children(&mut v.walk())
+                    .filter(|c| Some(c.id()) != cond)
+                    .collect();
+                for c in arms {
+                    self.expect(c, ty);
+                }
+            }
+            "switch_expression" => {
+                let cases: Vec<Node> = v
+                    .named_children(&mut v.walk())
+                    .filter(|c| c.kind() == "switch_case")
+                    .filter_map(|c| {
+                        c.named_child(c.named_child_count().checked_sub(1)? as u32)
+                    })
+                    .collect();
+                for c in cases {
+                    self.expect(c, ty);
+                }
+            }
+            "anonymous_struct_initializer" => {
+                if let Some(list) = v.named_child(0) {
+                    self.expect_fields(list, ty);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `.{ .a = .init(1) }` of type `ty`: `.init` is one of `ty.a`'s, and in
+    /// an array's `.{ .init(1) }` one of `ty`'s.
+    fn expect_fields(&mut self, list: Node, ty: &str) {
+        let fields: Vec<Node> = list.named_children(&mut list.walk()).collect();
+        for f in fields {
+            if f.kind() != "assignment_expression" {
+                // `.{ .{ a, .init(1) } }`: a list of tuples, or of arrays.
+                let list = (f.kind() == "anonymous_struct_initializer")
+                    .then(|| f.named_child(0))
+                    .flatten();
+                let mixed = list.is_some_and(|l| {
+                    l.named_children(&mut l.walk())
+                        .any(|c| !matches!(c.kind(), "assignment_expression" | "comment"))
+                });
+                if !mixed {
+                    self.expect(f, ty);
+                }
+                continue;
+            }
+            if let Some(l) = f.child_by_field_name("left")
+                && l.child_by_field_name("object").is_none()
+                && let Some(m) = l.child_by_field_name("member")
+                && let Some(v) = f.child_by_field_name("right")
+            {
+                let field = format!("{ty}.{}", self.text(m));
+                self.expect(v, &field);
+            }
+        }
+    }
+
+    /// The arguments of a builtin: `@call(mode, f, args)` calls `f`,
+    /// `@export(&f, …)` and a cast take it as a value, and `@as(T, .init())`
+    /// types its operand.
+    fn builtin(&mut self, node: Node, name: &str) {
+        let args: Vec<Node> = node
+            .children(&mut node.walk())
+            .find(|c| c.kind() == "arguments")
+            .map(|a| a.named_children(&mut a.walk()).collect())
+            .unwrap_or_default();
+        match (name, args.as_slice()) {
+            ("@call", [_, f, ..]) => {
+                let local = f.kind() == "identifier"
+                    && self.env.iter().any(|(n, _)| n == self.text(*f));
+                if let Some(path) = plain_path(*f, self.source).filter(|_| !local) {
+                    let (recv, name) = path.rsplit_once('.').unwrap_or(("", &path));
+                    let zig = f
+                        .child_by_field_name("object")
+                        .and_then(|o| self.receiver_of(o));
+                    self.site(node, name, recv, zig);
+                    self.facts.references.push(RefRecord {
+                        name: name.to_string(),
+                        receiver_hint: recv.to_string(),
+                        site_line: (node.start_position().row as u32) + 1,
+                        site_byte: node.start_byte() as u32,
+                        ..Default::default()
+                    });
+                }
+            }
+            ("@as", [t, v]) => {
+                if let Some(t) = self.type_expr(*t) {
+                    self.expect(*v, &t);
+                }
+                if self.reference_sites {
+                    self.value(*v);
+                }
+            }
+            ("@TypeOf", _) => {}
+            _ if self.reference_sites => {
+                for a in args {
+                    self.value(a);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn site(&mut self, call: Node, name: &str, written: &str, recv: Option<Recv>) {
+        let Some(recv) = recv else {
+            return;
+        };
+        let (recv, declared) = match recv {
+            Recv::Read(r) => (r, false),
+            Recv::Declared(r) => (r, true),
+        };
+        if declared {
+            self.literal_heads.push(self.facts.zig_sites.len());
+        }
+        self.facts.zig_sites.push(cgg_core::ZigSite {
+            site_byte: call.start_byte() as u32,
+            name: name.to_string(),
+            written: written.len() as u32,
+            recv,
+        });
+    }
+
+    /// The receiver of a call, as [`cgg_core::ZigSite`] writes it.
+    fn receiver(&mut self, call: Node) -> Option<Recv> {
+        if let Some(t) = self.expected.remove(&call.id()) {
+            return Some(Recv::Read(t));
+        }
+        let f = unprefixed(call.child_by_field_name("function")?);
+        if f.kind() != "field_expression" {
+            return None;
+        }
+        self.receiver_of(f.child_by_field_name("object")?)
+    }
+
+    fn receiver_of(&self, obj: Node) -> Option<Recv> {
+        let expr = self.expr(obj);
+        match self.head_of(obj) {
+            Head::Local => Some(Recv::Read(expr.unwrap_or_default())),
+            Head::Declared => expr.map(Recv::Declared),
+            Head::Other => expr.map(Recv::Read),
+        }
+    }
+
+    /// A receiver headed by a declaration (`log.info()`, `Color.red.name()`,
+    /// `App.create().run()`): recorded unless it is a plain module or type
+    /// path, which the resolver follows as written.
+    fn settle_literal_heads(&mut self) {
+        let values: std::collections::HashSet<&str> = self
+            .facts
+            .zig_values
+            .iter()
+            .filter(|v| !v.field)
+            .map(|v| v.name.as_str())
+            .collect();
+        let outside: std::collections::HashSet<&str> = self
+            .facts
+            .imports
+            .iter()
+            .filter(|i| {
+                i.kind == "import" && matches!(i.path.as_str(), "std" | "builtin")
+            })
+            .map(|i| i.alias.as_str())
+            .collect();
+        let mut declared = std::mem::take(&mut self.literal_heads)
+            .into_iter()
+            .peekable();
+        let mut i = 0;
+        self.facts.zig_sites.retain(|z| {
+            let read = declared.next_if_eq(&i).is_none();
+            i += 1;
+            let head = z.recv.split(['.', '(', '!']).next().unwrap_or("");
+            read || values.contains(head)
+                || z.recv.contains(['.', '(']) && !outside.contains(head)
+        });
+        self.facts.zig_sites.sort_by_key(|z| z.site_byte);
+    }
+
+    fn head_of(&self, mut n: Node) -> Head {
+        loop {
+            let next = match n.kind() {
+                "identifier" => {
+                    let t = self.text(n);
+                    return if self.env.iter().any(|(e, _)| e == t) {
+                        Head::Local
+                    } else {
+                        Head::Declared
+                    };
+                }
+                "field_expression" | "index_expression" => {
+                    n.child_by_field_name("object")
+                }
+                "call_expression" => n.child_by_field_name("function"),
+                "unary_expression" => n.child_by_field_name("argument"),
+                "binary_expression" => n.child_by_field_name("left"),
+                "parenthesized_expression"
+                | "null_coercion_expression"
+                | "dereference_expression"
+                | "try_expression"
+                | "catch_expression"
+                | "await_expression" => n.named_child(0),
+                _ => return Head::Other,
+            };
+            match next {
+                Some(c) => n = c,
+                None => return Head::Other,
+            }
+        }
+    }
+
+    /// The type a type annotation names, as an expression of an instance.
+    fn type_expr(&self, mut t: Node) -> Option<String> {
+        for _ in 0..12 {
+            match t.kind() {
+                k if TYPE_PREFIXES.contains(&k) => {
+                    t = t.named_child(t.named_child_count().checked_sub(1)? as u32)?;
+                }
+                "error_union_type" => t = t.child_by_field_name("ok")?,
+                "parenthesized_expression" => t = t.named_child(0)?,
+                k if CONTAINERS.contains(&k) => {
+                    return Some(format!("@at:{}!", t.start_byte()));
+                }
+                "identifier" | "field_expression" | "call_expression"
+                | "builtin_function" | "if_expression" => {
+                    let e = self.expr(t)?;
+                    return Some(if e.ends_with('!') { e } else { e + "!" });
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// The value or type an expression gives ([`cgg_core::ZigSite`]).
+    fn expr(&self, n: Node) -> Option<String> {
+        let e = self.expr_at(n, 0)?;
+        // A chain grows by what its locals were built from.
+        (e.len() <= 400).then_some(e)
+    }
+
+    fn expr_at(&self, n: Node, depth: u8) -> Option<String> {
+        if depth > 40 {
+            return None;
+        }
+        // `@"type"` too, unless it holds what separates an expression.
+        let plain = |t: &str| {
+            let t = t
+                .strip_prefix("@\"")
+                .and_then(|t| t.strip_suffix('"'))
+                .map_or_else(|| t.to_string(), |t| t.replace(['-', ' ', ':'], "_"));
+            !t.is_empty() && t.chars().all(|c| c.is_alphanumeric() || c == '_')
+        };
+        let sub = |c: Option<Node>| self.expr_at(c?, depth + 1);
+        match n.kind() {
+            "identifier" => {
+                let t = self.text(n);
+                match self.env.iter().rev().find(|(e, _)| e == t) {
+                    Some((_, ty)) => ty.clone(),
+                    None => plain(t).then(|| t.to_string()),
+                }
+            }
+            "field_expression" => {
+                let m = self.text(n.child_by_field_name("member")?);
+                if !plain(m) {
+                    return None;
+                }
+                Some(format!("{}.{m}", sub(n.child_by_field_name("object"))?))
+            }
+            "index_expression" => sub(n.child_by_field_name("object")),
+            k if TYPE_PREFIXES.contains(&k) => {
+                sub(n.named_child(n.named_child_count().checked_sub(1)? as u32))
+            }
+            "parenthesized_expression"
+            | "null_coercion_expression"
+            | "dereference_expression"
+            | "try_expression"
+            | "await_expression"
+            | "comptime_expression" => sub(n.named_child(0)),
+            "catch_expression" => sub(n.named_child(0)),
+            "binary_expression" if is_orelse(n) => sub(n.child_by_field_name("left"))
+                .or_else(|| sub(n.child_by_field_name("right"))),
+            "unary_expression" if n.child(0).is_some_and(|op| self.text(op) == "&") => {
+                sub(n.child_by_field_name("argument"))
+            }
+            "struct_initializer" => self.type_expr(n.named_child(0)?),
+            "if_expression" => self.either(n),
+            "call_expression" => {
+                let of = n.child_by_field_name("function")?;
+                let f = unprefixed(of);
+                let callee = match f.kind() {
+                    // A function held in a local.
+                    "identifier" => {
+                        let t = self.text(f);
+                        if !plain(t) || self.env.iter().any(|(e, _)| e == t) {
+                            return None;
+                        }
+                        t.to_string()
+                    }
+                    "field_expression" => sub(Some(f))?,
+                    _ => return None,
+                };
+                let mut args = String::new();
+                let mut types = false;
+                for a in n
+                    .named_children(&mut n.walk())
+                    .filter(|a| a.id() != of.id() && a.kind() != "comment")
+                {
+                    if !args.is_empty() || types {
+                        args.push(',');
+                    }
+                    match self.type_argument(a, depth) {
+                        Some(t) => {
+                            types = true;
+                            args.push_str(&t);
+                        }
+                        None => args.push('_'),
+                    }
+                }
+                Some(if types {
+                    format!("{callee}({args})")
+                } else {
+                    format!("{callee}()")
+                })
+            }
+            "builtin_function" => {
+                let name = n
+                    .children(&mut n.walk())
+                    .find(|c| c.kind() == "builtin_identifier")
+                    .map(|b| self.text(b))?;
+                let args = n
+                    .children(&mut n.walk())
+                    .find(|c| c.kind() == "arguments")?;
+                match name {
+                    "@This" => Some("@This".to_string()),
+                    "@as" => self.type_expr(args.named_child(0)?),
+                    "@constCast" | "@volatileCast" | "@alignCast" => {
+                        sub(args.named_child(0))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// `if (c) a else b` where one arm is `null`, `void` or leaves (`return`)
+    /// is the other.
+    fn either(&self, n: Node) -> Option<String> {
+        let cond = n.child_by_field_name("condition").map(|c| c.id());
+        let arms: Vec<Node> = n
+            .named_children(&mut n.walk())
+            .filter(|c| Some(c.id()) != cond && c.kind() != "comment")
+            .filter(|c| {
+                !matches!(
+                    c.kind(),
+                    "return_expression" | "break_expression" | "continue_expression"
+                ) && self.text(*c) != "void"
+            })
+            .collect();
+        // With a capture there are more: the arm may be what it binds.
+        match arms.as_slice() {
+            [one] => self.expr_at(*one, 1),
+            _ => None,
+        }
+    }
+
+    /// An argument that names a type (`App`, `mod.App`), as `mod/App`.
+    fn type_argument(&self, a: Node, depth: u8) -> Option<String> {
+        if !matches!(a.kind(), "identifier" | "field_expression")
+            && !TYPE_PREFIXES.contains(&a.kind())
+        {
+            return None;
+        }
+        let last = plain_path(a, self.source).or_else(|| peel_type(a, self.source))?;
+        if !last
+            .rsplit('.')
+            .next()?
+            .starts_with(|c: char| c.is_ascii_uppercase())
+        {
+            return None;
+        }
+        let e = self.expr_at(a, depth + 1)?;
+        (!e.contains(['(', '!'])).then(|| e.replace('.', "/"))
     }
 
     fn walk_children(&mut self, node: Node) {

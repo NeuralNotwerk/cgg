@@ -172,8 +172,10 @@ pub(crate) fn dart_package(
 /// The modules a Zig `build.zig` declares, as `zig-module` import records
 /// (`alias` the module name, `path` its root file relative to the build
 /// script): each `addModule("<name>", .{ … .root_source_file =
-/// b.path("<path>") … })`. A module whose root is computed (not a string
-/// literal) is skipped.
+/// b.path("<path>") … })`, and each name a module held by a constant is
+/// imported as (`const m = b.createModule(.{ … });`, `x.addImport("<name>",
+/// m)`, `.{ .name = "<name>", .module = m }`). A module whose root is computed
+/// (not a string literal) is skipped.
 pub(crate) fn zig_build_modules(source: &[u8]) -> Vec<cgg_core::ImportRecord> {
     let text = String::from_utf8_lossy(source);
     let mut out = Vec::new();
@@ -184,38 +186,78 @@ pub(crate) fn zig_build_modules(source: &[u8]) -> Vec<cgg_core::ImportRecord> {
         let end = rest.find('"')?;
         Some((rest[..end].to_string(), skipped + end + 2))
     };
-    let mut at = 0usize;
-    while let Some(i) = text[at..].find("addModule(") {
-        let start = at + i + "addModule(".len();
-        at = start;
-        let Some((name, used)) = quoted(&text[start..]) else {
-            continue;
-        };
-        // The options struct of this call: up to its closing `})`.
-        let rest = &text[start + used..];
-        let window = &rest[..rest.find("})").unwrap_or(rest.len()).min(rest.len())];
-        let Some(j) = window.find(".root_source_file") else {
-            continue;
-        };
-        let after = &window[j..];
-        let Some(k) = after.find(".path(") else {
-            continue;
-        };
-        let Some((root, _)) = quoted(&after[k + ".path(".len()..]) else {
-            continue;
-        };
-        if name.is_empty() || root.is_empty() {
-            continue;
+    let record = |name: String, root: String, at: usize| cgg_core::ImportRecord {
+        scope: None,
+        kind: "zig-module".into(),
+        path: root,
+        alias: name,
+        site_line: text[..at].matches('\n').count() as u32 + 1,
+        site_byte: at as u32,
+    };
+    // The root file an options struct names: up to its closing `})`.
+    let root_of = |rest: &str| -> Option<String> {
+        let window = &rest[..rest.find("})").unwrap_or(rest.len())];
+        let after = &window[window.find(".root_source_file")?..];
+        let (root, _) = quoted(&after[after.find(".path(")? + ".path(".len()..])?;
+        (!root.is_empty()).then_some(root)
+    };
+    // `const m = b.` before a call: `m`.
+    let held_by = |before: &str| -> Option<String> {
+        let line = before.rsplit(['\n', ';', '{']).next()?.trim();
+        let line = line.strip_prefix("const ")?;
+        let name = line.split(['=', ':']).next()?.trim();
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let made = line.split_once('=')?.1.trim().strip_suffix('.')?;
+        (!name.is_empty() && name.chars().all(word) && made.chars().all(word))
+            .then(|| name.to_string())
+    };
+    // The modules constants hold; `None` when two of one name differ.
+    let mut held: std::collections::HashMap<String, Option<String>> =
+        std::collections::HashMap::new();
+    for call in ["addModule(", "createModule("] {
+        for (i, _) in text.match_indices(call) {
+            let start = i + call.len();
+            let mut rest = &text[start..];
+            let mut root = None;
+            if call == "createModule(" {
+                root = root_of(rest);
+            } else if let Some((name, used)) = quoted(rest) {
+                rest = &rest[used..];
+                root = root_of(rest);
+                if let Some(root) = root.as_ref().filter(|_| !name.is_empty()) {
+                    out.push(record(name, root.clone(), start));
+                }
+            }
+            if let Some(var) = held_by(&text[..i]) {
+                held.entry(var)
+                    .and_modify(|r| {
+                        if *r != root {
+                            *r = None;
+                        }
+                    })
+                    .or_insert(root);
+            }
         }
-        let line = text[..start].matches('\n').count() as u32 + 1;
-        out.push(cgg_core::ImportRecord {
-            scope: None,
-            kind: "zig-module".into(),
-            path: root,
-            alias: name,
-            site_line: line,
-            site_byte: start as u32,
-        });
+    }
+    if held.is_empty() {
+        return out;
+    }
+    for (open, between) in [("addImport(", ","), (".name =", ", .module =")] {
+        for (i, _) in text.match_indices(open) {
+            let start = i + open.len();
+            let Some((name, used)) = quoted(&text[start..]) else {
+                continue;
+            };
+            let Some(rest) = text[start + used..].strip_prefix(between) else {
+                continue;
+            };
+            let var = rest.split([')', '}', ',']).next().unwrap_or("").trim();
+            if let Some(Some(root)) = held.get(var)
+                && !name.is_empty()
+            {
+                out.push(record(name, root.clone(), start));
+            }
+        }
     }
     out
 }

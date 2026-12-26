@@ -3409,11 +3409,13 @@ fn propagate_file_types(
                 None => local_type_map.get(rh).copied(),
             }
         } else if zig {
-            rust_lets.visible(
-                rh,
-                rref.site_byte,
-                enclosing.map(|d| (d.start_byte, d.end_byte)),
-            )
+            rust_lets
+                .visible(
+                    rh,
+                    rref.site_byte,
+                    enclosing.map(|d| (d.start_byte, d.end_byte)),
+                )
+                .filter(|ty| !ty.is_empty())
         } else if go {
             // Go's own reading stays file-wide, as before; only a value
             // made through a package is looked up where it is in scope. A

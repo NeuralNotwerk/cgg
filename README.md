@@ -564,7 +564,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Dart | import 'file.dart', `as`, `show`/`hide`, exports | params, fields and locals, by annotation or value (`T()`, `make()`, `T.open()`) | cascades are calls; `@pragma('vm:entry-point')` is a dead-code root | `.dart` |
 | Scala | import pkg.Class, wildcards | params, fields and locals, by annotation or value (`new T`, `T(…)`, `make()`) | Object declarations; a class body calls from its constructor, an object body from `<clinit>` | `.scala` `.sc` |
 | HCL | — | — | Block labels as definitions | `.tf` `.hcl` `.tfvars` |
-| Zig | @import("std") | params, `x: T` locals, `@This()`, values of a generic's instance (`List(u8){}`) | — | `.zig` |
+| Zig | @import("std") | params, locals, fields and captures, by annotation or value (`T{}`, `.init()`, `make()`, `gpa.create(T)`); `@This()`; values of a generic's instance (`List(u8){}`) | `export fn`, `build` in `build.zig` and the hooks `std` calls (`format`, `jsonParse`) are dead-code roots | `.zig` |
 | Groovy | import (`as`, `.*`, static) | params, closure params, `for (T x in …)`, `catch`, `try` resources, `x as T` | Closures, methods; a bare call is read in the scope of its class (an inherited method `high`, `medium` inside a closure); `@Delegate` and `@SelfType` members (`medium`); Jenkins shared-library steps (`vars/<step>.groovy`) | `.groovy` `.gradle` |
 | Julia | using, import, `include` inside a module, `Mod.f()` paths | `x::T` parameters, `m = T(…)` locals | Multiple dispatch, methods narrowed by argument count and certain types; `(m::T)(x)` callable values, macros, `\|>`, `∘`, `f.(xs)` | `.jl` |
 | Perl | use (import lists, `@EXPORT`), require, `Pkg::f` and `Pkg->m` paths, `@ISA`/`parent`/`base`/`extends`/`with` chains, `SUPER::`, `next::method` | the invocant, `Pkg->new` locals and fields | Subs and packages; a call the tree sends to `AUTOLOAD` is `medium` | `.pl` `.pm` `.t` |
@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(15221 callables, 50478 edges, 12492 cross-file, 3954ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(15306 callables, 50753 edges, 12514 cross-file, 3120ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 

@@ -89,8 +89,8 @@ pub use facts::{
     STRING_REF_HINT, ScopedType, TestRole, TsHiding, TsMemberKind, TsScope,
     TsScopeMember, TypeSpan, UnifiedDecl, UnreachableRegion, VALUE_REF_HINT,
     VHDL_ARCHITECTURE_ATTR, VHDL_PROCESS_ATTR, ValueCopy, VhdlFacts, VhdlSite, VhdlUse,
-    ViewRef, Vis, VuexCall, VuexFacts, VuexOn, first_template_arg, is_declaration_file,
-    last_scope_segment, looks_like_type_name, template_pointee,
+    ViewRef, Vis, VuexCall, VuexFacts, VuexOn, ZigSite, ZigValue, first_template_arg,
+    is_declaration_file, last_scope_segment, looks_like_type_name, template_pointee,
 };
 pub use frameworks::{
     EntryShape, FRAMEWORK_ENTRY_DISCLAIMER, FRAMEWORK_ENTRY_SENTINEL, FrameworkCoverage,
