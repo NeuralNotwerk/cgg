@@ -1,5 +1,15 @@
 # clojure
 
+> 0.22.10 (2026-12-26): where the text below disagrees, this holds. Bare
+> threading steps, `apply`, `(#'f x)`, `((partial f 1) x)` and vars defined as
+> `partial`/`comp`/another function are calls; `deftest`/`defspec` are callables
+> marked `test`; the functions a `:gen-class` class calls are roots; quoted
+> data, `case` constants and the members in `..` are not calls; `:only`,
+> `:exclude`, `:rename`, prefix lists, `:require-macros`, `in-ns` and a quoted
+> `(require …)` are read; `Foo.`, `new Foo` and `->Foo` reach the type; `.clj`
+> and `.cljs` copies and reader-conditional branches are chosen by platform.
+> Evidence: `crates/cgg/tests/clojure_calls.rs`.
+>
 > 0.17.1 (`integrate/0171`, 2026-12-08): in a file with several `ns` forms each form's requires hold to the next, and a second `ns` form naming the same namespace keeps its aliases (scoped imports, §07). Evidence: `crates/cgg/tests/scoped_imports.rs` and fixtures under `target/scratch/fx0171docs/sc/`.
 >
 > Re-checked against 0.17.0 (2026-12-08): no Clojure plugin change; Clojure is NA for the 0.16.1 scoped imports, and since 0.17.0 `-t json` edges below `high` carry an `uncertain` cause. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
