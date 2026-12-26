@@ -1860,3 +1860,52 @@ fn nested_calls_of_an_overloaded_intrinsic_are_typed_once() {
     a += ")\nend subroutine\nsubroutine s(x)\nend subroutine\n";
     edges(&[("a.f90", &a)], &["a.f90:24 -> a.f90:26 s high"]);
 }
+
+/// A preprocessor macro among the attributes of a declaration, as in code
+/// that is built with static or dynamic memory: `dimension(…)` still says the
+/// rank of every name, and a macro alone leaves it unknown.
+#[test]
+fn a_macro_in_a_declaration_hides_no_dimensions() {
+    edges(
+        &[(
+            "a.F90",
+            "module h
+  interface post
+    module procedure post_0d, post_2d
+  end interface
+  type cs_t
+    real ALLOCABLE_, dimension(NI_,NJ_) :: a, &
+      b
+    real ALLOCABLE_ :: c, d
+    real DIMS_ :: e
+    real :: f = 1.0
+  end type
+contains
+  subroutine post_0d(x)
+    real, intent(in) :: x
+  end subroutine
+  subroutine post_2d(x)
+    real, intent(in) :: x(:,:)
+  end subroutine
+  subroutine t(cs)
+    type(cs_t), intent(in) :: cs
+    call post(cs%a)
+    call post(cs%b)
+    call post(cs%d)
+    call post(cs%e)
+    call post(cs%f)
+  end subroutine
+end module
+",
+        )],
+        &[
+            "a.F90:21 -> a.F90:16 h::post_2d high",
+            "a.F90:22 -> a.F90:16 h::post_2d high",
+            "a.F90:23 -> a.F90:13 h::post_0d medium",
+            "a.F90:23 -> a.F90:16 h::post_2d medium",
+            "a.F90:24 -> a.F90:13 h::post_0d medium",
+            "a.F90:24 -> a.F90:16 h::post_2d medium",
+            "a.F90:25 -> a.F90:13 h::post_0d high",
+        ],
+    );
+}

@@ -52,6 +52,9 @@ pub struct Cli {
     pub paths: Vec<PathBuf>,
 
     /// Write output to FILE instead of stdout. Use `-` for stdout.
+    ///
+    /// The audit document goes beside it, as `FILE.audit.json`; `--metrics`
+    /// puts it elsewhere (`--metrics /dev/null` for none).
     #[arg(short = 'o', long = "output", value_name = "FILE")]
     pub output: Option<PathBuf>,
 

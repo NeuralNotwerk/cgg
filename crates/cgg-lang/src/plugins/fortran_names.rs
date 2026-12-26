@@ -693,8 +693,54 @@ impl<'a> Names<'a> {
         }
         base.data |= parameter;
         let mut out = Vec::new();
+        // A macro among the attributes (`real ALLOCABLE_, dimension(n) :: a, b`)
+        // is an error before the names. With no comma before the macro the
+        // `::` is part of the error, and what stands before it are attributes
+        // the grammar took for names.
+        let mut names_from = node.start_byte();
+        for e in children(node) {
+            match e.kind() {
+                "::" => break,
+                "ERROR" => {}
+                _ => continue,
+            }
+            let text = self.text(e);
+            let first = text.split_once("::").map(|(_, first)| first.trim());
+            if first.is_some() {
+                names_from = e.start_byte();
+                for a in children(node) {
+                    if a.start_byte() < names_from
+                        && a.kind() == "sized_declarator"
+                        && self.text(a).starts_with("dimension")
+                    {
+                        base.data = true;
+                        base.rank =
+                            child_of_kind(a, "size").and_then(|z| self.rank_of(z));
+                    }
+                }
+            }
+            if base.rank == Some(0) {
+                // The macro may be what gives the dimensions.
+                base.rank = None;
+            }
+            let Some(first) = first else { continue };
+            let end = first
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .unwrap_or(first.len());
+            if end > 0 {
+                let mut var = base.clone();
+                if first[end..].trim_start().starts_with('(') {
+                    (var.data, var.rank) = (true, None);
+                }
+                out.push((first[..end].to_string(), var, external));
+            }
+            break;
+        }
         let mut c = node.walk();
         for d in node.children_by_field_name("declarator", &mut c) {
+            if d.start_byte() < names_from {
+                continue;
+            }
             let mut var = base.clone();
             let mut d = d;
             while matches!(d.kind(), "init_declarator" | "pointer_init_declarator") {
