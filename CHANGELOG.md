@@ -104,7 +104,35 @@ so do some node ids** (see Compatibility).
 
 ### Performance
 
-PERFORMANCE_TBD
+Release comparison against v0.22.10 (`scripts/compare-release.py`, all 500
+corpus repos, one at a time, cgg on its default threads; 0.22.10's timings read
+from the cache, only 0.22.11 timed): **912.1 s → 804.6 s (−11.8%), median
+per-repo delta −10.0%**. That is the machine, not a faster cgg: other jobs
+slowed it more during the 0.22.10 run, and the 469 repos whose results do not
+change read 799.6 s → 699.9 s (−12.5%). Two measurements that do not depend on
+when each version ran:
+
+- 35 repos with unchanged edge counts, both release builds started together at
+  `--jobs 1`: 231.6 s → 234.0 s of CPU time (+1.0%), median −0.1%.
+- Instructions executed by development builds of both versions, counted with
+  `valgrind --tool=cachegrind` at `--jobs 1`:
+
+| Repositories | Change per repository |
+| --- | --- |
+| Nix: home-manager, lanzaboote | +19.7%, +1.3% |
+| Starlark: bazel-skylib | +13.8% |
+| CMake: CMake's own tree | −0.8% |
+| 4 of other languages: gson, scrapy, kong, scala-play | +0.2% to +0.7% |
+| 4 that looked slower in the timings above | −0.6% to +0.1% |
+
+home-manager and bazel-skylib do more work because they get 2.9 and 5.3 times
+the edges.
+
+31 repos change. Edges go from 14,961,735 to 14,965,292, callables from
+5,963,823 to 5,966,000 and unresolved calls from 6,615,206 to 6,603,586. One
+repo loses edges: kythe, 3 fewer, where calls to Bazel's own
+`native.register_toolchains` were bound to a function of the same name.
+Dead-code findings go from 1,485,632 to 1,485,363.
 
 ### Compatibility
 

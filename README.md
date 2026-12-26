@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(15503 callables, 51408 edges, 12600 cross-file, 2520ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(15503 callables, 51408 edges, 12600 cross-file, 2784ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -2987,8 +2987,8 @@ know](#adding-a-framework-cgg-does-not-know).
   bounded JavaScript-family syntax set in its README.
 - Dead-code signal coverage is very uneven across languages. `visibility` is
   extracted for 8 of 50 plugins, real attributes for 11, and value-reference
-  capture for 31. Every report prints a per-language capability table so a "no"
-  column is visible before the findings are.
+  capture for at least 32. Every report prints a per-language capability table
+  so a "no" column is visible before the findings are.
 
 ## Potential future improvements
 
@@ -3011,7 +3011,7 @@ flight.
   (`#ifdef __OBJC__`, or C++ beside it) has no callable, so only its
   adopters' overrides are linked. The members of a C++ class in an `.mm`
   file are extracted; a call through a C++ object there (`e.run()`) is
-  not. (Function-as-value capture covers 31 plugins.)
+  not. (Function-as-value capture covers at least 32 plugins.)
 - **Frameworks written in markup.** `.razor` (Blazor), `.vue` and `.astro`
   files are not parsed, so their routes and handlers are reported as a gap.
   A Blazor `.razor.cs` code-behind is read.
