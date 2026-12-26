@@ -671,6 +671,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                     f.root_path = stable_ids::root_relative(&cand.path, &id_roots)
                         .to_string_lossy()
                         .into_owned();
+                    if lang == "nix" {
+                        cgg_lang::plugins::nix::name_file(&mut f);
+                    }
                     // Whether the file is a minified bundle, which the
                     // side channels below skip: measured once.
                     let not_minified =
@@ -1628,6 +1631,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     {
         let _s = cgg_core::profile::span("resolve::lua-tables");
         cgg_resolve::lua_tables::settle(&mut all_facts);
+    }
+    {
+        let _s = cgg_core::profile::span("resolve::nix-sets");
+        cgg_resolve::nix_sets::settle(&mut all_facts);
     }
     // Swift and Scala `a.store.log.put()`: `a` is typed by the propagation,
     // the members after it by their declarations.

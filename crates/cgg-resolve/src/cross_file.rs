@@ -4825,7 +4825,7 @@ pub fn resolve(
                     );
                 // What a Lua local holds may be known (`lua_tables`).
                 // Nor a Julia one whose type is known (`m::Model`, `m(x)`).
-                let local_known = matches!(lang.as_str(), "lua" | "julia" | "solidity")
+                let local_known = matches!(lang.as_str(), "lua" | "julia" | "nix" | "solidity")
                     && facts.ns_calls.contains_key(&ri);
                 if locals.shadows_bare_call(r) && !names_a_macro && !local_known {
                     // A local whose type is known is an instance: calling
@@ -5283,8 +5283,11 @@ pub fn resolve(
                         module_certain = cids.len() == 1;
                         if cids.is_empty() {
                             let path = ns.qn.rsplit_once('.').map_or("", |(p, _)| p);
-                            // A bare Lua or R name is no module's.
-                            refused_module = (!matches!(lang.as_str(), "lua" | "r")
+                            // A bare Lua, Nix or R name is no module's.
+                            refused_module = (!matches!(
+                                lang.as_str(),
+                                "lua" | "nix" | "r"
+                            )
                                 || !path.is_empty())
                             .then(|| path.to_string());
                             None
@@ -13266,7 +13269,11 @@ pub(crate) fn nested_function_ids(
     let mut by_file: HashMap<FileId, Vec<&cgg_core::graph::CallableNode>> =
         HashMap::new();
     for c in graph.callables.values() {
-        if !c.synthetic && NESTED_SCOPE_LANGS.contains(&c.language.as_str()) {
+        // A Nix file's own callable returns what it contains.
+        if !c.synthetic
+            && NESTED_SCOPE_LANGS.contains(&c.language.as_str())
+            && !c.attributes.iter().any(|a| a == cgg_core::NIX_FILE_ATTR)
+        {
             by_file.entry(c.file).or_default().push(c);
         }
     }

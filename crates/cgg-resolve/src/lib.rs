@@ -45,6 +45,7 @@ pub mod kotlin_scope;
 pub mod kotlin_types;
 mod libscope;
 pub mod lua_tables;
+pub mod nix_sets;
 pub mod member_types;
 mod modules;
 pub mod names;

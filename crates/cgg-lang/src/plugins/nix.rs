@@ -5,12 +5,18 @@
 //! `binding`s in a `let`/`rec`/attrset where the right-hand side is a
 //! `function_expression`. Calls are `apply_expression` (juxtaposition
 //! is application; `f x` applies `f` to `x`). The built-in `import`
-//! is a regular function — we surface it as an import record.
+//! is a regular function — we surface it as an import record. A file
+//! whose own expression is a function (a module, a package, an overlay)
+//! is a callable too, named by the end of its path. What each name holds is
+//! read by [`super::nix_sets`].
 
 use crate::LanguagePlugin;
 use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::FileId};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use tree_sitter::{Node, Tree};
+
+use super::nix_sets;
 
 #[derive(Debug)]
 pub struct NixPlugin;
@@ -28,7 +34,7 @@ impl LanguagePlugin for NixPlugin {
 
     fn extract(
         &self,
-        _ctx: &crate::ExtractCtx<'_>,
+        ctx: &crate::ExtractCtx<'_>,
         file: FileId,
         path: &Path,
         tree: &Tree,
@@ -39,10 +45,49 @@ impl LanguagePlugin for NixPlugin {
             source,
             facts: &mut facts,
             import_aliases: Vec::new(),
+            calls: HashMap::new(),
+            exposed: HashSet::new(),
         };
         w.collect_import_aliases(tree.root_node());
+        w.collect_exposed(tree.root_node());
+        let file_def = w.record_file(tree.root_node(), path);
         w.walk(tree.root_node());
+        let calls = w.calls;
+        facts.nix = Some(Box::new(nix_sets::Reader::read(
+            tree.root_node(),
+            source,
+            &calls,
+            ctx.reference_sites,
+            file_def,
+        )));
         facts
+    }
+
+    fn parse_source(&self, _path: &Path, source: &[u8]) -> Option<Vec<u8>> {
+        nix_sets::pipe_rewrite(source)
+    }
+}
+
+/// The name of a file's own callable: the file's, with its directory's when
+/// that is what tells it apart (`git/default.nix`).
+fn file_name(path: &Path) -> String {
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+    let file = name(path).unwrap_or_default();
+    match path.parent().and_then(name) {
+        Some(dir) if file == "default.nix" => format!("{dir}/{file}"),
+        _ => file,
+    }
+}
+
+/// Names the file's own callable by where it sits in the tree
+/// ([`FileFacts::root_path`]), whatever directory the run started in.
+pub fn name_file(facts: &mut FileFacts) {
+    let name = file_name(Path::new(&*facts.path_below_root()));
+    for d in &mut facts.definitions {
+        if d.attributes.iter().any(|a| a == cgg_core::NIX_FILE_ATTR) {
+            d.simple_name.clone_from(&name);
+            d.qualified_name.clone_from(&name);
+        }
     }
 }
 
@@ -53,6 +98,10 @@ struct NixWalker<'a> {
     /// the path written. Read for `with helpers;` and `inherit (helpers)
     /// f;`. A name bound twice to different files names neither.
     import_aliases: Vec<(String, Option<String>)>,
+    /// The site byte of each recorded call, by its callee node.
+    calls: HashMap<usize, u32>,
+    /// The names some set of the file takes with `inherit x;`.
+    exposed: HashSet<&'a str>,
 }
 
 /// A `with` whose environment is an imported file (`with import ./f.nix;`,
@@ -142,6 +191,79 @@ impl<'a> NixWalker<'a> {
         self.import_aliases = found;
     }
 
+    /// The names a set `inherit`s from the scope around it: a `let`
+    /// function of that name is an attribute as well.
+    fn collect_exposed(&mut self, root: Node) {
+        let mut stack = vec![root];
+        while let Some(n) = stack.pop() {
+            if n.kind() == "inherit"
+                && !in_let(n)
+                && let Some(names) = n.child_by_field_name("attrs")
+            {
+                for a in nix_sets::attrs(names) {
+                    self.exposed.insert(nix_sets::attr_name(a, self.source));
+                }
+            }
+            let mut c = n.walk();
+            stack.extend(n.named_children(&mut c));
+        }
+    }
+
+    /// The callable a file whose own expression is a function is: its start
+    /// byte.
+    fn record_file(&mut self, root: Node, path: &Path) -> Option<u32> {
+        let e = root.child_by_field_name("expression")?;
+        let function = nix_sets::function_of(e)?;
+        let name = file_name(path);
+        let signature = match function.child_by_field_name("body") {
+            Some(b) => &self.source[function.start_byte()..b.start_byte()],
+            None => &[],
+        };
+        let signature = String::from_utf8_lossy(signature);
+        let at = e.start_byte() as u32;
+        self.facts.definitions.push(DefRecord {
+            simple_name: name.clone(),
+            qualified_name: name,
+            variant: DefVariant::FreeFunction,
+            start_line: (e.start_position().row as u32) + 1,
+            end_line: (e.end_position().row as u32) + 1,
+            start_byte: at,
+            end_byte: e.end_byte() as u32,
+            signature_hint: signature.split_whitespace().collect::<Vec<_>>().join(" "),
+            attributes: vec![cgg_core::NIX_FILE_ATTR.to_string()],
+            ..Default::default()
+        });
+        Some(at)
+    }
+
+    /// The paths of `imports = [ ./a.nix <home-manager/nixos> ];`.
+    fn record_modules(&mut self, binding: Node) {
+        let (Some(path), Some(e)) = (
+            binding.child_by_field_name("attrpath"),
+            binding.child_by_field_name("expression"),
+        ) else {
+            return;
+        };
+        if !nix_sets::lists_modules(path, self.source) {
+            return;
+        }
+        let mut modules = Vec::new();
+        nix_sets::elements(e, &mut modules);
+        for m in modules {
+            if !matches!(m.kind(), "path_expression" | "spath_expression") {
+                continue;
+            }
+            self.facts.imports.push(ImportRecord {
+                scope: None,
+                kind: "import".into(),
+                path: self.text(m).trim_matches(['<', '>']).to_string(),
+                alias: String::new(),
+                site_line: (m.start_position().row as u32) + 1,
+                site_byte: m.start_byte() as u32,
+            });
+        }
+    }
+
     fn walk(&mut self, node: Node) {
         match node.kind() {
             "with_expression" => {
@@ -186,11 +308,13 @@ impl<'a> NixWalker<'a> {
         }
         match node.kind() {
             "binding" => {
-                if let Some(rhs) = self.binding_value(node)
-                    && rhs.kind() == "function_expression"
+                if self
+                    .binding_value(node)
+                    .is_some_and(|rhs| nix_sets::function_of(rhs).is_some())
                 {
                     self.record_function_binding(node);
                 }
+                self.record_modules(node);
                 self.walk_children(node);
                 return;
             }
@@ -201,11 +325,20 @@ impl<'a> NixWalker<'a> {
                     p.kind() == "apply_expression"
                         && p.child_by_field_name("function") == Some(node)
                 });
-                if !curried {
-                    self.record_call(node);
+                if !curried && let Some(head) = nix_sets::callee(node) {
+                    self.record_call(node, head);
                 }
                 self.walk_children(node);
                 return;
+            }
+            "binary_expression" => {
+                // `x |> f a` applies `f a`, a call already recorded.
+                if let Some(f) = nix_sets::pipe_function(node, self.source)
+                    && let Some(head) = nix_sets::callee(f)
+                    && !matches!(f.kind(), "apply_expression")
+                {
+                    self.record_call(f, head);
+                }
             }
             _ => {}
         }
@@ -250,10 +383,11 @@ impl<'a> NixWalker<'a> {
         let Some(attrpath) = self.child_kind(node, "attrpath") else {
             return;
         };
-        let name = self.text(attrpath).to_string();
+        let name = self.path_text(attrpath);
         if name.is_empty() {
             return;
         }
+        let private = in_let(node) && !self.exposed.contains(name.as_str());
         // `nodes = { machine = …; }` is `nodes.machine = …;` written
         // nested: the qualified name is the whole attribute path, so both
         // spellings name the callable alike. The simple name stays the
@@ -264,7 +398,7 @@ impl<'a> NixWalker<'a> {
             let Some(path) = self.child_kind(parent, "attrpath") else {
                 break;
             };
-            qualified = format!("{}.{qualified}", self.text(path));
+            qualified = format!("{}.{qualified}", self.path_text(path));
             cur = parent;
         }
         let (sl, el) = (
@@ -281,9 +415,22 @@ impl<'a> NixWalker<'a> {
             end_byte: node.end_byte() as u32,
             signature_hint: super::extract_signature(self.text(node)),
             visibility: String::new(),
-            attributes: Vec::new(),
+            // Only the `let` it is written in sees it.
+            attributes: match private {
+                true => vec![cgg_core::NESTED_FN_ATTR.to_string()],
+                false => Vec::new(),
+            },
             ..Default::default()
         });
+    }
+
+    /// An attribute path as a name: `a.b`, `"b"` being `b`.
+    fn path_text(&self, attrpath: Node) -> String {
+        let names: Vec<&str> = nix_sets::attrs(attrpath)
+            .into_iter()
+            .map(|a| nix_sets::attr_name(a, self.source))
+            .collect();
+        names.join(".")
     }
 
     /// The binding whose value is the attribute set holding `binding`
@@ -297,73 +444,79 @@ impl<'a> NixWalker<'a> {
         (self.binding_value(outer)? == attrs).then_some(outer)
     }
 
-    fn record_call(&mut self, node: Node) {
-        // Curried application: descend left until callee is a variable/select.
-        let mut cur = node;
-        let mut depth_guard = 0;
-        while depth_guard < 64 {
-            let Some(first) = cur.child(0) else { break };
-            if first.kind() == "apply_expression" {
-                cur = first;
-                depth_guard += 1;
-                continue;
+    /// A call of `head`, by the expression `call` that applies it.
+    fn record_call(&mut self, call: Node, head: Node) {
+        let (name, receiver) = match head.kind() {
+            "variable_expression" => (self.text(head).to_string(), String::new()),
+            "select_expression" => {
+                // a.b.c: the last attribute is the name, the rest the
+                // receiver.
+                let Some(path) = head.child_by_field_name("attrpath") else {
+                    return;
+                };
+                let attrs = nix_sets::attrs(path);
+                let Some(last) = attrs.last().filter(|a| nix_sets::is_static(**a)) else {
+                    return;
+                };
+                let end = match attrs.iter().rev().nth(1) {
+                    Some(a) => a.end_byte(),
+                    None => head
+                        .child_by_field_name("expression")
+                        .map_or(head.start_byte(), |e| e.end_byte()),
+                };
+                let receiver = &self.source[head.start_byte()..end];
+                (
+                    nix_sets::attr_name(*last, self.source).to_string(),
+                    String::from_utf8_lossy(receiver).into_owned(),
+                )
             }
-            let (name, receiver) = match first.kind() {
-                "variable_expression" => {
-                    let n = self
-                        .child_kind(first, "identifier")
-                        .map(|n| self.text(n).to_string())
-                        .unwrap_or_default();
-                    (n, String::new())
-                }
-                "select_expression" => {
-                    // a.b.c: take last identifier as name, prefix as receiver.
-                    let text = self.text(first);
-                    if let Some(idx) = text.rfind('.') {
-                        (text[idx + 1..].to_string(), text[..idx].to_string())
-                    } else {
-                        (text.to_string(), String::new())
-                    }
-                }
-                _ => return,
-            };
-            if name.is_empty() {
-                return;
-            }
-
-            // import is a built-in: surface as import record.
-            if name == "import" && receiver.is_empty() {
-                // The innermost application's argument: `import ./h.nix {
-                // … }` applies the imported file to the set.
-                let target = cur
-                    .child(1)
-                    .map(|n| self.text(n).trim().to_string())
-                    .unwrap_or_default();
-                if !target.is_empty() {
-                    self.facts.imports.push(ImportRecord {
-                        scope: None,
-                        kind: "import".into(),
-                        path: target
-                            .trim_matches(|c: char| c == '<' || c == '>' || c == '"')
-                            .to_string(),
-                        alias: String::new(),
-                        site_line: (node.start_position().row as u32) + 1,
-                        site_byte: node.start_byte() as u32,
-                    });
-                }
-                return;
-            }
-
-            self.facts.references.push(RefRecord {
-                name,
-                receiver_hint: receiver,
-                site_line: (node.start_position().row as u32) + 1,
-                site_byte: node.start_byte() as u32,
-                ..Default::default()
-            });
+            _ => return,
+        };
+        if name.is_empty() {
             return;
         }
+        let (site_line, site_byte) = (
+            (call.start_position().row as u32) + 1,
+            call.start_byte() as u32,
+        );
+        // import is a built-in: surface as import record.
+        if name == "import" && receiver.is_empty() {
+            // The innermost application's argument: `import ./h.nix {
+            // … }` applies the imported file to the set.
+            let target = nix_sets::loaded_argument(call, "import")
+                .map(|n| self.text(n).trim().to_string())
+                .unwrap_or_default();
+            if !target.is_empty() {
+                self.facts.imports.push(ImportRecord {
+                    scope: None,
+                    kind: "import".into(),
+                    path: target
+                        .trim_matches(|c: char| c == '<' || c == '>' || c == '"')
+                        .to_string(),
+                    alias: String::new(),
+                    site_line,
+                    site_byte,
+                });
+            }
+            return;
+        }
+        self.calls.insert(head.id(), site_byte);
+        self.facts.references.push(RefRecord {
+            name,
+            receiver_hint: receiver,
+            site_line,
+            site_byte,
+            ..Default::default()
+        });
     }
+}
+
+/// Whether a binding is one of a `let … in`.
+fn in_let(binding: Node) -> bool {
+    binding
+        .parent()
+        .and_then(|set| set.parent())
+        .is_some_and(|p| p.kind() == "let_expression")
 }
 
 #[cfg(test)]

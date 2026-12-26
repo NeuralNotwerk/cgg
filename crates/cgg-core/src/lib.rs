@@ -29,6 +29,7 @@ pub mod ids;
 pub mod kotlin;
 pub mod lang_family;
 pub mod lua;
+pub mod nix;
 pub mod objc;
 pub mod profile;
 pub mod r_facts;
@@ -79,7 +80,7 @@ pub use facts::{
     JuliaMethod, JuliaModule, JuliaScopes, JuliaType, KeyedObject, LUA_KEYED_ATTR,
     LocalBinding, LocalType, MODULE_SCOPE_ATTR, MODULE_SCOPE_DEF_INDEX, MacroAlias,
     MacroInvocation, ManifestDeps, ManifestTarget, MarkupBinding, MemberAlias,
-    MemberPtrTake, ModuleType, NESTED_FN_ATTR, NameMention, NsCall, NsHidden,
+    MemberPtrTake, ModuleType, NESTED_FN_ATTR, NIX_FILE_ATTR, NameMention, NsCall, NsHidden,
     OBJC_SELECTOR_RECEIVER, OPERATOR_USE_CONTEXT, OPTION_PAYLOAD_SUFFIX, OcamlArg,
     OcamlBinding, OcamlBound, OcamlFill, OcamlFillTo, OcamlInterface, OcamlLibrary,
     OcamlModuleExpr, OcamlRead, OcamlSlot, OcamlUnit, OutsideReceiver,
@@ -103,6 +104,7 @@ pub use graph::{
 };
 pub use ids::{CallableId, FileId, ResolverId};
 pub use lang_family::{language_family, same_family};
+pub use nix::{NixExpr, NixFacts, NixSite};
 pub use lua::{LuaCall, LuaExpr, LuaFacts, LuaField};
 pub use r_facts::{
     RAlias, RBound, RClass, RClassKind, RDispatch, RDispatchKind, RFacts, RField,

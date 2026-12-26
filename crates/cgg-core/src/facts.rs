@@ -123,6 +123,12 @@ pub const FSHARP_AUTO_OPEN_ATTR: &str = "AutoOpen";
 /// a bare call inside the function around it reaches it.
 pub const NESTED_FN_ATTR: &str = "nested-fn";
 
+/// The attribute of the callable a Nix file is when its expression is a
+/// function (a module, a `callPackage` package, an overlay). Only a path
+/// (`import ./m.nix`) reaches it, never its name, and what it contains is
+/// not local to it: the file's value is what it returns.
+pub const NIX_FILE_ATTR: &str = "nix-file";
+
 /// The attribute of a Lua function written under a string key, in a table
 /// nested in another or in the one the file returns: only a call through that
 /// table (`FileFacts::ns_calls`) reaches it, never one by its bare name.
@@ -1880,6 +1886,10 @@ pub struct FileFacts {
     /// (`cgg_resolve::lua_tables`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lua: Option<Box<crate::LuaFacts>>,
+    /// Nix: what the file's names and attribute sets hold
+    /// (`cgg_resolve::nix_sets`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nix: Option<Box<crate::NixFacts>>,
     /// R: the package the file belongs to, read by the driver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r_package: Option<RPackage>,
@@ -3501,6 +3511,7 @@ impl FileFacts {
             ocaml_unit: None,
             ruby: None,
             lua: None,
+            nix: None,
             r_package: None,
             r: None,
             dep_receivers: HashMap::new(),

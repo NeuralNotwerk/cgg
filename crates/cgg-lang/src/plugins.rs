@@ -53,6 +53,7 @@ mod lua_tables;
 pub(crate) mod manifest;
 mod markup;
 pub mod nix;
+mod nix_sets;
 pub mod objc;
 mod objc_regions;
 mod objc_types;
