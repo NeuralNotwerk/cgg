@@ -11,6 +11,7 @@
 //! * `napi` — `#[napi]`, `#[module_exports]`
 //! * `jni` — `@JNI`, `native` keyword in Java
 //! * `pinvoke` — `[DllImport]` in C#
+//! * `vhdl-foreign` — `attribute foreign` of a VHDL subprogram
 //! * `kv-python` — Kivy `.kv` `on_release: root.foo()` → Python methods
 
 use std::collections::{HashMap, HashSet};
@@ -212,6 +213,15 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
         &mut out,
     );
 
+    link_vhdl_foreign(
+        graph,
+        facts,
+        &by_name,
+        &mut seen_ffi_edges,
+        &resolver,
+        &mut out,
+    );
+
     // --- Pass B: existing attribute-driven FFI ---------------------
 
     // For each callable with FFI attributes, find matching call sites
@@ -288,6 +298,91 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
     }
 
     out
+}
+
+/// The symbol a VHDL `attribute foreign` names: `VHPIDIRECT [library]
+/// symbol`, or `symbol library.so` as ModelSim's foreign interface writes
+/// it. Any other form is another tool's.
+fn foreign_symbol(value: &str) -> Option<&str> {
+    let mut words = value.split([' ', '\t', ';']).filter(|w| !w.is_empty());
+    let first = words.next()?;
+    if first.eq_ignore_ascii_case("VHPIDIRECT") {
+        let second = words.next()?;
+        return Some(words.next().unwrap_or(second));
+    }
+    let library = words.next()?;
+    [".so", ".dll", ".sl", ".dylib"]
+        .iter()
+        .any(|e| library.ends_with(e))
+        .then_some(first)
+}
+
+/// VHDL subprograms and architectures an `attribute foreign` says are
+/// implemented elsewhere: the body only stands in for a C function, or one
+/// another language exports under a C name.
+fn link_vhdl_foreign(
+    graph: &Graph,
+    facts: &[FileFacts],
+    by_name: &HashMap<&str, Vec<(CallableId, &str)>>,
+    seen: &mut HashSet<(CallableId, CallableId, u32)>,
+    resolver: &ResolverId,
+    out: &mut FfiOutput,
+) {
+    let mut foreign: HashMap<&str, Vec<(&cgg_core::ids::FileId, &str)>> = HashMap::new();
+    for f in facts {
+        let units = f.vhdl.as_deref().into_iter().flat_map(|v| &v.foreign);
+        for (name, value) in units {
+            if let Some(symbol) = foreign_symbol(value) {
+                foreign.entry(name).or_default().push((&f.file, symbol));
+            }
+        }
+    }
+    if foreign.is_empty() {
+        return;
+    }
+    for c in graph.callables.values().filter(|c| c.language == "vhdl") {
+        let name = c.qualified_name.to_ascii_lowercase();
+        let Some(all) = foreign.get(name.as_str()) else {
+            continue;
+        };
+        // The attribute stands with the declaration, mostly in the file of
+        // the body; copies of a package each have their own.
+        let own: Vec<&str> = all
+            .iter()
+            .filter(|(f, _)| **f == c.file)
+            .map(|(_, s)| *s)
+            .collect();
+        let symbols: std::collections::BTreeSet<&str> = if own.is_empty() {
+            all.iter().map(|(_, s)| *s).collect()
+        } else {
+            own.into_iter().collect()
+        };
+        for symbol in symbols {
+            for &(dst, lang) in by_name.get(symbol).into_iter().flatten() {
+                let exported = || {
+                    graph.callables.get(&dst).is_some_and(|d| {
+                        classify_ffi(&d.attributes)
+                            == Some(("c-abi", FfiDirection::Export))
+                    })
+                };
+                if (cgg_core::same_family(lang, "c") || exported())
+                    && seen.insert((c.id, dst, 0))
+                {
+                    out.edges.push(CallEdge {
+                        src: c.id,
+                        dst,
+                        site_line: c.start_line,
+                        site_byte: c.start_byte,
+                        confidence: Confidence::Medium,
+                        via: Via::Ffi("vhdl-foreign".into()),
+                        resolver: resolver.clone(),
+                        weight: 1,
+                        uncertain: Some(Uncertainty::NameOnly),
+                    });
+                }
+            }
+        }
+    }
 }
 
 /// Kivy `.kv` event bindings call Python methods (`root.foo()`,

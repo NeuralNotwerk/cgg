@@ -64,6 +64,7 @@ pub(crate) struct Object<'a> {
     pub(crate) ty: &'a str,
     pub(crate) source: Option<&'a VhdlExpr>,
     pub(crate) inside: Option<(u32, u32)>,
+    private: bool,
 }
 
 /// A subprogram of a name, and how far out it is declared.
@@ -182,6 +183,7 @@ static UNKNOWN: Object<'static> = Object {
     ty: "",
     source: None,
     inside: None,
+    private: false,
 };
 
 /// Several candidates: a guess at each, up to the fan-out cap.
@@ -276,6 +278,7 @@ impl<'a> VhdlUnits<'a> {
                         ty: &o.ty,
                         source: o.source.as_deref(),
                         inside: block(o.inside),
+                        private: o.private,
                     });
             }
             for t in &unit.types {
@@ -320,6 +323,7 @@ impl<'a> VhdlUnits<'a> {
                 }
             }
         }
+        ix.name_packages(facts);
         for l in STANDARD_LIBRARIES {
             ix.libraries.remove(l);
         }
@@ -342,6 +346,29 @@ impl<'a> VhdlUnits<'a> {
             .or_default()
             .push(self.subprograms.len() as u32);
         self.subprograms.push(s);
+    }
+
+    /// `alias p is work.pkg;` names a package, not an object.
+    fn name_packages(&mut self, facts: &'a [FileFacts]) {
+        for unit in facts.iter().filter_map(|f| f.vhdl.as_deref()) {
+            for o in &unit.objects {
+                let Some(VhdlExpr::Name(parts)) = o.source.as_deref() else {
+                    continue;
+                };
+                let [VhdlPart::Id(_), VhdlPart::Id(package)] = parts.as_slice() else {
+                    continue;
+                };
+                if self.packages.contains(package.as_str())
+                    && let Some(named) = self
+                        .objects
+                        .get_mut(o.region.as_str())
+                        .and_then(|m| m.get_mut(o.name.as_str()))
+                {
+                    named.retain(|n| n.source != o.source.as_deref());
+                    self.instances.entry(&o.name).or_insert(package);
+                }
+            }
+        }
     }
 
     /// Fill `visible` for every design unit.
@@ -561,13 +588,13 @@ impl<'a> VhdlUnits<'a> {
         Some(if all.iter().all(same) { first } else { &UNKNOWN })
     }
 
-    /// Add what `region` declares under `name`; whether that ends the
-    /// search.
+    /// Add what `region`, `distance` regions out or a package seen from
+    /// `outside`, declares under `name`; whether that ends the search.
     fn look<'u>(
         &'u self,
         at: &Place<'_>,
         region: &'u str,
-        distance: u32,
+        (distance, outside): (u32, bool),
         name: &str,
         out: &mut Lookup<'a, 'u>,
     ) -> bool {
@@ -608,7 +635,7 @@ impl<'a> VhdlUnits<'a> {
             .and_then(|m| m.get(name))
             .into_iter()
             .flatten()
-            .filter(|o| seen(o.file, o.inside))
+            .filter(|o| seen(o.file, o.inside) && !(outside && o.private))
             .collect();
         let Some(o) = self.choose(at.file, objects) else {
             return false;
@@ -624,7 +651,7 @@ impl<'a> VhdlUnits<'a> {
         let mut out = Lookup::default();
         let mut distance = 0;
         for r in outward(at.region) {
-            if self.look(at, r, distance, name, &mut out) {
+            if self.look(at, r, (distance, false), name, &mut out) {
                 return out;
             }
             distance += 1;
@@ -636,7 +663,7 @@ impl<'a> VhdlUnits<'a> {
             if outward(at.region).any(|r| r == p) {
                 continue;
             }
-            hidden |= self.look(at, p, distance, name, &mut used);
+            hidden |= self.look(at, p, (distance, true), name, &mut used);
         }
         if hidden {
             if out.is_empty() {
@@ -664,8 +691,9 @@ impl<'a> VhdlUnits<'a> {
             .map(|(k, _)| *k)
             .or_else(|| self.objects.get_key_value(region).map(|(k, _)| *k));
         if let Some(region) = region {
-            self.look(at, region, 0, name, &mut out);
-            if !outward(at.region).any(|r| r == region) {
+            let outside = !outward(at.region).any(|r| r == region);
+            self.look(at, region, (0, outside), name, &mut out);
+            if outside {
                 out.subprograms.retain(|c| self.exported(c.of, name));
             }
         }
@@ -731,8 +759,9 @@ impl<'a> VhdlUnits<'a> {
                     .map(|c| sub(c).file)
                     .collect();
                 if files.len() > 1 {
-                    out.copy = true;
                     let near = self.nearest(at.file, files);
+                    // The caller's own unit is no guess.
+                    out.copy |= !near.contains(&at.file);
                     out.fits.retain(|c| !mine(c) || near.contains(&sub(c).file));
                 }
             }
@@ -758,10 +787,13 @@ impl<'a> VhdlUnits<'a> {
                         Some(f) => s.params.iter().position(|p| p.name == f),
                         None => Some(i),
                     };
-                    let (Some(p), Some(types)) = (param, types) else {
+                    let to = param.and_then(|p| signature.params.get(p).copied().flatten());
+                    if let VhdlExpr::Aggregate(items) = &a.value {
+                        return self.aggregate_fits(at, items, to, depth);
+                    }
+                    let Some(types) = types else {
                         return Fit::Maybe;
                     };
-                    let to = signature.params.get(p).copied().flatten();
                     let fit = |t: &Ty| self.fits(*t, to);
                     types.iter().map(fit).max().unwrap_or(Fit::Maybe)
                 })

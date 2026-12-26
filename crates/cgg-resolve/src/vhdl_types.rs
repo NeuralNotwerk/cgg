@@ -124,6 +124,8 @@ fn standard_literal(name: &str) -> Option<&'static str> {
     Some(match name {
         "true" | "false" => "boolean",
         "note" | "warning" | "error" | "failure" => "severity_level",
+        "left" | "right" => "side",
+        "fs" | "ps" | "ns" | "us" | "ms" | "sec" | "min" | "hr" => "time",
         "math_pi" | "math_e" | "math_2_pi" => "real",
         _ => return None,
     })
@@ -135,6 +137,19 @@ fn text_of(c: char) -> VhdlText {
         'U' | 'X' | 'Z' | 'W' | 'L' | 'H' | '-' => VhdlText::Logic,
         _ => VhdlText::Any,
     }
+}
+
+/// The type of an attribute that is the same for every prefix.
+fn constant_attribute(name: &str) -> Option<Ty> {
+    Some(match name {
+        "length" | "pos" => Ty::Integer,
+        "image" | "path_name" | "instance_name" | "simple_name" => Ty::Std("string"),
+        "event" | "active" | "stable" | "quiet" | "ascending" | "driving" => {
+            Ty::Std("boolean")
+        }
+        "last_event" | "last_active" => Ty::Std("time"),
+        _ => return None,
+    })
 }
 
 /// The one type of a set.
@@ -302,7 +317,8 @@ impl<'a> VhdlUnits<'a> {
         }
         let depth = depth + 1;
         Some(vec![match e {
-            VhdlExpr::Unknown => return None,
+            // Its type is the context's: see `aggregate_fits`.
+            VhdlExpr::Unknown | VhdlExpr::Aggregate(_) => return None,
             VhdlExpr::Integer => Ty::Integer,
             VhdlExpr::Real => Ty::Real,
             VhdlExpr::Time => Ty::Std("time"),
@@ -328,10 +344,10 @@ impl<'a> VhdlUnits<'a> {
                 "=" | "/=" | "<" | "<=" | ">" | ">=" => Ty::Std("boolean"),
                 op => {
                     let a = one(self.eval(at, &x.0, depth))?;
-                    let b = match op {
-                        "**" | "sll" | "srl" | "sla" | "sra" | "rol" | "ror" => a,
-                        _ => one(self.eval(at, &x.1, depth))?,
-                    };
+                    if matches!(op, "**" | "sll" | "srl" | "sla" | "sra" | "rol" | "ror") {
+                        return Some(vec![a]);
+                    }
+                    let b = one(self.eval(at, &x.1, depth))?;
                     match op {
                         "&" => self.concatenated(a, b)?,
                         _ => self.combined(op, a, b)?,
@@ -515,7 +531,16 @@ impl<'a> VhdlUnits<'a> {
                 continue;
             }
             let Some(t) = one(read.types) else {
-                return unknown;
+                // `x'length` is an integer whatever `x` is.
+                let Some(t) = (match part {
+                    VhdlPart::Attribute(a) => constant_attribute(a),
+                    _ => None,
+                }) else {
+                    return unknown;
+                };
+                next += usize::from(matches!(parts.get(next), Some(VhdlPart::Args(_))));
+                read = Read::value(Some(vec![t]));
+                continue;
             };
             let value = match part {
                 VhdlPart::Id(s) if s == "all" => self.target(t),
@@ -604,9 +629,6 @@ impl<'a> VhdlUnits<'a> {
                 depth,
             );
             sure = kept.sure;
-            if kept.fits.is_empty() && !kept.none_fits {
-                return Read::value(None);
-            }
             for c in &kept.fits {
                 let Some(t) = self.signatures[c.of as usize].returns else {
                     return Read::value(None);
@@ -643,13 +665,10 @@ impl<'a> VhdlUnits<'a> {
 
     /// The type of `x'a`, of a value or a type of `t`.
     fn attribute(&self, t: Ty, mark: bool, a: &str) -> Option<Ty> {
+        if let Some(t) = constant_attribute(a) {
+            return Some(t);
+        }
         Some(match a {
-            "length" | "pos" => Ty::Integer,
-            "image" | "path_name" | "instance_name" | "simple_name" => Ty::Std("string"),
-            "event" | "active" | "stable" | "quiet" | "ascending" | "driving" => {
-                Ty::Std("boolean")
-            }
-            "last_event" | "last_active" => Ty::Std("time"),
             "value" | "val" | "succ" | "pred" | "leftof" | "rightof" | "delayed"
             | "last_value" | "driving_value" => t,
             "left" | "right" | "high" | "low" | "range" | "reverse_range" => match t {
@@ -711,6 +730,76 @@ impl<'a> VhdlUnits<'a> {
                 }
             }
         }
+    }
+
+    /// Whether an aggregate is a value of `to`, by its elements.
+    pub(crate) fn aggregate_fits(
+        &self,
+        at: &Place<'_>,
+        items: &[VhdlArg],
+        to: Option<Ty>,
+        depth: u32,
+    ) -> Fit {
+        let Some(to) = to.filter(|_| depth <= MAX_DEPTH) else {
+            return Fit::Maybe;
+        };
+        let value = |e: &VhdlExpr, to: Option<Ty>| match e {
+            VhdlExpr::Aggregate(items) => self.aggregate_fits(at, items, to, depth + 1),
+            e => match self.eval(at, e, depth + 1) {
+                Some(types) => {
+                    let fit = types.iter().map(|t| self.fits(*t, to)).max();
+                    fit.unwrap_or(Fit::Maybe)
+                }
+                None => Fit::Maybe,
+            },
+        };
+        let def = match to {
+            Ty::Tree(i) => Some(self.def(i)),
+            _ => None,
+        };
+        let verdict = match (def, to) {
+            (Some(VhdlTypeDef::Record(fields)), Ty::Tree(i)) => {
+                let t = &self.types[i as usize];
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(n, a)| {
+                        let field = match a.formal.as_deref() {
+                            Some("") => return Fit::Maybe,
+                            Some(f) => fields.iter().find(|(name, _)| name == f),
+                            None => fields.get(n),
+                        };
+                        match field {
+                            Some((_, ty)) => {
+                                value(&a.value, self.find_type(t.file, t.region, ty, 0))
+                            }
+                            None => Fit::No,
+                        }
+                    })
+                    .min()
+            }
+            (Some(VhdlTypeDef::Array(_, indices)), _) if indices.len() != 1 => None,
+            (Some(VhdlTypeDef::Array(..)), _) | (None, Ty::Std(_)) => {
+                let element = match to {
+                    Ty::Std(s) if s == "line" || standard_element(s).is_none() => {
+                        return Fit::No;
+                    }
+                    to => self.element(to, 1),
+                };
+                // Since VHDL-2008 a piece of the array may stand among its
+                // elements.
+                let piece = |e: &VhdlExpr| match e {
+                    VhdlExpr::Name(_) => value(e, Some(to)),
+                    _ => Fit::No,
+                };
+                items
+                    .iter()
+                    .map(|a| value(&a.value, element).max(piece(&a.value)))
+                    .min()
+            }
+            _ => return Fit::No,
+        };
+        verdict.unwrap_or(Fit::Maybe)
     }
 
     /// Whether a string literal of these characters is a value of `to`.

@@ -59,6 +59,7 @@ impl LanguagePlugin for VhdlPlugin {
             block: 0,
             choice: false,
             package_declaration: false,
+            package_body: false,
             context: String::new(),
         };
         w.walk(tree.root_node());
@@ -84,6 +85,7 @@ struct VhdlWalker<'a> {
     choice: bool,
     /// In a package declaration, not a body.
     package_declaration: bool,
+    package_body: bool,
     /// The context declaration being walked.
     context: String,
 }
@@ -140,6 +142,9 @@ const STANDARD_PROCEDURES: &[&str] = &[
 /// How deep an argument is read for its type.
 const MAX_EXPR_DEPTH: usize = 12;
 
+/// How many elements of an aggregate are read.
+const MAX_ELEMENTS: usize = 16;
+
 /// The class of the characters of a string literal.
 fn text_class(chars: impl Iterator<Item = char>) -> VhdlText {
     chars
@@ -194,7 +199,8 @@ impl<'a> VhdlWalker<'a> {
         .any(|r| self.declared.get(r).is_some_and(|d| d.contains(name)))
     }
 
-    /// Walk the children of a block, a generate statement or a loop.
+    /// Walk the children of a block, a generate statement, a loop or a
+    /// subprogram.
     fn block(&mut self, node: Node) {
         let around = self.block;
         self.unit
@@ -281,10 +287,11 @@ impl<'a> VhdlWalker<'a> {
             "package_declaration" | "package_definition" => {
                 if let Some(name) = self.field_text(node, "package") {
                     self.unit.packages.push(name.to_ascii_lowercase());
-                    let around = self.package_declaration;
+                    let around = (self.package_declaration, self.package_body);
                     self.package_declaration = node.kind() == "package_declaration";
+                    self.package_body = !self.package_declaration;
                     self.inside(name, node);
-                    self.package_declaration = around;
+                    (self.package_declaration, self.package_body) = around;
                     return;
                 }
             }
@@ -665,6 +672,7 @@ impl<'a> VhdlWalker<'a> {
             ty,
             source: source.filter(|e| *e != VhdlExpr::Unknown).map(Box::new),
             inside: self.block,
+            private: self.package_body,
         });
     }
 
@@ -870,7 +878,11 @@ impl<'a> VhdlWalker<'a> {
         let names: Vec<String> = list
             .named_children(&mut c)
             .filter_map(|d| self.child_kind(d, "identifier"))
-            .map(|d| format!("{}.{}", self.region, self.lower(d)))
+            .map(|d| match self.lower(d) {
+                // An architecture says it of itself.
+                n if self.region.rsplit('.').next() == Some(&n) => self.region.clone(),
+                n => format!("{}.{n}", self.region),
+            })
             .collect();
         for n in names {
             self.unit.foreign.push((n, value.clone()));
@@ -933,13 +945,34 @@ impl<'a> VhdlWalker<'a> {
                 }
             }
             "parenthesis_expression" => {
-                let one = self
-                    .child_kind(node, "element_association_list")
-                    .filter(|l| l.named_child_count() == 1)
-                    .and_then(|l| l.named_child(0))
-                    .filter(|e| e.named_child_count() == 1)
-                    .and_then(|e| e.named_child(0));
-                one.map_or(VhdlExpr::Unknown, |e| self.expr(e, depth + 1))
+                let Some(list) = self.child_kind(node, "element_association_list") else {
+                    return VhdlExpr::Unknown;
+                };
+                let items = self.operands(list);
+                if let [one] = items.as_slice()
+                    && let [e] = self.operands(*one).as_slice()
+                {
+                    return self.expr(*e, depth + 1);
+                }
+                // A long table says no more than its first rows.
+                let read = items.iter().take(MAX_ELEMENTS).map(|i| {
+                    let parts = self.operands(*i);
+                    let choice = |c: &Node| match self.expr(*c, depth + 1) {
+                        VhdlExpr::Name(p) => plain_path(&p).unwrap_or_default(),
+                        _ => String::new(),
+                    };
+                    VhdlArg {
+                        formal: match parts.as_slice() {
+                            [_] => None,
+                            [c, _] => Some(choice(c)),
+                            _ => Some(String::new()),
+                        },
+                        value: parts
+                            .last()
+                            .map_or(VhdlExpr::Unknown, |v| self.expr(*v, depth + 1)),
+                    }
+                });
+                VhdlExpr::Aggregate(read.collect())
             }
             k if k.starts_with("library_constant") => {
                 VhdlExpr::Name(vec![VhdlPart::Id(self.lower(node))])
@@ -1207,7 +1240,10 @@ impl<'a> VhdlWalker<'a> {
             returns,
             inside: self.block,
         });
-        self.inside(name, node);
+        // Overloads share a region, but not their parameters.
+        self.enter(name);
+        self.block(node);
+        self.leave();
         true
     }
 

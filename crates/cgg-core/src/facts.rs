@@ -3079,8 +3079,9 @@ pub struct VhdlFacts {
     /// Symbols the tree defines as operators (`+`).
     pub operators: Vec<String>,
     /// Byte ranges of the block and generate statements and loops, which
-    /// name no region. An `inside` field is 1 + the index of the innermost
-    /// one around a declaration, 0 for none.
+    /// name no region, and of the subprograms, whose overloads share one.
+    /// An `inside` field is 1 + the index of the innermost one around a
+    /// declaration, 0 for none.
     pub blocks: Vec<(u32, u32)>,
     /// Names of the packages declared here, with or without a body.
     pub packages: Vec<String>,
@@ -3142,6 +3143,9 @@ pub enum VhdlExpr {
     Message,
     Char(char),
     Name(Vec<VhdlPart>),
+    /// `(1, 2, others => 0)`; `formal` is the choice, empty when it is no
+    /// single name.
+    Aggregate(Vec<VhdlArg>),
     Unary(String, Box<VhdlExpr>),
     Binary(String, Box<(VhdlExpr, VhdlExpr)>),
 }
@@ -3183,6 +3187,8 @@ pub struct VhdlObject {
     /// parameter ranges from, the name an alias is of.
     pub source: Option<Box<VhdlExpr>>,
     pub inside: u32,
+    /// Declared in a package body, so not seen outside the package.
+    pub private: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
