@@ -412,7 +412,8 @@ impl CppView<'_> {
 
     /// Of `cids`, without the copies of a function this file sees the body
     /// of (`st::parse()` in a header kept in two directories). A body that
-    /// a declaration seen here was merged into stays: it is an overload.
+    /// a declaration seen here was merged into stays: it is an overload. So
+    /// does one with internal linkage: it is a function of its own.
     pub(crate) fn without_unseen_copies(
         &self,
         graph: &cgg_core::Graph,
@@ -431,6 +432,7 @@ impl CppView<'_> {
         let kept = |c: &CallableId| {
             node(c).is_none_or(|n| {
                 self.sees(n.file)
+                    || self.table.private.contains_key(c)
                     || !bodied.contains(n.qualified_name.as_str())
                     || self
                         .mods

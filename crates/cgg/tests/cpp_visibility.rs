@@ -130,6 +130,21 @@ fn an_internal_definition_is_reached_through_a_pointer() {
         ]),
         ["go:2 -> shut@b.c medium"]
     );
+    // The caller's own `shut` is another function.
+    assert_eq!(
+        edges(&[
+            ("ops.h", "struct ops { int (*shut)(int); };\n"),
+            (
+                "a.cc",
+                "#include \"ops.h\"\nstatic int shut(ops* o) { return o->shut(1); }\nint go(ops* o) { return shut(o); }\n",
+            ),
+            (
+                "b.cc",
+                "#include \"ops.h\"\nstatic int shut(int f) { return f; }\nops all = { .shut = shut };\n",
+            ),
+        ]),
+        ["go:3 -> shut@a.cc high", "shut:2 -> shut@b.cc medium"]
+    );
     // In C++, one its own file stores: by name, by address, in either form.
     for (store, reached) in [
         ("ops all = { shut };", true),
