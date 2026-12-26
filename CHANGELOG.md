@@ -8,6 +8,132 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.22.12] - 2026-12-26
+
+Bug fixes for Fortran, VHDL and Apex, the twelfth of the patch releases that
+take one group of languages at a time. Calls in these languages are now
+settled by what the language can see and by declared types: Fortran names go
+through scopes, `use` lists and generic interfaces, and VHDL and Apex
+overloads are told apart by the types of their arguments. **Default graphs
+change in these languages, and so do some node ids** (see Compatibility).
+
+### Fixed
+
+- **Fortran names are looked up by scope.** A call goes to what its own
+  scope, the scopes around it and their `use`d modules declare, with `only:`
+  lists, renames (`a => b`), re-exports and private names read. A renamed
+  import had no edge, a name private to one module could bind it, and a call
+  of an internal procedure could reach another procedure's at `high`. A call
+  of an external procedure in another file (`call work()`, `external`) had no
+  edge.
+- **Fortran type-bound calls have edges.** `call x%m()` and `x%f(1)` go
+  through the declared type of `x`, `extends`, overriding bindings,
+  `pass`/`nopass` and `select type`. A `deferred` binding reaches the types
+  that implement it, at `medium`.
+- **Fortran generic names, constructors and defined operators have edges.**
+  The specific procedure is chosen by the number, keywords, types and ranks
+  of the arguments: `high` when one is left, `medium` for each when several
+  are. Kinds (`real(4)`, `real(8)`) are not compared. The type of an
+  expression (`n * 1.0`, `(n)`, `c(1:2)`) and of common intrinsics
+  (`real(k)`, `sum(z)`, `trim(c)`) is read too.
+- **A Fortran array of a module is not a call**, whether imported with `use`
+  or declared in the module itself, nor is a substring `s(1:3)` or an element
+  of a function's own array result.
+- **A Fortran interface body yields to the procedure it describes**, in the
+  file, in another file or in a submodule. The two were two candidates.
+- **Fortran `module procedure` bodies and `entry` names.** The first were no
+  callables; a call of the second reaches the procedure that holds it, in a
+  module or an external one.
+- **`--dead-code` for Fortran** no longer reports `final` procedures, those
+  bound to a type or named in a generic interface, those used as values
+  (`call apply(f)`, `p => f`), and interface bodies.
+- **VHDL overloads are chosen by argument type.** Literals, signals,
+  variables, constants, parameters, record fields, array elements and slices,
+  attributes, conversions, qualified expressions and function results have
+  the types they are declared with, and an overload no argument of that type
+  fits is ruled out. An argument whose type is not known rules out nothing:
+  the set stays at `medium`. A name the standard packages declare too
+  (`to_string`, `write`) binds no overload of the tree when none fits.
+- **A VHDL context clause belongs to the design unit below it**, and to that
+  unit's architectures or body in other files, not to the whole file: two
+  entities in one file that use different packages each reach their own.
+  Contexts that refer to other contexts are followed.
+- **A VHDL function named like something of a standard package** (`width`,
+  `left` and `side` of `std.textio`) is called where that package is not
+  used. Where both packages are used the call is `medium`.
+- **More VHDL names are followed**: an alias of a subprogram or of a package,
+  an instance of a generic subprogram, and a method of an array element, a
+  record field or an access value (`a(2).push(x)`, `r.q.push(x)`).
+- **VHDL functions of one name in two blocks** are told apart, and a function
+  only a package body declares is not seen outside it, also when the package
+  declares no subprogram.
+- **Apex calls are settled by declared types.** Overloads with one argument
+  count are told apart by the types of the arguments; where an argument's
+  type is not known, those it leaves are all `medium`. Classes, methods and
+  variables are compared ignoring case, also where two declarations spell a
+  name differently (`getId`, `getID`) or a parameter's type is not written as
+  its class is (`void m(util u)`). A receiver is typed through fields, call
+  results, casts, list and map elements and SOQL.
+- **An Apex call on a platform value no longer reaches a method of the
+  tree.** `Contact.SObjectType.getDescribe()`, `names.size()` or
+  `System.assertEquals(…)` bound every in-tree method of the name at
+  `medium`. A call through a platform interface that the tree implements
+  (`Callable c; c.call(…)`), or through an interface of the tree that extends
+  one (`interface Cb extends Callable`), reaches the implementers' methods, at
+  `medium`.
+- **Apex `testMethod` marks a test**, as `@IsTest` does.
+- **An Aura `helper.load()` reaches its own bundle's helper**, or the helper
+  of the component the bundle extends. So does `this.load()` in the helper
+  itself, and a call on a local that is only ever given that `this`
+  (`var self = this;`). They bound any `load` of the tree, a Lightning Web
+  Component's included; one that neither helper has now gives no edge.
+- **`--dead-code` for Apex** follows interfaces and base classes named in
+  lower case (`lib_ISend`), and does not report the methods that platform
+  interfaces call (`Comparable.compareTo`, `HttpCalloutMock.respond`, …).
+
+### Added
+
+- **VHDL functions called without parentheses.** `s <= zero;`, `q.pop` and
+  `work.pk.zero` are calls when the name is a function that needs no argument
+  and no nearer declaration (port, signal, variable, parameter, loop
+  parameter, enumeration literal, type) has the name. The function named in a
+  subtype (`subtype r is resolved t`, `signal s : resolved t`) is called too.
+- **VHDL `attribute foreign`.** A subprogram or architecture marked
+  `"VHPIDIRECT symbol"`, `"VHPIDIRECT library symbol"` or `"symbol lib.so"`
+  reaches the C function of that name at `medium` (`via` `vhdl-foreign`), so
+  C code only a VHDL simulation calls no longer reads as dead.
+- **Apex accessors and initializers are callables.** A property accessor with
+  a body is `A.size.get` or `A.size.set`; the calls of field initializers
+  belong to `A.<clinit>` (static) and `A.<instance-init>`. They had no caller
+  before. A Visualforce `{!size}` enters the property's `get`, and its `set`
+  where an input writes it. Reading a property in Apex gives no edge.
+
+### Performance
+
+PERFORMANCE_TBD
+
+### Compatibility
+
+- The default graph changes for Fortran. app-mom6-esmf goes from 13,232 to
+  26,866 edges, app-fpm-fortran from 3,191 to 5,244 and fortran-stdlib from
+  1,229 to 1,965. The `high` edges lost are elements and substrings of a
+  function's own result, and one call bound to another example project's
+  subroutine.
+- A submodule's procedures are named after the module also when the module is
+  in another file (`stdlib_ansi::add`, before `add`), so their ids change.
+- The default graph of VHDL trees changes. On UVVM, 41,138 edges become
+  35,219, and `high` ones go from 12,637 to 32,309: one edge to the overload
+  meant replaces edges to each of them, and calls whose overload set was over
+  the fan-out cap now have one. No callable or node id changes. Overloads
+  that were live only as one of several candidates may now be reported dead
+  (108 on UVVM, where 580 others no longer are).
+- The default graph changes for Apex, and for the JavaScript of Aura bundles.
+  app-npsp-apex goes from 62,099 to 52,676 edges and from 20,421 to 21,459
+  callables; apex-recipes from 1,702 to 1,472 edges. The edges lost are
+  almost all by-name guesses on platform values. The id of an Apex
+  `<clinit>` changes when a static field with an initializer stands before
+  the class's first `static { … }` block; other ids are unchanged.
+
 ## [0.22.11] - 2026-12-26
 
 Bug fixes for CMake, Nix and Starlark, the eleventh of the patch releases that

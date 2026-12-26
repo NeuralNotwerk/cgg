@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(15945 callables, 52917 edges, 12761 cross-file, 2850ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(15945 callables, 52917 edges, 12761 cross-file, 2865ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -2471,7 +2471,7 @@ therefore exercise nothing:
 | [crates.io](https://github.com/rust-lang/crates.io) | Axum | 70 `network` |
 | [Ultralytics](https://github.com/ultralytics/ultralytics) | PyTorch | 159 `lifecycle` (root-marked, no nodes) |
 
-Measured before 0.19.0; these are not 0.22.11 figures. 0.19.0 changed
+Measured before 0.19.0; these are not 0.22.12 figures. 0.19.0 changed
 entry matching for several rules: Django's `register` verb takes only DRF
 `router.register`, and a registered call is entered as a factory only
 when it returns a function (NetBox's `get_model_urls` is no longer an
@@ -2756,8 +2756,9 @@ Kotlin and Groovy trees that call Scala or mix JVM languages, for
 0.22.7, which changes them in Elixir, Lua and Erlang, for
 0.22.8, which changes them in Haskell, F# and OCaml, for
 0.22.9, which changes them in Perl, R and Julia, for
-0.22.10, which changes them in Clojure, Zig and Solidity, or for
-0.22.11, which changes them in CMake, Nix and Starlark**:
+0.22.10, which changes them in Clojure, Zig and Solidity, for
+0.22.11, which changes them in CMake, Nix and Starlark, or for
+0.22.12, which changes them in Fortran, VHDL and Apex**:
 with 0.22.0, edges on the whole
 UVVM repository (VHDL) go from 896 to 41,138, and on Alamofire from 9,700
 to 7,517.

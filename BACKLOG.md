@@ -5,8 +5,9 @@ Each bullet says only what is left; finished items are deleted, and their
 record is `CHANGELOG.md` and the git history. When an item ships, delete
 its bullet here and describe it in `CHANGELOG.md`.
 
-The last round (0.22.11, 2026-12-26, `integrate/02211`) worked through the
-bugs of Clojure, Zig and Solidity; the ones before it took Perl, R and Julia
+The last round (0.22.12, 2026-12-26, `integrate/02212`) worked through the
+bugs of Fortran, VHDL and Apex; the ones before it took CMake, Nix and
+Starlark (0.22.11), Clojure, Zig and Solidity (0.22.10), Perl, R and Julia
 (0.22.9), Haskell, F# and OCaml (0.22.8), Elixir, Lua and Erlang (0.22.7),
 Bash, SQL and Groovy (0.22.6), Ruby, Objective-C and PowerShell (0.22.5),
 Swift, Dart and Scala (0.22.4), Kotlin, Rust and PHP (0.22.3), C#, Go, C and
@@ -72,7 +73,9 @@ output, P1 or P2. New framework rows, new readers and other features wait.
 | 0.22.9 | Perl, R, Julia (done) |
 | 0.22.10 | Clojure, Zig, Solidity (done) |
 | 0.22.11 | CMake, Nix, Starlark (done) |
-| 0.22.12 | Fortran, VHDL, Apex |
+| 0.22.12 | Fortran, VHDL, Apex (done) |
+| 0.22.13 | Reported on a Rust and C++ device-backend tree: C++ calls into another library, `libloading` symbols, Python module-level reads, two missing notes |
+| 0.22.14 | Verilog, HCL, Lean |
 | later | the other T3 and T4 languages, two or three at a time |
 
 A shared-code fix that also corrects another language ships with it. An
@@ -350,6 +353,19 @@ first touch.
 - **Swift extension calls on a literal (`"x".e1()`), or on an outside type
   `stdlib::swift_conformances` does not list, get no edge.** Whether a Scala
   extension is imported is not read, so its edge stays `medium`.
+- **Rust `libloading` symbols reach no C or C++ definition.** `lib.get(b"f")`,
+  also through a helper that takes the name, gives no edge to the `extern "C"`
+  function `f` of the same run (Glint-Decision-Server: about 55 symbols, all of
+  its host-to-device flow). Edge at `medium` from the function holding the
+  literal to every such definition, one per library.
+- **A module name dropped for want of a repository is not said.** Manifests
+  above the root are read only inside its git repository, by design. `cgg src`
+  in an exported tree therefore names `crate::f` for `my_crate::m::f`, and a
+  `--filter` on the full name matches nothing. Print a note naming the
+  manifest's directory as the root to use.
+- **A `--filter` that matches nothing is not said on stderr.** The graph reads
+  `Empty["no callables"]` and the exit status is 0, but the summary counts the
+  whole tree. Print one line, for `--exclude-partial` too.
 
 ### `cgg::analyze` as a library: externals gaps (2026-12-14, against `f884076b`)
 
@@ -761,6 +777,10 @@ Left for later releases:
   `def on(self, cb): self.cb = cb`, then `self.cb()`, has no edge, and neither
   has a field nobody in the tree passes a named function for; both read as
   `<external>::self::cb`.
+- **Module-level reads of plain variables count as unresolved calls.** 586 of
+  629 unresolved sites in 35 scripts are value references outside every
+  definition (`value-ref-no-enclosing`) to names no callable of the tree has.
+  They are no calls. `--module-scope-calls` drops them to 54.
 
 ### JavaScript and TypeScript
 
@@ -948,6 +968,11 @@ Left for later releases:
   Groovy now places a nested name by its head (`BaseLinks::place`).
 - **Java chained results are not typed**: `Svc.of().run()`, `u.fld.run()` and
   `this.make().run()` end with no edge when another class has a `run`.
+- **Java calls on a chain, an array or a collection element fan out by name.**
+  `arr[0].fin()`, `els.get(0).fin()`, `m.get("x").fin()` and
+  `mk().w().o().fin()` reach every `fin` at `medium`, and `(q ? m : n).fin()`
+  gives no edge, though the declared types settle all of them. `apex_types` is
+  a model.
 
 ### Kotlin
 
@@ -1459,6 +1484,16 @@ Left for later releases:
 - **Criterion in C++ files.** The `criterion-c` row covers C only. In C++
   `Test(suite, name) {…}` is a function called `Test`, and with options
   (`.timeout = 1`) it is no function at all. No corpus repository has one.
+- **C++ calls reach a same-named definition of another library.** Four device
+  backends that are never linked together (`kernels/{sycl,hip,cuda,vulkan}` of
+  Glint-Decision-Server) share about 150 `medium` edges that no include
+  explains: a file's own
+  `static` template `gemm_launch<…>(…)` also reaches the one in two other
+  backends, though the caller's file defines it (`glint_sycl.cpp:521`), and
+  `glint_device::take`/`give` and test helpers (`rng::next`, `dbuf::up`) go by
+  name to every copy. A definition in the caller's file, then one its includes
+  reach, comes first. Two files with the same small shape resolve right, so
+  start from those sites.
 
 ### C
 
@@ -2256,12 +2291,9 @@ Left for later releases:
 
 - **PROGRAM units are never entries.** They are dead-code roots; let
   `fortran-program` enumerate them (app-fpm-fortran: 47).
-- **FINAL, type-bound procedures, procedure values.** Root FINAL targets, credit
-  `procedure :: area => circle_area`, record `x%m()` with a receiver, and
-  argument identifiers and `p => square` as value refs.
 - **test-drive.** A test rule (detect `testdrive`, `mctc_env_testing`;
-  registrars `new_unittest`, `new_testsuite`) once procedure values are recorded
-  (app-fpm-fortran: 314 lines); pFUnit `.pf` is minor.
+  registrars `new_unittest`, `new_testsuite`); procedure values are recorded
+  now (app-fpm-fortran: 314 lines). pFUnit `.pf` is minor.
 - **`include 'mpif.h'` is not detection evidence.** Record Fortran `include 'x'`
   as an import record so MPI-via-include trees detect.
 - **CCPP physics schemes.** Record `\section arg_table_<name>` comments as an
@@ -2269,29 +2301,42 @@ Left for later releases:
   true).
 - **pFUnit, f2py `.pyf`.** Read pFUnit `.pf` files (`@Test`; CTSM 75 files, 621
   tests) and f2py `.pyf` signatures (adflow: 95 of 120 procedures dead).
-- **Fortran arrays brought in with `use`.** An array imported from a module is
-  still read as a call (1 site); treat it as data when the used module declares
-  it as a variable.
-- **Fortran interface body vs same-named function.** Let the concrete function
-  beat the interface body intra-file, as other `abstract` declarations lose to a
-  concrete candidate, instead of `ambiguous-in-file`.
 - **PETSc callbacks.** C/C++ lifecycle row with the PETSc callback registrars
   plus Fortran value refs (adflow: 9 of 9 dead).
 - **MATLAB MEX and gtk-fortran.** Root `mexFunction` (Fortran and C/C++) and
   treat `c_funloc(f)` arguments as callback values.
+- **Fortran calls of C.** `call cwork(1.0)` through a `bind(c, name="c_work")`
+  interface body stops at the body (`m::cwork`); the C function `c_work` in
+  the tree gets no edge, and C calling a `bind(c)` procedure gets none either.
+- **Fortran procedure pointers.** A call through `p => square` or a component
+  `o%f => cube` has no target; the assignments are read as uses only.
+- **Fortran kinds.** Generic specifics that differ only by kind
+  (`get_integer`, `get_integer_64`) all stay, at `medium`.
+- **Fortran and `--dynamic-dispatch`.** A call on `class(t) :: x` reaches the
+  binding of `t`; the flag adds no edge to the overrides of extending types.
+- **Fortran argument types not read.** User-defined operators
+  (`a .dot. b`), custom `implicit` statements, the rank of `sum(z, dim=1)` and
+  intrinsics outside `cgg_core::fortran::intrinsic_result` (`matmul`,
+  `reshape`, `transpose`) stay unknown. app-mom6-esmf keeps 74 sites over
+  the fan-out cap.
+- **fypp sources.** `.fypp` files are not read, so what a fypp module declares
+  is unknown (fortran-stdlib: `to_string`, 163 unresolved sites in all).
+- **Fortran intrinsic beside a hidden function.** `sum(a)` in a file that does
+  not `use` the module with a function `sum` is unresolved as
+  `candidates-in-other-files`; it is the intrinsic.
+- **Blanks inside fixed-form names.** `call h e l l o` is legal fixed form
+  and is not joined (app-fpm-fortran, `example_packages/fixed-form`).
 
 ### VHDL
 
-- **VHDL overloads and bare function names.** Overloads are narrowed by
-  argument count and formal names, not by type, so a large set (UVVM
-  `to_string`) exceeds the fan-out cap, makes no edge and its members read
-  as dead. A parameterless function called without parentheses is not
-  recorded, nor is a resolution function named in a subtype. Verilog
-  function calls in expressions (`b = f(a)`) and `always` blocks are not
-  recorded.
-- **VHDL design tops.** A top entity with ports is still reported dead
-  (microwatt's `fpga/top-*.vhdl`); read the project or constraint file.
-  `attribute foreign` is not read.
+- **VHDL design tops.** A top entity with ports is still reported dead, and
+  nothing in the VHDL tells it from an unused one, so no small certain rule
+  exists. What names it is outside the source: FuseSoC `toplevel:` and a
+  Makefile variable (microwatt, `fpga/top-*.vhdl`, nine entities `toplevel`),
+  a Vivado script's `set ip_top` (neorv32, `neorv32_vivado_ip.tcl`), or a
+  Verilog test bench that instantiates the entity (neorv32,
+  `rtl/verilog/neorv32_verilog_tb.v` → `neorv32_verilog_wrapper`; mixed
+  VHDL/Verilog instantiation is not linked). Do it with the FuseSoC row.
 - **OSVVM.** A test row plus `configuration_declaration` extraction so TestCtrl
   architectures bound by `use entity work.TestCtrl(arch)` are entered; avoid a
   tree-wide `attributes ["architecture"]` row.
@@ -2299,23 +2344,56 @@ Left for later releases:
   OSVVM harness patterns.
 - **FuseSoC and VUnit.** Read FuseSoC `.core` `toplevel:` and root VUnit
   `run.py` `pre_config`/`post_check` callbacks.
+- **VHDL overloads told apart by their result.** `v := q.rand(1, 3);` keeps
+  every `rand` that takes two integers, at `medium`: the type a call is used
+  as is not read. About 440 calls of UVVM's `rand` and `randm`. Likewise a
+  function and an enumeration literal of one name (`type st is (idle, busy);
+  function idle return integer;` … `i <= idle;`) make no edge.
+- **VHDL operators are no callables.** `function "+"(a, b : t) return t` has
+  no node: calls in its body have no caller and `x + y` reaches nothing. An
+  operator the tree defines also leaves
+  every expression using that symbol untyped, so `s(i + 1)` stays at `medium`
+  in such a tree.
+- **VHDL standard functions without a known type.** `resize`, `shift_left`,
+  `minimum`, `maximum` and `std_match` results and `v & v` of two vectors are
+  untyped, so an overload set taking them stays at `medium`.
+- **VHDL functions with arguments named like standard ones.** `resize(z)`, of
+  a tree function `resize(x : integer)` and a `z` of unknown type, is `medium`
+  also where `ieee.numeric_std` is not used; only names without arguments,
+  types and constants are checked against the packages in use
+  (`vhdl_types::standard_packages`).
+- **VHDL generic defaults and later ports.** In `entity e is generic (g :
+  integer := size); port (size : in integer);` the port, declared after the
+  default, hides the function `size` of a used package, so the call is missed.
+- **VHDL slice of a call without parentheses.** `s(tab(0 to 1))`, with
+  `function tab return arr`, makes no edge to `tab` (`tab(1)` does).
 
 ### Apex
 
 Found writing `dev_docs/languages/apex.md` (2026-12-04).
 
-- **Apex resolution leftovers.** Overloads of one argument count bind
-  together at `medium`. A parameter whose type is spelled in another case
-  than its class (`void m(util u)`) is not typed (3 of 1,076 in
-  app-npsp-apex), and a name several declarations spell differently
-  (`getId`, `getID`) binds only as written. A platform receiver still fans
-  out by name at `medium` (`Contact.SObjectType.getDescribe()` reaches an
-  in-tree `getDescribe`).
-- **Apex extraction and roots.** Property getters are not callables (a call
-  inside one becomes a top-level root); `testMethod` is not a test marker; no
-  stdlib table or reflection screen.
-- **Aura helper binds an LWC method.** `helper.load()` in an Aura controller
-  binds the LWC `List.load` at `medium`.
+- **Apex reflection screen.** `Type.forName('Dyn')` and `newInstance()`
+  screen nothing. No finding of the two corpus repos was traced to it.
+- **Apex arguments of unknown type.** Overloads stay together at `medium`
+  where an argument is an sObject field or an `Object` value (57 sites in
+  app-npsp-apex). Field types are in the `.object`/`.field-meta.xml` files,
+  so reading them is a new file reader.
+- **Apex property reads give no edge under `--property-edges`.** Fixture:
+  `public Integer size { get { return f(); } }` and `a.size` in a method.
+  `apex_types` knows the receiver's type, so the edge is within reach.
+- **Apex statements that begin with `Trigger.`** (`Trigger.new.size();`,
+  `Trigger.newMap.get(id).addError('x');`) are a parse error of
+  tree-sitter-sfapex, and their calls are lost. Inside another expression
+  they parse. No such statement in the two corpus repos.
+- **Aura objects under other names.** `var self = helper; self.load(c)` in a
+  controller, `this.x()` in a controller or renderer, and `this.x()` in a
+  callback (`action.setCallback(this, function () { this.x(); })`, where the
+  first argument is the callback's `this`) are still matched by name, so a
+  Lightning Web Component's method can be bound at `medium`.
+- **Apex platform interface behind a base class.** `class B implements
+  Callable` with a subclass that overrides `call`: a call on a `Callable`
+  reaches `B.call` and not the override. An abstract `B` that leaves `call`
+  out gives no edge for `b.call(…)`.
 
 ### SQL
 
@@ -2394,6 +2472,8 @@ Found writing `dev_docs/languages/apex.md` (2026-12-04).
 - **Lake files, Lean `elab`/`macro`, KV entries, `ENTRY()`.** `lakefile.lean`
   callables (`lean_exe`, `script`, `@[test_driver]`), Lean
   `elab`/`macro`/`syntax` (158 in batteries), KV entry nodes, linker `ENTRY()`.
+- **Verilog calls in expressions.** Verilog function calls in expressions
+  (`b = f(a)`) and `always` blocks are not recorded.
 
 ### QL
 
@@ -2433,6 +2513,8 @@ Found writing `dev_docs/languages/apex.md` (2026-12-04).
 
 ## Corpus additions
 
+- `NeuralNotwerk/Glint-Decision-Server` (Rust host loading C-ABI backends in
+  SYCL, HIP, CUDA and Vulkan by symbol name).
 - `jagrosh/MusicBot` (Java, jda).
 - `tess1o/geopulse` (Java, CDI observers, Quarkus).
 - `halirutan/IntelliJ-Key-Promoter-X` (Java, IntelliJ platform).
