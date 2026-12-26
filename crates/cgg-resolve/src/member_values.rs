@@ -21,6 +21,9 @@
 //!   closure the methods of its delegate, which the tree does not show,
 //!   come before the properties too: such a call is left alone.
 //!
+//! A type derived from the class may have a method of the name (in Dart a
+//! getter), which `this` then calls: that call is left alone too.
+//!
 //! A base the tree does not declare, or several types might be, ends the
 //! reading there: it takes no edge away.
 
@@ -64,14 +67,16 @@ enum Nearest {
 }
 
 /// The types of one language.
-#[derive(Default)]
 struct Types<'a> {
+    facts: &'a [FileFacts],
     /// Path -> its bodies, with the file each is in.
     scopes: HashMap<String, Vec<(usize, &'a MemberScope)>>,
     /// Last name -> the paths of it, those a Java class has included.
     by_stem: HashMap<&'a str, Vec<String>>,
     /// Path -> the methods it declares, of those some value is named like.
     methods: HashMap<String, HashSet<&'a str>>,
+    /// The types that declare each of those methods.
+    declaring: HashMap<&'a str, Vec<String>>,
     /// C#: the names of the tree's delegates and of its other types.
     delegates: HashSet<&'a str>,
 }
@@ -98,7 +103,10 @@ pub fn settle(facts: &mut [FileFacts]) {
     }
 }
 
-fn settle_language(facts: &[FileFacts], lang: &str) -> Vec<(usize, Vec<(usize, NsCall)>)> {
+fn settle_language(
+    facts: &[FileFacts],
+    lang: &str,
+) -> Vec<(usize, Vec<(usize, NsCall)>)> {
     let of_lang = |f: &&FileFacts| f.language == lang;
     let values: HashSet<&str> = facts
         .iter()
@@ -133,7 +141,14 @@ fn settle_language(facts: &[FileFacts], lang: &str) -> Vec<(usize, Vec<(usize, N
 
 impl<'a> Types<'a> {
     fn build(facts: &'a [FileFacts], lang: &str, names: &HashSet<&str>) -> Self {
-        let mut t = Types::default();
+        let mut t = Types {
+            facts,
+            scopes: HashMap::new(),
+            by_stem: HashMap::new(),
+            methods: HashMap::new(),
+            declaring: HashMap::new(),
+            delegates: HashSet::new(),
+        };
         for (fi, f) in facts.iter().enumerate() {
             // A Groovy class may extend a Java one.
             let java = lang == "groovy" && f.language == "java";
@@ -165,10 +180,11 @@ impl<'a> Types<'a> {
                     && let Some((owner, _)) =
                         crate::names::split_last_segment(&d.qualified_name)
                 {
-                    t.methods
-                        .entry(path(f, owner))
-                        .or_default()
-                        .insert(&d.simple_name);
+                    let path = path(f, owner);
+                    let name = d.simple_name.as_str();
+                    if t.methods.entry(path.clone()).or_default().insert(name) {
+                        t.declaring.entry(name).or_default().push(path);
+                    }
                 }
             }
         }
@@ -201,7 +217,13 @@ impl<'a> Types<'a> {
         out
     }
 
-    fn calls_value(&self, fi: usize, f: &FileFacts, r: &RefRecord, on_self: bool) -> bool {
+    fn calls_value(
+        &self,
+        fi: usize,
+        f: &FileFacts,
+        r: &RefRecord,
+        on_self: bool,
+    ) -> bool {
         let site = r.site_byte;
         let within = |a: u32, b: u32| a <= site && site < b;
         let mut around: Vec<&MemberScope> = f
@@ -249,7 +271,9 @@ impl<'a> Types<'a> {
                 self.nearest(fi, f, s, &r.name)
             };
             if let Some(n) = nearest {
-                return n == Nearest::Value;
+                return n == Nearest::Value
+                    && (f.language == "csharp"
+                        || !self.overridden(&path(f, &s.owner), &r.name));
             }
         }
         false
@@ -282,9 +306,9 @@ impl<'a> Types<'a> {
                 if found.is_none() {
                     found = bodies
                         .iter()
-                        .flat_map(|(_, b)| &b.values)
-                        .filter(|v| v.name == name && (!v.private || p == own))
-                        .find_map(|v| self.callable(&f.language, v));
+                        .flat_map(|(i, b)| b.values.iter().map(move |v| (*i, v)))
+                        .filter(|(_, v)| v.name == name && (!v.private || p == own))
+                        .find_map(|(i, v)| self.callable(&self.facts[i], v));
                 }
                 if found.is_some() && !methods_first {
                     continue;
@@ -299,6 +323,38 @@ impl<'a> Types<'a> {
             frontier = next;
         }
         found
+    }
+
+    /// Whether a type derived from `own` has a method `name`, a Dart getter
+    /// included, which a call on `this` may enter.
+    fn overridden(&self, own: &str, name: &str) -> bool {
+        self.declaring
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter(|p| *p != own)
+            .any(|p| {
+                let mut seen: HashSet<String> = HashSet::new();
+                let mut frontier = vec![p.clone()];
+                for _ in 0..DEPTH {
+                    let mut next = Vec::new();
+                    for p in frontier.drain(..) {
+                        if p == own {
+                            return true;
+                        }
+                        if !seen.insert(p.clone()) {
+                            continue;
+                        }
+                        for (i, b) in self.scopes.get(&p).into_iter().flatten() {
+                            next.extend(
+                                b.bases.iter().filter_map(|b| self.base(*i, &p, b)),
+                            );
+                        }
+                    }
+                    frontier = next;
+                }
+                false
+            })
     }
 
     /// The bodies of the type `path` as the file `fi` sees it: all of them
@@ -322,10 +378,25 @@ impl<'a> Types<'a> {
     fn base(&self, fi: usize, of: &str, written: &str) -> Option<String> {
         let stem = type_stem(written.split('(').next().unwrap_or(written));
         let all = self.by_stem.get(stem)?;
+        let only = |fits: &dyn Fn(&str) -> bool| {
+            let mut fit = all.iter().filter(|p| fits(p));
+            fit.next().filter(|_| fit.next().is_none()).cloned()
+        };
+        // `A.Base`, and a class imported by name.
+        let name = written.split(['<', '(']).next().unwrap_or(written).trim();
+        if name.contains('.') {
+            let below = format!(".{name}");
+            return only(&|p| p == name || p.ends_with(&below));
+        }
         if let [one] = all.as_slice() {
             return Some(one.clone());
         }
-        // The nearest scope that declares one, then the file.
+        let imports = &self.facts[fi].imports;
+        if let Some(p) = only(&|p| imports.iter().any(|i| i.path == p)) {
+            return Some(p);
+        }
+        // The nearest scope that declares one, then the file, then a
+        // namespace it opens.
         let mut around = of;
         while let Some((up, _)) = around.rsplit_once('.') {
             if let Some(p) = all
@@ -336,27 +407,33 @@ impl<'a> Types<'a> {
             }
             around = up;
         }
-        let mut here = all.iter().filter(|p| {
+        only(&|p| {
             self.scopes
-                .get(*p)
+                .get(p)
                 .is_some_and(|s| s.iter().any(|(i, s)| *i == fi && !s.extends))
-        });
-        here.next().filter(|_| here.next().is_none()).cloned()
+        })
+        .or_else(|| {
+            only(&|p| {
+                p.strip_suffix(stem)
+                    .and_then(|o| o.strip_suffix('.'))
+                    .is_some_and(|o| imports.iter().any(|i| i.path == o))
+            })
+        })
     }
 
     /// What a value of the name a call writes is to that call; `None` when
-    /// the call passes it over.
-    fn callable(&self, lang: &str, v: &MemberValue) -> Option<Nearest> {
-        let ty = v.type_name.as_str();
-        if lang != "csharp" || ty.is_empty() {
+    /// the call passes it over. `f` declares it.
+    fn callable(&self, f: &FileFacts, v: &MemberValue) -> Option<Nearest> {
+        if v.type_name.is_empty() {
             return Some(Nearest::Value);
         }
+        // `using D = System.Action;`
+        let alias = f.imports.iter().find(|i| i.alias == v.type_name);
+        let ty = alias.map_or(v.type_name.as_str(), |i| type_stem(&i.path));
         match (self.delegates.contains(ty), self.by_stem.contains_key(ty)) {
             (true, false) => Some(Nearest::Value),
             (false, true) if !DELEGATES.contains(&ty) => None,
-            (false, false)
-                if DELEGATES.contains(&ty) || ty.ends_with("EventHandler") =>
-            {
+            (false, false) if DELEGATES.contains(&ty) || ty.ends_with("EventHandler") => {
                 Some(Nearest::Value)
             }
             _ => Some(Nearest::Other),

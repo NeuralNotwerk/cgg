@@ -170,19 +170,23 @@ impl<'a> DartWalker<'a> {
                 }
                 super::record_class_bases(self.facts, node, &name, &bases);
                 let (src, owner) = (self.source, name.clone());
-                crate::member_values::record("dart", node, src, owner, &bases, self.facts);
+                crate::member_values::record(
+                    "dart", node, src, owner, &bases, self.facts,
+                );
                 if let Some(p) = &primary
                     && let Some(scope) = self.facts.member_scopes.last_mut()
                 {
                     let at = p.params.start as u32;
-                    scope.values.extend(p.fields(src).into_iter().map(|(name, _)| {
-                        cgg_core::facts::MemberValue {
-                            name,
-                            start_byte: at,
-                            end_byte: at,
-                            ..Default::default()
-                        }
-                    }));
+                    scope
+                        .values
+                        .extend(p.fields(src).into_iter().map(|(name, _)| {
+                            cgg_core::facts::MemberValue {
+                                name,
+                                start_byte: at,
+                                end_byte: at,
+                                ..Default::default()
+                            }
+                        }));
                 }
                 self.bases.push(bases);
                 if !name.is_empty() {

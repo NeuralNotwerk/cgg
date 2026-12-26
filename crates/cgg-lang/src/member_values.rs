@@ -87,20 +87,15 @@ impl<'s> Values<'s> {
     /// Whether `decl` carries one of the `words` as a modifier.
     fn modified(&self, decl: Node, words: &[&str]) -> bool {
         let mut c = decl.walk();
-        decl.children(&mut c)
-            .any(|m| words.contains(&self.text(m)))
+        decl.children(&mut c).any(|m| words.contains(&self.text(m)))
     }
 
     /// The last name of the C# type `ty`, when a value of it may be called;
     /// empty when one always can.
     fn csharp_callable(&self, ty: Node) -> Option<&'s str> {
         match ty.kind() {
-            "nullable_type" => {
-                self.csharp_callable(ty.child_by_field_name("type")?)
-            }
-            "qualified_name" => {
-                self.csharp_callable(ty.child_by_field_name("name")?)
-            }
+            "nullable_type" => self.csharp_callable(ty.child_by_field_name("type")?),
+            "qualified_name" => self.csharp_callable(ty.child_by_field_name("name")?),
             "generic_name" => ty.named_child(0).map(|n| self.text(n)),
             "function_pointer_type" => Some(""),
             "identifier" if self.text(ty) == "dynamic" => Some(""),
@@ -182,6 +177,13 @@ impl<'s> Values<'s> {
                 continue;
             }
             for list in decl.named_children(&mut decl.walk()) {
+                // `void Function() get hook;`: one with a body is a
+                // callable, which the call enters.
+                if list.kind() == "getter_signature"
+                    && let Some(name) = list.child_by_field_name("name")
+                {
+                    self.push(name, decl, "", false);
+                }
                 if !matches!(
                     list.kind(),
                     "initialized_identifier_list"
