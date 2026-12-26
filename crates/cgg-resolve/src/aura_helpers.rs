@@ -7,11 +7,12 @@
 //! the function `load` of the bundle's own helper, and no other's of the
 //! name. In the helper itself `helper` is by convention the same object.
 
+use crate::frameworks::salesforce::MarkupDoc;
 use cgg_core::facts::{LocalBinding, NsCall};
 use cgg_core::ids::FileId;
 use cgg_core::{DefRecord, FileFacts, RefRecord};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Part {
@@ -82,26 +83,39 @@ fn parameters<'a>(f: &'a FileFacts, d: &DefRecord) -> Vec<&'a LocalBinding> {
 /// Whether the name the call is made on is the helper there.
 fn on_helper(f: &FileFacts, part: Part, functions: &[&DefRecord], r: &RefRecord) -> bool {
     let name = r.receiver_hint.as_str();
-    if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
     {
         return false;
     }
-    let slot = match part {
-        Part::Controller => 2,
-        Part::Renderer => 1,
-        Part::Helper => return name == "helper",
+    let bound = |l: &LocalBinding| {
+        l.name == name && l.start_byte <= r.site_byte && r.site_byte < l.end_byte
     };
-    functions
-        .iter()
-        .find(|d| d.start_byte <= r.site_byte && r.site_byte < d.end_byte)
-        .and_then(|d| parameters(f, d).get(slot).map(|p| p.name == name))
-        .unwrap_or(false)
+    let slot = match part {
+        Part::Controller => Some(2),
+        Part::Renderer => Some(1),
+        Part::Helper => None,
+    };
+    let handed = slot.and_then(|slot| {
+        functions
+            .iter()
+            .find(|d| d.start_byte <= r.site_byte && r.site_byte < d.end_byte)
+            .and_then(|d| parameters(f, d).get(slot).map(|p| p.name == name))
+    });
+    // `helper` in a function that takes none is no other object either.
+    handed == Some(true)
+        || name == "helper" && (part == Part::Helper || !f.locals.iter().any(bound))
 }
 
+/// Name → what it is defined as, and where.
+type Held = HashMap<String, (String, (FileId, u32))>;
+
 /// Settles the helper calls of every Aura bundle ([`FileFacts::ns_calls`]).
-/// A function the helper does not hold is nothing the tree shows: another
-/// component's helper may be extended.
-pub fn settle(facts: &mut [FileFacts]) {
+/// A function neither the helper nor that of a component it extends holds
+/// is nothing the tree shows.
+pub fn settle(facts: &mut [FileFacts], markup: &[MarkupDoc]) {
     let parts: Vec<(usize, Part)> = facts
         .iter()
         .enumerate()
@@ -111,42 +125,72 @@ pub fn settle(facts: &mut [FileFacts]) {
     if parts.is_empty() {
         return;
     }
-    /// Name → what it is defined as, and where.
-    type Held = HashMap<String, (String, Vec<(FileId, u32)>)>;
-    let mut helpers: HashMap<&Path, Held> = HashMap::new();
-    for (i, part) in &parts {
+    let mut helpers: HashMap<PathBuf, Held> = HashMap::new();
+    for (i, _) in parts.iter().filter(|(_, p)| *p == Part::Helper) {
         let f = &facts[*i];
-        if let (Part::Helper, Some((dir, _))) = (part, part_of(&f.path)) {
-            let mut held: Held = HashMap::new();
-            for d in functions(f) {
-                // A key written twice holds what it is given last.
-                held.insert(
-                    d.simple_name.clone(),
-                    (d.qualified_name.clone(), vec![(f.file, d.start_byte)]),
-                );
-            }
-            helpers.insert(dir, held);
-        }
+        let Some(bundle) = bundle_of(&f.path) else {
+            continue;
+        };
+        // A key written twice holds what it is given last.
+        let held = functions(f)
+            .into_iter()
+            .map(|d| {
+                let at = (f.file, d.start_byte);
+                (d.simple_name.clone(), (d.qualified_name.clone(), at))
+            })
+            .collect();
+        helpers.insert(bundle, held);
     }
+    // The bundle a component's `extends="c:base"` names, beside its own.
+    let extends: HashMap<PathBuf, PathBuf> = markup
+        .iter()
+        .filter_map(|d| {
+            let base = d.markup.extends.as_deref()?;
+            let own = bundle_of(Path::new(&d.path))?;
+            let base = own.with_file_name(base.to_lowercase());
+            Some((own, base))
+        })
+        .collect();
     let mut found: Vec<(usize, usize, NsCall)> = Vec::new();
     for (i, part) in &parts {
         let f = &facts[*i];
-        let held = part_of(&f.path).and_then(|(dir, _)| helpers.get(dir));
         let of_file = functions(f);
         for (ri, r) in f.references.iter().enumerate() {
             if r.value_ref || !on_helper(f, *part, &of_file, r) {
                 continue;
             }
-            let call = match held.and_then(|h| h.get(&r.name)) {
-                Some((qn, defs)) => NsCall::new(qn.clone(), defs.clone()),
-                None => {
-                    NsCall::new(format!("{}.{}", r.receiver_hint, r.name), Vec::new())
+            let mut seen: Vec<PathBuf> = Vec::new();
+            let mut at = bundle_of(&f.path);
+            let mut held = None;
+            while let Some(b) = at.take().filter(|b| !seen.contains(b)) {
+                held = helpers.get(&b).and_then(|h| h.get(&r.name));
+                if held.is_none() {
+                    at = extends.get(&b).cloned();
                 }
-            };
-            found.push((*i, ri, call));
+                seen.push(b);
+            }
+            found.push((
+                *i,
+                ri,
+                match held {
+                    Some((qn, at)) => NsCall::new(qn.clone(), vec![*at]),
+                    None => {
+                        let qn = format!("{}.{}", r.receiver_hint, r.name);
+                        NsCall::new(qn, Vec::new())
+                    }
+                },
+            ));
         }
     }
     for (i, ri, call) in found {
         facts[i].ns_calls.insert(ri, call);
     }
+}
+
+/// A bundle by its directory, the name in lower case: markup names a
+/// component in any case.
+fn bundle_of(file: &Path) -> Option<PathBuf> {
+    let dir = file.parent()?;
+    let name = dir.file_name()?.to_str()?;
+    Some(dir.with_file_name(name.to_lowercase()))
 }

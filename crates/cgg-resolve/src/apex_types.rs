@@ -53,6 +53,16 @@ pub fn settle(facts: &mut [FileFacts]) {
     }
 }
 
+/// A settled call is no guess, whatever the type propagation that has run
+/// since [`settle`] made of its receiver.
+pub fn confirm(facts: &mut [FileFacts]) {
+    for f in facts.iter_mut().filter(|f| f.apex.is_some()) {
+        for ri in f.ns_calls.keys() {
+            f.references[*ri].weak_receiver_type = false;
+        }
+    }
+}
+
 enum Answer {
     To(NsCall),
     /// A method of this platform type.
@@ -124,6 +134,9 @@ struct World<'a> {
     /// The names of files that declare no class of their name: the parser
     /// may have lost it.
     lost: HashSet<String>,
+    /// The platform interfaces classes of the tree implement, with the
+    /// methods those classes have.
+    implemented: HashSet<(String, String)>,
 }
 
 impl<'a> World<'a> {
@@ -133,6 +146,7 @@ impl<'a> World<'a> {
             classes: Vec::new(),
             by_path: HashMap::new(),
             lost: HashSet::new(),
+            implemented: HashSet::new(),
         };
         for (at, f) in facts.iter().enumerate() {
             let Some(apex) = f.apex.as_deref() else {
@@ -147,10 +161,7 @@ impl<'a> World<'a> {
                         .iter()
                         .rposition(|k| k.path.eq_ignore_ascii_case(o))
                 });
-                w.by_path
-                    .entry(path)
-                    .or_default()
-                    .push(w.classes.len());
+                w.by_path.entry(path).or_default().push(w.classes.len());
                 w.classes.push(Class {
                     file,
                     path: &c.path,
@@ -240,13 +251,19 @@ impl<'a> World<'a> {
                     }
                 }
             }
-            let superclass = self.classes[i].bases.first().and_then(|b| match b {
-                Ty::Class(b) if self.classes[*b].kind == ApexClassKind::Interface => None,
-                b => Some(b.clone()),
-            });
+            let f = &self.files[self.classes[i].file];
+            let extends = f.apex.classes[i - f.first_class].extends;
+            let superclass = extends.then(|| self.classes[i].bases[0].clone());
             let c = &mut self.classes[i];
             (c.order, c.platform_base, c.open) = (order, outside, open);
             c.superclass = superclass;
+            for b in &c.bases[usize::from(extends)..] {
+                if let Ty::Platform(of, _) = b {
+                    for m in c.methods.keys() {
+                        self.implemented.insert((of.clone(), m.clone()));
+                    }
+                }
+            }
         }
     }
 
@@ -585,13 +602,15 @@ impl<'w, 'a> Eval<'w, 'a> {
                     Some(Ty::Class(c))
                 };
                 if let Some(of) = of {
-                    self.construct(i, &of, false, args);
+                    // `this(…)` is another constructor than the one it is in.
+                    let own = (!*of_base).then_some(*byte);
+                    self.construct(i, &of, false, args, own);
                 }
                 known(Ty::Unknown)
             }
             ApexExpr::New(t, args) => {
                 let (ty, doubt) = self.w.resolve(self.file, here, t);
-                self.construct(i, &ty, doubt, args);
+                self.construct(i, &ty, doubt, args, None);
                 (ty, doubt)
             }
             ApexExpr::Index(on) => {
@@ -678,14 +697,16 @@ impl<'w, 'a> Eval<'w, 'a> {
         false
     }
 
-    /// The type `on` names where a variable of the same name was read:
-    /// `Util.fmt()` beside a field `util`.
+    /// The class of the tree `on` names where a variable of the same name
+    /// was read: `Util.fmt()` beside a field `util`.
     fn type_hidden(&self, on: u32, here: Option<usize>) -> Option<(Ty, bool)> {
         let ApexExpr::Name(n) = &self.apex.exprs[on as usize].1 else {
             return None;
         };
         match self.type_name(n, here) {
-            (t @ Ty::Meta(_), doubt) => Some((t, doubt)),
+            (Ty::Meta(t), doubt) if matches!(*t, Ty::Class(_)) => {
+                Some((Ty::Meta(t), doubt))
+            }
             _ => None,
         }
     }
@@ -744,10 +765,22 @@ impl<'w, 'a> Eval<'w, 'a> {
     }
 
     /// `new T(…)`, `this(…)`, `super(…)`.
-    fn construct(&mut self, i: u32, of: &Ty, doubt: bool, args: &[u32]) {
+    fn construct(
+        &mut self,
+        i: u32,
+        of: &Ty,
+        doubt: bool,
+        args: &[u32],
+        within: Option<u32>,
+    ) {
         match of {
             Ty::Class(c) => {
-                let all = self.w.classes[*c].constructors.clone();
+                let mut all = self.w.classes[*c].constructors.clone();
+                if let Some(byte) = within {
+                    let start = |f: &Fun| self.w.function(*f).start_byte;
+                    let own = all.iter().map(start).filter(|s| *s <= byte).max();
+                    all.retain(|f| Some(start(f)) != own);
+                }
                 if let Some((defs, _)) = self.select(all, args) {
                     self.calls.insert(i, Called::To(defs, doubt));
                 }
@@ -836,7 +869,13 @@ impl<'w, 'a> Eval<'w, 'a> {
                 _ => return unknown,
             },
             Ty::Platform(n, args) => {
-                return outside(n, platform_method(on, n, args, name));
+                let result = platform_method(on, n, args, name);
+                // `Callable c; c.call(…)` runs a class of the tree that
+                // implements the interface: which one is not told here.
+                if self.w.implemented.contains(&(n.clone(), name.to_string())) {
+                    return (None, result, doubt);
+                }
+                return outside(n, result);
             }
             Ty::Query(t) => {
                 let list = Ty::Platform("list".into(), vec![(**t).clone()]);
@@ -1123,8 +1162,7 @@ fn arithmetic(a: &Ty, b: &Ty) -> Ty {
     }
     for n in ["decimal", "double", "long", "integer"] {
         if a == n || b == n {
-            let number =
-                |n: &str| matches!(n, "integer" | "long" | "double" | "decimal");
+            let number = |n: &str| matches!(n, "integer" | "long" | "double" | "decimal");
             if number(a) && number(b) {
                 return platform(n);
             }

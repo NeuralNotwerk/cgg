@@ -30,6 +30,9 @@ pub struct SfMarkup {
     pub controller: Option<String>,
     /// Visualforce `extensions`, in order.
     pub extensions: Vec<String>,
+    /// Aura: the component of the tree it extends (`C` of `c:C`), whose
+    /// helper its own inherits.
+    pub extends: Option<String>,
     /// Names called from merge expressions: Visualforce `{!name}` and
     /// `{!name.x}` heads, Aura `{!c.name}` handlers, LWC template
     /// `on…={name}` handlers.
@@ -110,6 +113,7 @@ pub fn read_lwc(module: &[u8], templates: &[Vec<u8>]) -> SfMarkup {
         kind: "lwc",
         controller: None,
         extensions: Vec::new(),
+        extends: None,
         expressions,
         assigned: Vec::new(),
         names: Vec::new(),
@@ -205,6 +209,9 @@ pub fn read(path: &Path, src: &[u8]) -> Option<SfMarkup> {
     let extensions = attr(tag, "extensions")
         .map(|e| e.split(',').map(last).filter(|s| !s.is_empty()).collect())
         .unwrap_or_default();
+    let extends = attr(tag, "extends")
+        .filter(|_| kind == "aura")
+        .and_then(|e| Some(e.split_once(':')?.1.to_string()));
     let mut expressions = Vec::new();
     let mut assigned: Vec<String> = Vec::new();
     let mut names: Vec<String> = Vec::new();
@@ -243,6 +250,7 @@ pub fn read(path: &Path, src: &[u8]) -> Option<SfMarkup> {
         kind,
         controller,
         extensions,
+        extends,
         expressions,
         assigned,
         names: {
@@ -259,7 +267,10 @@ pub fn read(path: &Path, src: &[u8]) -> Option<SfMarkup> {
 /// back when the page is posted: an input's `value`, a parameter's
 /// `assignTo`.
 fn writes_back(before: &str) -> bool {
-    let Some(tag) = before.rfind('<').map(|at| before[at..].to_ascii_lowercase()) else {
+    let Some(tag) = before
+        .rfind('<')
+        .map(|at| before[at..].to_ascii_lowercase())
+    else {
         return false;
     };
     let attribute = tag.trim_end_matches(['"', '\'']).trim_end();

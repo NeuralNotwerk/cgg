@@ -117,9 +117,11 @@ impl<'a> Reader<'a> {
             None => name.to_string(),
         };
         let mut bases = Vec::new();
+        let mut extends = false;
         let mut c = node.walk();
         for k in node.named_children(&mut c) {
             if matches!(k.kind(), "superclass" | "interfaces" | "extends_interfaces") {
+                extends |= k.kind() == "superclass";
                 self.types_in(k, &mut bases);
             }
         }
@@ -134,6 +136,7 @@ impl<'a> Reader<'a> {
             start_byte: node.start_byte() as u32,
             end_byte: node.end_byte() as u32,
             bases,
+            extends,
         });
         self.children(node);
         self.owners.pop();

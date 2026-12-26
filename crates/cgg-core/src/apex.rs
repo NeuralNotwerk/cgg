@@ -65,6 +65,8 @@ pub struct ApexClass {
     pub end_byte: u32,
     /// The superclass, then the interfaces.
     pub bases: Vec<ApexType>,
+    /// The first of [`Self::bases`] is a superclass.
+    pub extends: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
