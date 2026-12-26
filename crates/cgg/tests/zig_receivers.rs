@@ -138,6 +138,14 @@ fn receivers_are_typed_through_fields_and_captures() {
             B,
         ),
         (
+            "fn run() void { var x: *A, const y: B = two(); x.m(); _ = y; }",
+            A,
+        ),
+        (
+            "fn run() void { var x: u8, const y: ?B = two(); y.?.m(); _ = &x; }",
+            B,
+        ),
+        (
             "fn run(x: @TypeOf(1), s: S) void { _ = x; const t = s; t.a.m(); }",
             A,
         ),
