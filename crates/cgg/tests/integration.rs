@@ -136,6 +136,7 @@ pub mod module_scoped_imports;
 pub mod native_extraction_cfam;
 pub mod native_extraction_rustnix;
 pub mod native_misc;
+pub mod nix_sets;
 pub mod objc_messages;
 pub mod ocaml_calls;
 pub mod perl_calls;

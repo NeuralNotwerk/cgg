@@ -130,10 +130,7 @@ pub(super) fn callee(mut e: Node) -> Option<Node> {
 
 /// The path argument of a call that loads the file it names, by the name of
 /// the function: nixpkgs' `callPackage ./p.nix { }` and its kin.
-pub(super) fn loaded_argument<'t>(
-    call: Node<'t>,
-    function: &str,
-) -> Option<Node<'t>> {
+pub(super) fn loaded_argument<'t>(call: Node<'t>, function: &str) -> Option<Node<'t>> {
     let position = match function {
         "import" | "callPackage" | "callPackages" => 0,
         "callPackageWith" | "callPackagesWith" => 1,
@@ -333,6 +330,10 @@ impl<'a> Reader<'a> {
         })
     }
 
+    fn is_builtin(&self, expr: u32) -> bool {
+        matches!(self.out.exprs[expr as usize], NixExpr::Builtin)
+    }
+
     /// Notes a name used at `n`, whose value is `expr`: a callee or a value.
     fn used(&mut self, n: Node, name: &str, expr: u32) -> u32 {
         if let Some(site) = self.calls.get(&n.id()) {
@@ -364,8 +365,11 @@ impl<'a> Reader<'a> {
             "parenthesized_expression" => self.field(e, "expression", def),
             "variable_expression" => {
                 let name = self.text(e);
-                let value = self.lookup(name);
-                self.used(e, name, value)
+                match (self.lookup(name), name) {
+                    // Of a name the file does not bind.
+                    (b, "null" | "true" | "false") if self.is_builtin(b) => OTHER,
+                    (value, _) => self.used(e, name, value),
+                }
             }
             "select_expression" => self.select(e, def),
             "function_expression" => self.lambda(e, def, false),
@@ -393,7 +397,9 @@ impl<'a> Reader<'a> {
             }
             "apply_expression" => self.apply(e),
             "binary_expression" => self.binary(e),
-            "attrset_expression" | "rec_attrset_expression" | "let_attrset_expression" => {
+            "attrset_expression"
+            | "rec_attrset_expression"
+            | "let_attrset_expression" => {
                 let mut c = e.walk();
                 let set = e.named_children(&mut c).find(|n| n.kind() == "binding_set");
                 let kind = match e.kind() {
@@ -410,7 +416,10 @@ impl<'a> Reader<'a> {
             }
             "path_expression" => {
                 let mut c = e.walk();
-                match e.named_children(&mut c).any(|n| n.kind() == "interpolation") {
+                match e
+                    .named_children(&mut c)
+                    .any(|n| n.kind() == "interpolation")
+                {
                     true => self.children(e),
                     false => self.push(NixExpr::Path(self.text(e).to_string())),
                 }
@@ -552,7 +561,8 @@ impl<'a> Reader<'a> {
             // `x |> f |> g` is `g` applied; the right side of the outer one
             // is already that.
             "|>" => {
-                let last = pipe_function(e, self.source) == e.child_by_field_name("right");
+                let last =
+                    pipe_function(e, self.source) == e.child_by_field_name("right");
                 match last {
                     true => self.push(NixExpr::Apply(right)),
                     false => right,

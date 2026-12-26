@@ -445,7 +445,7 @@ const ROWS: &[Row] = &[
             "{ pkgs }:\nlet f = x: pkgs.runCommand \"name\" {} \"ls > $out\"; in\n{ a = pkgs.writeShellScript \"s\" \"git status\"; }\n",
         )],
         expect: &[
-            ("git", "pkgs.writeShellScript", "<toplevel>"),
+            ("git", "pkgs.writeShellScript", "default.nix"),
             ("ls", "pkgs.runCommand", "f"),
         ],
         forbid: &[],

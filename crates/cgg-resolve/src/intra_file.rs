@@ -3520,7 +3520,11 @@ pub fn link_file_in(
                     weight: 1,
                     uncertain: if macro_body || rref.from_macro_arg && rref.value_ref {
                         Some(Uncertainty::Preprocessor)
-                    } else if rref.weak_receiver_type || dispatch_guess {
+                    } else if rref.weak_receiver_type
+                        || dispatch_guess
+                        // Which set a Nix value is.
+                        || member_doubt && facts.language == "nix"
+                    {
                         Some(Uncertainty::GuessedType)
                     } else if member_doubt && facts.language == "r" {
                         Some(Uncertainty::Candidates)

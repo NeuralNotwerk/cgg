@@ -4825,8 +4825,9 @@ pub fn resolve(
                     );
                 // What a Lua local holds may be known (`lua_tables`).
                 // Nor a Julia one whose type is known (`m::Model`, `m(x)`).
-                let local_known = matches!(lang.as_str(), "lua" | "julia" | "nix" | "solidity")
-                    && facts.ns_calls.contains_key(&ri);
+                let local_known =
+                    matches!(lang.as_str(), "lua" | "julia" | "nix" | "solidity")
+                        && facts.ns_calls.contains_key(&ri);
                 if locals.shadows_bare_call(r) && !names_a_macro && !local_known {
                     // A local whose type is known is an instance: calling
                     // it enters its type's call operator (step 7's
@@ -5284,12 +5285,10 @@ pub fn resolve(
                         if cids.is_empty() {
                             let path = ns.qn.rsplit_once('.').map_or("", |(p, _)| p);
                             // A bare Lua, Nix or R name is no module's.
-                            refused_module = (!matches!(
-                                lang.as_str(),
-                                "lua" | "nix" | "r"
-                            )
-                                || !path.is_empty())
-                            .then(|| path.to_string());
+                            refused_module =
+                                (!matches!(lang.as_str(), "lua" | "nix" | "r")
+                                    || !path.is_empty())
+                                .then(|| path.to_string());
                             None
                         } else if cids.len() > 1
                             && cids.len() > fanout_cap

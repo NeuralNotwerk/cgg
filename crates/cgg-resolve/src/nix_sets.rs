@@ -345,10 +345,7 @@ impl<'a> Tree<'a> {
             NixExpr::Set { .. } | NixExpr::Update(..) => {
                 match self.member(v, "__functor") {
                     Member::Is(f)
-                        if matches!(
-                            self.at(f.file, f.expr),
-                            NixExpr::Lambda { .. }
-                        ) =>
+                        if matches!(self.at(f.file, f.expr), NixExpr::Lambda { .. }) =>
                     {
                         self.functions(f, out);
                     }
@@ -530,7 +527,9 @@ impl<'a> Tree<'a> {
             // Nothing in scope has the name: the attribute of the file a
             // lookup by name finds is not in scope either.
             return match head {
-                NixExpr::With(..) => own.simple.contains(r.name.as_str()).then(nothing)?,
+                NixExpr::With(..) => {
+                    own.simple.contains(r.name.as_str()).then(nothing)?
+                }
                 _ => None,
             };
         }
