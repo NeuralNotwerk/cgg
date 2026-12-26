@@ -34,6 +34,7 @@ pub mod profile;
 pub mod r_facts;
 pub mod rust_types;
 pub mod solidity;
+pub mod starlark;
 pub mod stdlib;
 pub mod testfile;
 pub mod version;

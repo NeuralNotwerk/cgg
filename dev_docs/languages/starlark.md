@@ -1,5 +1,7 @@
 # starlark
 
+> 0.22.11 (2026-12-26): what a name is, is followed through the file's scopes, its `load`s and its structs (`crates/cgg-lang/src/plugins/starlark_names.rs`, `crates/cgg-resolve/src/starlark_names.rs`; the Starlark entry in `dev_docs/architecture.md` has the rules). A `load` brings only the names it lists, aliases included; `@name//` labels of the tree's own repository are in the tree; members of a `struct(…)`, entries of a dict or list, function results and `provider(init = …)` lead to their functions; a loaded name beats a nested function. Sections 03, 04, 07 and 16 are updated; the fixtures named elsewhere are older. Tests: `crates/cgg/tests/starlark_names.rs`.
+>
 > 0.17.1 (`integrate/0171`, 2026-12-08): `load()` labels are read as Bazel/Buck labels (`starlark_load_target`, `crates/cgg-resolve/src/cross_file.rs`): root-package `//:x.bzl` and package-relative `:x.bzl` labels now bind (§04), and an `@repo//…` label binds nothing in the tree. Fixture `target/scratch/fx0171docs/star` (`WORKSPACE`, `p/BUILD`): `p/c.bzl` loading `":lib.bzl"` and `"//:a.bzl"` binds `rel_target` and `rootf` at `high`, `cross-file:imports`. Test `starlark_load_labels_name_files_from_the_workspace_root_and_the_package` (`crates/cgg/tests/resolve.rs`).
 >
 > Re-checked against 0.17.0 (2026-12-08): no plugin change since 0.15.1; a fixture shows a root-package (`//:x.bzl`) or subpackage-relative (`:x.bzl`) label binding nothing (§04, §16), `load` is file-level only (§04), and `medium` edges carry an `uncertain` cause (§14). `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
@@ -39,13 +41,13 @@ Fixtures used below live in `<scratch>/parity/starlark/` (`t/`, `t2/`, `t3/`, `t
 - **Bare call:** `java_helper(name = name)` gives `RefRecord { name, receiver_hint: "" }` (starlark.rs:112-113, 158-164). Test: `tests::def_and_call`.
 - **Attribute call:** `native.cc_library(name = 'x')` gives `name = "cc_library"`, `receiver_hint = "native"` (starlark.rs:114-126). Test: `tests::attribute_call` (starlark.rs:216). The receiver is the raw source text of the object (`ctx.actions`, `"a,b"`, `helper_inner().foo()`). Verified in fixture `t/` audit `external_calls`.
 - **Chained call:** `helper_inner().foo().bar()` records `helper_inner` (resolved, high), `foo` with receiver `helper_inner()`, and `bar` with receiver `helper_inner().foo()`. The last two are external (fixture `t/`, line 26). The receiver text is never typed.
-- **Call whose callee is itself a call or subscript: NOT recorded.** `getattr(native, "genrule")(name = "g")` and `handlers["x"](...)` hit the `_ => return` arm (starlark.rs:127). Only the inner `getattr` call is recorded. Verified in fixture `t/` line 25: only `getattr` appears.
+- **Call whose callee is a call, a subscript or in parentheses** (`make()(x)`, `HANDLERS[kind](x)`): recorded only where `starlark_names` finds the function it runs (0.22.11); otherwise dropped, with no unresolved site.
 - **`load(...)`** is consumed as an import and is **not** recorded as a call reference (starlark.rs:133-156).
 - **Top-level calls** (every BUILD-file macro invocation, `my_rule = rule(...)`, `my_macro(name = "top")`) are recorded, but they have no enclosing callable. They become unresolved sites with `src: null` and stage `no-enclosing-callable`, or `candidates-in-other-files` / `no-candidate-in-file` when the name binds elsewhere. Verified: fixture `t/` `unresolved`: `defs.bzl:31 my_macro no-enclosing-callable`, `script.star:4 main no-enclosing-callable`, `BUILD.bazel:2 my_macro candidates-in-other-files`; in 0.13.3 a plain `BUILD` file's `dup()` after `load("//a:x.bzl", "dup")` is `no-candidate-in-file` (`lang-docs/starlark/t2`). There is no synthetic module or toplevel callable, so **BUILD files contribute no edges at all.**
 - **Constructor calls:** not applicable (no classes). `struct(...)`, `provider(...)` and `DefaultInfo(...)` are ordinary bare calls and are classified external (fixture `t/`).
 - **Explicit generics, call operator, paren-less calls:** not applicable to the language. `RefRecord::paren_less` is never set.
 - **Value references**: a function named as an argument (`rule(implementation = _impl)`), in a list or dict, or assigned, is a reference after 0.21.0 (kept live; an edge under `--reference-edges`).
-- **Calls through a local alias:** `f = rel_target; f()` records a call to `f`, which goes external (`t4/p/user.bzl:9`, `X 9 f no-candidate-in-file`).
+- **Calls through a local alias:** `f = rel_target; f()` calls `rel_target` (0.22.11).
 - **Registrar arguments** are captured after 0.21.0; no built-in Starlark rule uses them.
 - **Arity:** `RefRecord::arity` is never set. Keyword arguments are not recorded, so `signature_hint` keyword narrowing cannot apply.
 - **Calls in default parameter values, comprehensions and lambdas** are recorded because the walker visits every `call` node in the tree (starlark.rs:53-68). Verified for the comprehension and lambda cases (fixture `t/`, lines 16 and 20).
@@ -53,20 +55,20 @@ Fixtures used below live in `<scratch>/parity/starlark/` (`t/`, `t2/`, `t3/`, `t
 ## 04. Imports & module resolution
 
 - Nothing is block-scoped (the `starlark` row of `SCOPED_IMPORTS_NA`, `crates/cgg/tests/scoped_imports.rs`: "`load` is allowed only at file top level").
-- **`load("//pkg:file.bzl", "sym", ...)`** gives `ImportRecord { kind: "load", path: <label>, alias: "" }` (starlark.rs:133-156). Test: `tests::load_captured_as_import` (starlark.rs:203). Only the first string argument (the label) is kept. **The symbol list and aliases (`h2 = "other_helper"`) are discarded.**
-- **Resolution is include-like** (the `"load"` arm, `cross_file.rs:2408`). Since 0.17.1 the label is read as a Bazel/Buck label by `starlark_load_target` (`cross_file.rs:4524`): `//pkg:f.bzl` is `pkg/f.bzl` under the workspace root (the nearest ancestor of the loading file holding `WORKSPACE`, `WORKSPACE.bazel` or `MODULE.bazel`, else the nearest ancestor holding the path; `//pkg/x` is `//pkg/x:x`), `//:f.bzl` the root package, `:f.bzl` / `f.bzl` the loading file's package (the nearest directory holding `BUILD`, `BUILD.bazel` or `BUCK`, then the file's own directory), and `@//`/`@@//` the main repository. A label naming a file of the tree expands that file as an include (depth 4); a workspace-absolute label whose root the tree does not show is matched by path suffix, `cleaned` and `cleaned.bzl`, as before. Every definition in the matched file goes into `direct_imports`, whatever symbols the `load` names (comment at the arm).
+- **`load("//pkg:file.bzl", "sym", h2 = "g")`** gives `ImportRecord { kind: "load", path: <label>, alias: "" }`, and each listed name goes to `StarlarkFacts` with its name in that file.
+- **Resolution** (`starlark_names::Tree::target`): `//pkg:f.bzl` is `pkg/f.bzl` under the workspace root (the nearest ancestor of the loading file holding `WORKSPACE`, `WORKSPACE.bazel` or `MODULE.bazel`, else the nearest ancestor holding the path; `//pkg/x` is `//pkg/x:x`), `//:f.bzl` the root package, `:f.bzl` / `f.bzl` the loading file's package (the nearest directory holding `BUILD`, `BUILD.bazel` or `BUCK`, then the file's own directory), and `@//`/`@@//` the main repository. A path found only outside the root or by its ending is a guess (`medium`).
   - Workspace-absolute label `//common:macros.bzl`: works. Verified, fixture `t/`: `my_macro -> java_helper` is high, resolver `cross-file:imports`.
   - Extensionless label `//q:lib`: works through the `.bzl` retry. Verified, `t4`: `u -> other_only` is high.
-  - **Aliased load `load(..., h2 = "other_helper")`: NOT supported.** `h2()` is classified external, and `other_helper` is then reported dead. Verified, fixture `t/`, line 15; still so in 0.17.1 (`fx0171docs/star/p/d.bzl`: `h2()` binds nothing).
-  - **Symbols not named in the load are still imported**, because every def of the loaded file becomes visible. Verified, `t4`: `ext_target` is reachable through `load(":lib.bzl", "rel_target")`; 0.17.1 `fx0171docs/star`: `caller -> other` high though the load names only `rel_target`.
+  - **Aliased load** `load(..., h2 = "other_helper")`: `h2()` is `other_helper` (0.22.11).
+  - **Symbols not named in the load** are not visible (0.22.11). A name the loaded file itself loads and binds again (`f = _f`) is followed; one it only loads is too, though Bazel exports no such name.
   - **Package-relative label `:lib.bzl`:** since 0.17.1 resolved against the loading file's package. Fixture `fx0171docs/star`: `p/c.bzl` (beside `p/BUILD`) loading `":lib.bzl"` binds `caller -> rel_target` at high. Through 0.17.0 it was cleaned to the absolute `/lib.bzl` and, in a subpackage, bound nothing (`docs-fx/a/small/starlark2`).
   - **Root-package label `//:a.bzl`:** since 0.17.1 the file under the workspace root (`fx0171docs/star`: `caller -> rootf` high). Through 0.17.0 it bound nothing (`docs-fx/a/small/starlark`).
-  - **External-repo label `@other//p:lib.bzl`:** since 0.17.1 binds nothing in the tree (`StarlarkLoad::Nothing`), so a same-path file of the tree is no longer reached through it (fixture `fx0171docs/star2`: `load("@ext//x:lib.bzl", "f")` with an in-tree `x/lib.bzl` leaves `f()` `candidates-in-other-files`). The site is not refused as `external-module` either, and an `@name//` label naming the tree's own repository is read as another repository.
+  - **Repository labels:** `@name//p:lib.bzl` is in the tree at `high` when the loading file's `module(name, repo_name)` or `workspace(name)` says `name`, at `medium` when another repository of the tree does (0.22.11). Any other binds nothing, and its calls are external.
   - **Wrong-file binding: fixed in 0.11.1 (WS19).** In 0.11.0 the `direct_imports` lookup kept one callable per qualified name, so when two files defined the same name the call could bind the file that was **not** loaded (fixture `t2/`: `c/z.bzl` loads `//a:x.bzl`, yet `caller -> dup` bound `./b/y.bzl` at **high**). An include-style import now binds the copy in the file the `load` names (`included_copies`, `crates/cgg-resolve/src/cross_file.rs:9713`); a label several files share expands to each at `medium`. Re-run 2026-11-25 (`lang-docs/starlark/t2`, same shape): `caller -> dup` binds `./a/x.bzl` at `high`.
 - **Calls with no load:** a bare call to a name defined in one other `.bzl` file that the caller never loaded stays unresolved (`candidates-in-other-files`, `candidates: 2`, `t2/c/w.bzl`). With one candidate the reason is the same (`BUILD.bazel:2 my_macro`, `candidates: 1`, fixture `t/`).
 - **`FileFacts::packages`:** never set. Starlark does not join the `heads.rs` external-module refusal (`WorkspaceVocab`/`FileHeads` cover Python/JS/TS/Go/Java/Kotlin/C#/C++ only; grep for `starlark` in `heads.rs` and `modules.rs` finds nothing). There is no `not-in-imported-module` refusal and no `ModuleIndex` entry.
-- **Manifest reading:** none. `MODULE.bazel` `bazel_dep`, `WORKSPACE` `http_archive` / `local_repository` and `.bazelrc` are not read.
-- **Receivers that name a loaded struct** (`paths.join` after loading `paths` from skylib) are classified `external` (`t/` line 7), even when the struct's file is in the tree. Struct members are never callables.
+- **Manifest reading:** the names of `module(…)` and `workspace(…)` only (0.22.11). `bazel_dep`, `local_path_override`, `http_archive`, `local_repository` and `.bazelrc` are not read.
+- **Receivers that name a loaded struct** (`paths.join`) lead to the function the struct holds (0.22.11).
 
 ## 05. Type inference & receiver typing
 
@@ -83,7 +85,7 @@ Fixtures used below live in `<scratch>/parity/starlark/` (`t/`, `t2/`, `t3/`, `t
 ## 07. Scoping & shadowing
 
 - **Locals table (WS27, 0.11.1).** `locals::collect_starlark` (`crates/cgg-lang/src/locals.rs:2495`) records `def`/`lambda` parameters (defaulted, keyword-only, `*args`, `**kwargs`) from the end of the parameter list, so a default still sees the module's function; inside a `def`, every name its body assigns (unpacking and `+=` included), its `for` targets and nested `def`s, over the whole body; and comprehension variables over their comprehension. Module-level names, `load()` names and keyword-argument names bind nothing. Verified (2026-11-25, `lang-docs/starlark/t2`): `def caller2(dup): dup()` and `f = lambda dup: dup()` are `shadowed-by-local` (in 0.11.0, `caller2 -> dup` bound cross-file at high).
-- **Lexical narrowing of nested definitions.** Starlark is in `lexically_scoped` (`crates/cgg-resolve/src/intra_file.rs:145`): a nested `def` is visible by name only in its function, and from another file it is never a bare-name candidate (WS33, `cross_file.rs:6430`). Verified (`lang-docs/starlark/t2`): `shadow()` calling its own nested `only_x()` binds it at `high`. **Remaining gap:** `caller()`, which loads `only_x` from `//a:x.bzl`, still binds the `only_x` nested inside `shadow()` — now at `medium` (a lone nested definition outside the caller is kept at `medium`, WS19) — instead of the loaded one (it was `high` in 0.11.0).
+- **Lexical narrowing of nested definitions.** Starlark is in `lexically_scoped` (`crates/cgg-resolve/src/intra_file.rs:145`): a nested `def` is visible by name only in its function, and from another file it is never a bare-name candidate (WS33, `cross_file.rs:6430`). Verified (`lang-docs/starlark/t2`): `shadow()` calling its own nested `only_x()` binds it at `high`. Since 0.22.11 a call outside that function reaches the loaded or file-level name, or nothing.
 - **No positional shadowing**, and no `DefRecord::conditional` for `if`-guarded defs (starlark.rs:95-107 sets neither).
 
 ## 08. Macros, preprocessor & codegen
@@ -117,7 +119,7 @@ Fixtures used below live in `<scratch>/parity/starlark/` (`t/`, `t2/`, `t3/`, `t
 - **Every finding is capped at `low`.** `Evidence::LanguageIsScriptDriven` maps to `Confidence::Low` (`crates/cgg-core/src/deadcode.rs:317`). Root-dependent categories are suppressed (`SuppressionReason::ScriptDriven`, `crates/cgg-resolve/src/deadcode/mod.rs:811-812`), so at the default threshold nothing is shown. Verified, fixture `t/`: `findings 0 shown (high) · 3 withheld (low)`. The capability row is `visibility none, attributes none, value_references none, dispatch none, exports none, test_tagging none, max_confidence medium, root_rules_active ["toplevel:invocation"]`. Each finding carries the evidence `language-is-script-driven`, `language-lacks-attributes`, `language-lacks-dispatch-model`, `language-lacks-value-references`, `language-lacks-visibility`, `no-incoming-edges` and `no-unresolved-site-with-name`.
 - **The one active root kind is `toplevel:invocation`** (`deadcode/roots.rs:575-612`). A callable is rooted when an unresolved site with reason `NoEnclosingCallable` / `ValueRefNoEnclosing` carries its `(language, simple_name)`. Verified: `main` (from `script.star:4`) and `my_macro` (from `defs.bzl:31`) were rooted.
   - **A BUILD-file invocation of a loaded macro does not root it.** That site's reason is `candidates-in-other-files`, not `no-enclosing-callable`. Verified: after deleting `defs.bzl:31`, the `BUILD.bazel:2 my_macro(...)` call still left `my_macro` among the findings `['_impl','other_helper','unused_one','my_macro']`.
-- **False findings by construction:** symbols called through a `load` alias (`mk = "make_it"`).
+- Symbols called through a `load` alias are no longer reported (0.22.11).
 - No visibility rules: `_name` (load-private in Bazel) is not treated as file-private, and public names are not export roots.
 - Unresolved-doubt handling is the generic one (`NameMatchesUnresolvedSite`). Starlark names reach the external bucket readily, so few unresolved sites exist to supply doubt.
 - `--dead-code` forces `reference_sites`, but the plugin ignores `ExtractCtx`, so it has no effect here.
@@ -146,19 +148,19 @@ Fixtures used below live in `<scratch>/parity/starlark/` (`t/`, `t2/`, `t3/`, `t
 ## 16. Known gaps & limitations
 
 - The `bazel` rule's `gap` text is the explicit record. It names two gaps: no entry rules for `implementation =`, `init =`, `resolve_fn`/`toolchain` hooks or BUILD-file macros; and `BUILD`/`BUCK` files (detected by name since 0.11.1) hold only top-level rule calls, which belong to no callable.
-- Comment at `cross_file.rs:2262`: "tracking the actual symbols list would require a separate Starlark-aware import representation". The load symbol list and aliases are ignored.
+- The load symbol list and aliases are read since 0.22.11.
 - README language-table row (README.md:519): `Starlark | load("//path:f.bzl", …) | — | def/call/attribute; Bazel/Buck/Pants`.
 - CHANGELOG.md 0.11.1 has Starlark entries: WS19 (include-style `load` binding), WS25 (`BUILD`/`WORKSPACE`/`BUCK` file names) and WS27 (locals, lexical narrowing); WS33 drops nested `def`s as cross-file candidates.
 - Gaps found while cataloguing, each verified by fixture:
   1. ~~Wrong-file `high` bindings~~ when two `.bzl` files define the same name: fixed in 0.11.1 (WS19, §04).
-  2. **Aliased load symbols are lost**, which gives false external calls and false dead code (`t`, `h2`).
+  2. ~~Aliased load symbols are lost~~: fixed in 0.22.11.
   3. **Top-level calls produce no edges**, and a BUILD-file invocation of a loaded macro does not root it (`t`).
   4. ~~Extensionless `BUILD` / `WORKSPACE` / `BUCK` files are skipped~~: analyzed since 0.11.1 (WS25, §01).
-  5. ~~No locals~~: locals table and lexical narrowing since 0.11.1 (§07); a nested def still wins over a loaded same-named function, at `medium` (`lang-docs/starlark/t2`).
-  6. **Calls whose callee is a call or subscript are dropped** (starlark.rs:127).
+  5. ~~No locals~~: locals table and lexical narrowing since 0.11.1 (§07); a nested def no longer wins over a loaded name (0.22.11).
+  6. Calls whose callee is a call or subscript are kept only where the function is found (0.22.11).
   7. **No stdlib table**, so every builtin counts as external (`t`).
   8. **Lambdas are not callables** (`t`).
-  9. **`@repo//` labels bind nothing but are not refused as `external-module`** by the resolver (0.17.1, §04); only the `--externals` inventory names them as libraries (`@rules_cc`). An `@name//` label naming the tree's own repository is treated as another repository.
+  9. An `@name//` label of a repository outside the tree is external; the tree's own names bind (0.22.11).
   10. ~~Root-package (`//:x.bzl`) and subpackage-relative (`:x.bzl` from `p/`) labels bind nothing~~: read as Bazel labels since 0.17.1 (§04).
 - Starlark tests: three inline unit tests (`def_and_call`, `load_captured_as_import`, `attribute_call`) plus the `detect_prefixes.rs` probe. No integration fixture, and no ignored tests (grep for `#[ignore]` in starlark.rs finds none).
 
@@ -168,11 +170,11 @@ Fixtures used below live in `<scratch>/parity/starlark/` (`t/`, `t2/`, `t3/`, `t
 | --- | --- | --- |
 | 01. Detection & parsing | full | `.bzl`/`.star`/`.bazel` plus `BUILD`/`BUILD.bazel`/`WORKSPACE`/`BUCK` by file name; no shebangs |
 | 02. Callables extracted | partial | `def` (incl. nested, bare qn) only; no lambdas, no `rule()`/`macro()` targets, qns carry no module |
-| 03. Call-site forms | partial | bare + attribute + chained, value refs; no arity, call-of-call dropped, top-level sites unattributed |
-| 04. Imports & module resolution | partial | `load` labels read from the workspace root and package (0.17.1) and bind the named file's copy; symbol list/aliases ignored; `@repo` binds nothing but is not refused |
+| 03. Call-site forms | partial | bare + attribute + chained, value refs; no arity, top-level sites unattributed |
+| 04. Imports & module resolution | partial | `load` labels, listed names, aliases and the tree's own repository names (0.22.11) |
 | 05. Type inference & receiver typing | none | no types, locals or receiver typing recorded |
 | 06. Inheritance, dispatch & overloading | n/a | language has no classes/overloads; not in any dispatch list |
-| 07. Scoping & shadowing | partial | locals table and lexical narrowing; a nested def still beats a loaded name (medium) |
+| 07. Scoping & shadowing | partial | names looked up in their scope (0.22.11) |
 | 08. Macros, preprocessor & codegen | n/a | no preprocessor; Bazel macros are plain defs; no name_mentions |
 | 09. FFI & cross-language links | none | no link to host-language srcs or any FFI path |
 | 10. Frameworks & entry points | minimal | `bazel` rule detects only (22 prefixes), enumerates no entries |

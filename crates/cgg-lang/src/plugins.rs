@@ -81,6 +81,7 @@ pub mod smithy;
 pub mod solidity;
 pub mod sql;
 pub mod starlark;
+mod starlark_names;
 pub mod structured;
 pub mod swift;
 mod ts_namespaces;

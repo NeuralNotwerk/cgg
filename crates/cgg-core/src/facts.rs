@@ -1880,6 +1880,9 @@ pub struct FileFacts {
     /// (`cgg_resolve::lua_tables`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lua: Option<Box<crate::LuaFacts>>,
+    /// Starlark: what the file's names hold (`cgg_resolve::starlark_names`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starlark: Option<Box<crate::starlark::StarlarkFacts>>,
     /// R: the package the file belongs to, read by the driver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r_package: Option<RPackage>,
@@ -3501,6 +3504,7 @@ impl FileFacts {
             ocaml_unit: None,
             ruby: None,
             lua: None,
+            starlark: None,
             r_package: None,
             r: None,
             dep_receivers: HashMap::new(),
