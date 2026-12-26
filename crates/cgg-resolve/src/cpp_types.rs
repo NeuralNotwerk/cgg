@@ -493,6 +493,7 @@ pub fn settle(all: &mut [FileFacts]) {
     for f in all.iter_mut().filter(|f| f.language == "cpp") {
         read_aliased_bases(f);
     }
+    keep_ambiguous_params(all);
     let settled: Vec<Option<Settled>> = {
         let files: Vec<&FileFacts> = all.iter().filter(|f| f.language == "cpp").collect();
         let mut asked: HashSet<&str> = HashSet::new();
@@ -550,6 +551,33 @@ pub fn settle(all: &mut [FileFacts]) {
             f.untyped_receivers.push(entry.clone());
             f.written_receivers.push(entry);
         }
+    }
+}
+
+/// Keeps of the template parameters those that share their name with a class
+/// or an alias of the tree: only there can a use be taken for that.
+fn keep_ambiguous_params(all: &mut [FileFacts]) {
+    let params: HashSet<&str> = all
+        .iter()
+        .flat_map(|f| f.cpp_type_params.iter().map(String::as_str))
+        .collect();
+    if params.is_empty() {
+        return;
+    }
+    let shared: HashSet<String> = all
+        .iter()
+        .filter(|f| f.language == "cpp")
+        .flat_map(|f| {
+            let classes = f.classes.iter();
+            classes
+                .map(|c| crate::cross_file::cpp_class_name(&c.class_qn))
+                .chain(f.type_aliases.iter().map(|a| a.name.as_str()))
+        })
+        .filter(|c| params.contains(c))
+        .map(str::to_string)
+        .collect();
+    for f in all.iter_mut() {
+        f.cpp_type_param_spans.retain(|(n, ..)| shared.contains(n));
     }
 }
 

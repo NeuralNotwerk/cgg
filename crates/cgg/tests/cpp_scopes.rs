@@ -644,8 +644,8 @@ template <typename Args> void base(int n) { struct Mine : public Args { int k; }
         [
             "base:5 -> S1::put medium guessed-type",
             "base:5 -> S2::put medium guessed-type",
-            "param:4 -> S1::put medium guessed-type",
-            "param:4 -> S2::put medium guessed-type"
+            "param:4 -> S1::put medium candidates",
+            "param:4 -> S2::put medium candidates"
         ]
     );
 }

@@ -503,7 +503,7 @@ fn cpp_calls_survive_members_in_mm_files() {
         })
         .collect();
     let mut files: Vec<(&str, &str)> = vec![
-        ("shell.cc", "class Shell { public: void OnFrame() {} };\n"),
+        ("shell.h", "class Shell { public: void OnFrame() {} };\n"),
         ("view.cc", "void View::Frame() { delegate_.OnFrame(); }\n"),
     ];
     files.extend(mocks.iter().map(|(p, s)| (p.as_str(), s.as_str())));

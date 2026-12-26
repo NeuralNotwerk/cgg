@@ -337,14 +337,15 @@ const NOT_A_TYPE_BEFORE: &[&str] = &[
 pub(crate) fn parse_rewrite(src: &[u8], cpp: bool) -> Option<Vec<u8>> {
     // Cheap pre-check: nothing macro-cased at all, and no Criterion case
     // with parameters, means nothing to do.
-    if !src
+    let has = |t: &[u8]| src.windows(t.len()).any(|w| w == t);
+    let capitals = src
         .windows(2)
-        .any(|w| w[0].is_ascii_uppercase() && w[1].is_ascii_uppercase())
-        && (cpp
-            || !src
-                .windows(8)
-                .any(|w| matches!(w, b"Theory((" | b"zedTest(")))
-    {
+        .any(|w| w[0].is_ascii_uppercase() && w[1].is_ascii_uppercase());
+    let other = match cpp {
+        true => has(b"\"C++\""),
+        false => has(b"Theory((") || has(b"zedTest("),
+    };
+    if !capitals && !other {
         return None;
     }
     let toks = lex(src);
@@ -353,6 +354,18 @@ pub(crate) fn parse_rewrite(src: &[u8], cpp: bool) -> Option<Vec<u8>> {
     let punct = |i: usize, p: u8| toks.get(i).is_some_and(|t| t.kind == Tok::Punct(p));
     let mut blank: Vec<(usize, usize)> = Vec::new();
     for i in 0..toks.len() {
+        // `extern "C++" template <…>`: the grammar has no template behind a
+        // linkage without braces and loses the definition. C++ linkage is
+        // what a template has anyway. The string is no token.
+        if cpp
+            && is_ident(i)
+            && is_ident(i + 1)
+            && text(&toks[i]) == "extern"
+            && text(&toks[i + 1]) == "template"
+            && src[toks[i].end..toks[i + 1].start].trim_ascii() == b"\"C++\""
+        {
+            blank.push((toks[i].start, toks[i + 1].start));
+        }
         // `class X_API Name :` / `class X_API Name {` / `class X_API Name final`.
         if cpp && is_ident(i) && matches!(text(&toks[i]), "class" | "struct") {
             class_head_macros(src, &toks, i + 1, &mut blank);
@@ -769,6 +782,22 @@ mod tests {
         assert_eq!(rw("struct POINT pt;", true), "struct POINT pt;");
         // `class A::B` is a qualified name, not a macro.
         assert_eq!(rw("class NS_X Foo::Bar {", true), "class NS_X Foo::Bar {");
+    }
+
+    #[test]
+    fn cpp_linkage_in_front_of_a_template_is_blanked() {
+        assert_eq!(
+            rw("extern \"C++\" template <int N> void f() {}", true),
+            "             template <int N> void f() {}"
+        );
+        for kept in [
+            "extern template class A<int>;",
+            "extern \"C\" template <int N> void f() {}",
+            "extern \"C++\" { template <int N> void f() {} }",
+            "extern \"C++\" void f() {}",
+        ] {
+            assert_eq!(rw(kept, true), kept);
+        }
     }
 
     #[test]

@@ -1733,6 +1733,15 @@ pub struct FileFacts {
     /// C++: the type parameters of the file's templates (`T`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cpp_type_params: Vec<String>,
+    /// C++: those parameters with the span of the template each belongs
+    /// to. After `cpp_types::settle`, only the ones a class or an
+    /// alias of the tree shares its name with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpp_type_param_spans: Vec<(String, u32, u32)>,
+    /// C++: the file's own functions it stores by name, in an initializer
+    /// (`{ .close = shut }`) or an assignment (`ops->close = shut`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpp_stored_functions: Vec<String>,
     /// C++: the calls written from the global scope (`::f()`, `::A::f()`),
     /// by site byte and called name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3764,6 +3773,8 @@ impl FileFacts {
             cpp_macro_lines: Vec::new(),
             cpp_typed: Vec::new(),
             cpp_type_params: Vec::new(),
+            cpp_type_param_spans: Vec::new(),
+            cpp_stored_functions: Vec::new(),
             objc_properties: Vec::new(),
             cpp_rooted: Vec::new(),
             type_aliases: Vec::new(),

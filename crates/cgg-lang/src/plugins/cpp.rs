@@ -96,6 +96,7 @@ impl LanguagePlugin for CppPlugin {
         };
         w.walk(tree.root_node());
         let mut out = facts;
+        keep_own_functions(&mut out);
         if ctx.reference_sites {
             let mut got = super::c_values::collect(ctx, tree, source, true, true);
             super::c_values::without_declared_names(&mut got.refs, &out.definitions);
@@ -159,6 +160,24 @@ pub(super) fn extract_fragment(
     facts
 }
 
+/// Leaves of the stored names those the file defines a free function of.
+fn keep_own_functions(facts: &mut FileFacts) {
+    let mut stored = std::mem::take(&mut facts.cpp_stored_functions);
+    if stored.is_empty() {
+        return;
+    }
+    let own: std::collections::HashSet<&str> = facts
+        .definitions
+        .iter()
+        .filter(|d| !d.class_member)
+        .map(|d| d.simple_name.as_str())
+        .collect();
+    stored.retain(|n| own.contains(n.as_str()));
+    stored.sort_unstable();
+    stored.dedup();
+    facts.cpp_stored_functions = stored;
+}
+
 struct CppWalker<'a> {
     source: &'a [u8],
     facts: &'a mut FileFacts,
@@ -208,6 +227,7 @@ impl<'a> CppWalker<'a> {
                 inline: true,
             });
         }
+        self.record_stored_functions(node);
         let depth = self.scope.len();
         match node.kind() {
             "namespace_definition" => {
@@ -880,7 +900,11 @@ impl<'a> CppWalker<'a> {
         if !names_lower_case(raw) {
             return;
         }
-        let Some(name) = variable_name(declarator, self.source) else {
+        let vexing = || match place {
+            cgg_core::CppPlace::Local(_) => self.vexing_variable(node, declarator),
+            _ => None,
+        };
+        let Some(name) = variable_name(declarator, self.source).or_else(vexing) else {
             return;
         };
         let typed = cgg_core::CppTyped {
@@ -1029,16 +1053,7 @@ impl<'a> CppWalker<'a> {
             return;
         }
         for declarator in declarator_fields(node) {
-            // `Part p(a, b);` reads as a function declaration. In a
-            // function's body it is taken for the variable: a function
-            // declared there is never a receiver.
-            let vexing = || {
-                (declarator.kind() == "function_declarator" && in_function_body(node))
-                    .then(|| declarator.child_by_field_name("declarator"))
-                    .flatten()
-                    .filter(|name| name.kind() == "identifier")
-                    .map(|name| self.text(name).to_string())
-            };
+            let vexing = || self.vexing_variable(node, declarator);
             let Some(var_name) = variable_name(declarator, self.source).or_else(vexing)
             else {
                 continue;
@@ -1063,6 +1078,45 @@ impl<'a> CppWalker<'a> {
                 });
             }
         }
+    }
+
+    /// The names `{ .close = shut, open, &read }` and `ops->close = shut`
+    /// store; [`keep_own_functions`] drops those that are no function.
+    fn record_stored_functions(&mut self, node: Node) {
+        let mut store = |value: Node| {
+            let name = match value.kind() {
+                "pointer_expression" => value.child_by_field_name("argument"),
+                _ => Some(value),
+            };
+            if let Some(name) = name.filter(|n| n.kind() == "identifier") {
+                let name = name.utf8_text(self.source).unwrap_or_default();
+                self.facts.cpp_stored_functions.push(name.to_string());
+            }
+        };
+        match node.kind() {
+            "initializer_list" => {
+                let mut c = node.walk();
+                node.named_children(&mut c).for_each(&mut store);
+            }
+            "initializer_pair" => {
+                node.child_by_field_name("value").map(&mut store);
+            }
+            "assignment_expression" => {
+                node.child_by_field_name("right").map(&mut store);
+            }
+            _ => {}
+        }
+    }
+
+    /// The variable of `Part p(a, b);`, which reads as a function
+    /// declaration. In a function's body it is taken for the variable: a
+    /// function declared there is never a receiver.
+    fn vexing_variable(&self, node: Node, declarator: Node) -> Option<String> {
+        (declarator.kind() == "function_declarator" && in_function_body(node))
+            .then(|| declarator.child_by_field_name("declarator"))
+            .flatten()
+            .filter(|name| name.kind() == "identifier")
+            .map(|name| self.text(name).to_string())
     }
 
     /// `[](Part x) { x.m(); }`: a lambda is no definition, so its typed
@@ -1130,10 +1184,15 @@ impl<'a> CppWalker<'a> {
         let mut c = list.walk();
         for p in list.named_children(&mut c) {
             let name = declared_type_param(p).map(|n| self.text(n).to_string());
-            if let Some(name) = name
-                && !self.facts.cpp_type_params.contains(&name)
-            {
-                self.facts.cpp_type_params.push(name);
+            if let Some(name) = name {
+                self.facts.cpp_type_param_spans.push((
+                    name.clone(),
+                    node.start_byte() as u32,
+                    node.end_byte() as u32,
+                ));
+                if !self.facts.cpp_type_params.contains(&name) {
+                    self.facts.cpp_type_params.push(name);
+                }
             }
         }
     }
