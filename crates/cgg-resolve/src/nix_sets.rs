@@ -493,6 +493,51 @@ impl<'a> Tree<'a> {
         }
     }
 
+    fn has(&mut self, file: usize, set: u32, name: &str) -> bool {
+        let set = self.value(file, set);
+        matches!(self.member(set, name), Member::Is(_))
+    }
+
+    /// The functions under each attribute of the set a file returns, of the
+    /// sets in it and so on: the name, the set's (none for the file's own)
+    /// and the function.
+    fn attributes(&mut self, file: usize) -> Vec<(&'a str, &'a str, (usize, u32))> {
+        let root = nix(&self.facts[file]).map_or(0, |n| n.root);
+        let mut root = self.value(file, root);
+        while let NixExpr::Lambda { body, .. } = self.at(root.file, root.expr) {
+            root = self.value(root.file, *body);
+        }
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut stack = vec![(root, "")];
+        while let Some((v, set)) = stack.pop() {
+            // Another file's set is its own to list.
+            if v.file != file || !seen.insert(v.expr) {
+                continue;
+            }
+            match self.at(file, v.expr) {
+                NixExpr::Set { attrs, .. } => {
+                    for (name, e) in attrs {
+                        let v = self.value(file, *e);
+                        match self.at(v.file, v.expr) {
+                            NixExpr::Lambda { def: Some(at), .. } => {
+                                out.push((name.as_str(), set, (v.file, *at)));
+                            }
+                            _ => stack.push((v, name)),
+                        }
+                    }
+                }
+                NixExpr::Update(a, b) => {
+                    for e in [*a, *b] {
+                        stack.push((self.value(file, e), set));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
     fn call(
         &mut self,
         fi: usize,
@@ -540,15 +585,15 @@ impl<'a> Tree<'a> {
             // `prev.f`, `args.f`: a parameter of a function in the file is
             // not the set of that name the file also has, nor the overlay's
             // own. One of the file's own parameter may be (`config.lib.f`).
-            NixExpr::Param(l, _) | NixExpr::Formal(l, _)
-                if own.simple.contains(r.name.as_str())
-                    && !matches!(
-                        self.at(fi, *l),
-                        NixExpr::Lambda { def: Some(at), curried: false, .. }
-                            if own.file == Some(*at)
-                    ) =>
-            {
-                return nothing();
+            NixExpr::Param(l, _) | NixExpr::Formal(l, _) => {
+                if let NixExpr::Lambda { def, body, curried } = self.at(fi, *l) {
+                    let files = def.is_some() && *def == own.file && !curried;
+                    if !files && own.qualified.contains_key(written.as_str())
+                        || *curried && self.has(fi, *body, &r.name)
+                    {
+                        return nothing();
+                    }
+                }
             }
             _ => {}
         }
@@ -661,24 +706,45 @@ impl<'a> Places<'a> {
                     files,
                 });
             }
+            // `{ lib.test.f = f; }`, `{ inherit f; }`: a function by the
+            // names of the attributes that hold it.
+            for (name, set, (to, at)) in t.attributes(fi) {
+                let (mut sets, mut files) = (Vec::new(), Vec::new());
+                match set {
+                    "" => {
+                        files.extend(file_set(f));
+                        sets.extend(loaded.get(&fi).into_iter().flatten().copied());
+                    }
+                    set => sets.push(set),
+                }
+                by_name.entry(name).or_default().push(Place {
+                    file: facts[to].file,
+                    at,
+                    sets,
+                    files,
+                });
+            }
         }
         Places { by_name }
     }
 
     /// The functions `name` of a set named `set`, else of a file.
     fn named(&self, name: &str, set: &str) -> Vec<(FileId, u32)> {
-        let places = || self.by_name.get(name).into_iter().flatten();
-        let in_set: Vec<_> = places()
-            .filter(|p| p.sets.contains(&set))
-            .map(|p| (p.file, p.at))
-            .collect();
-        if !in_set.is_empty() {
-            return in_set;
+        let places = self.by_name.get(name).map_or(&[][..], |p| p);
+        let of = |has: &dyn Fn(&Place<'a>) -> bool| {
+            let mut out: Vec<(FileId, u32)> = Vec::new();
+            for p in places.iter().filter(|p| has(p)) {
+                if !out.contains(&(p.file, p.at)) {
+                    out.push((p.file, p.at));
+                }
+            }
+            out
+        };
+        let in_set = of(&|p| p.sets.contains(&set));
+        match in_set.is_empty() {
+            true => of(&|p| p.files.contains(&set)),
+            false => in_set,
         }
-        places()
-            .filter(|p| p.files.contains(&set))
-            .map(|p| (p.file, p.at))
-            .collect()
     }
 }
 
