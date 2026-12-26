@@ -555,7 +555,7 @@ pub fn settle(all: &mut [FileFacts]) {
 }
 
 /// Keeps of the template parameters those that share their name with a class
-/// of the tree: only there can a use be taken for the class.
+/// or an alias of the tree: only there can a use be taken for that.
 fn keep_ambiguous_params(all: &mut [FileFacts]) {
     let params: HashSet<&str> = all
         .iter()
@@ -567,8 +567,12 @@ fn keep_ambiguous_params(all: &mut [FileFacts]) {
     let shared: HashSet<String> = all
         .iter()
         .filter(|f| f.language == "cpp")
-        .flat_map(|f| &f.classes)
-        .map(|c| crate::cross_file::cpp_class_name(&c.class_qn))
+        .flat_map(|f| {
+            let classes = f.classes.iter();
+            classes
+                .map(|c| crate::cross_file::cpp_class_name(&c.class_qn))
+                .chain(f.type_aliases.iter().map(|a| a.name.as_str()))
+        })
         .filter(|c| params.contains(c))
         .map(str::to_string)
         .collect();

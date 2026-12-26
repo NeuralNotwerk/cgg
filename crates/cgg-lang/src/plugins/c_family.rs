@@ -337,15 +337,15 @@ const NOT_A_TYPE_BEFORE: &[&str] = &[
 pub(crate) fn parse_rewrite(src: &[u8], cpp: bool) -> Option<Vec<u8>> {
     // Cheap pre-check: nothing macro-cased at all, and no Criterion case
     // with parameters, means nothing to do.
-    if !src
+    let has = |t: &[u8]| src.windows(t.len()).any(|w| w == t);
+    let capitals = src
         .windows(2)
-        .any(|w| w[0].is_ascii_uppercase() && w[1].is_ascii_uppercase())
-        && !(cpp && src.windows(5).any(|w| w == b"\"C++\""))
-        && (cpp
-            || !src
-                .windows(8)
-                .any(|w| matches!(w, b"Theory((" | b"zedTest(")))
-    {
+        .any(|w| w[0].is_ascii_uppercase() && w[1].is_ascii_uppercase());
+    let other = match cpp {
+        true => has(b"\"C++\""),
+        false => has(b"Theory((") || has(b"zedTest("),
+    };
+    if !capitals && !other {
         return None;
     }
     let toks = lex(src);

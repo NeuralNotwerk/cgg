@@ -876,7 +876,7 @@ pub fn swift_type_alias_index(all_facts: &[FileFacts]) -> HashMap<String, String
 
 fn alias_index_of(all_facts: &[FileFacts], language: &str) -> HashMap<String, String> {
     let mut raw: HashMap<String, String> = HashMap::new();
-    let mut lowered: HashMap<String, String> = HashMap::new();
+    let mut lowered: HashMap<String, Vec<(cgg_core::FileId, String)>> = HashMap::new();
     // C++: the scopes that declare a class of a name. An alias of the same
     // name is kept apart by scope (see `cpp_alias_target`).
     let mut class_scopes: HashMap<&str, Vec<String>> = HashMap::new();
@@ -940,19 +940,37 @@ fn alias_index_of(all_facts: &[FileFacts], language: &str) -> HashMap<String, St
                 });
                 declared.then(|| name.to_string())
             };
-            let (table, stem) = match alias_stem(&a.replacement) {
-                Some(stem) => (&mut raw, Some(stem)),
-                None => (&mut lowered, lower()),
-            };
-            if let Some(stem) = stem
+            let written = alias_stem(&a.replacement);
+            let capital = written.is_some();
+            if let Some(stem) = written.or_else(lower)
                 && !facts.cpp_type_params.contains(&stem)
             {
-                table.entry(a.name.clone()).or_insert(stem);
+                if capital {
+                    raw.entry(a.name.clone()).or_insert(stem);
+                } else {
+                    lowered
+                        .entry(a.name.clone())
+                        .or_default()
+                        .push((facts.file, stem));
+                }
             }
         }
     }
-    for (name, stem) in lowered {
-        raw.entry(name).or_insert(stem);
+    // One name for lower-case classes that differ (`using Dev = …;` per
+    // backend) is each file's own.
+    let mut own: Vec<(String, String)> = Vec::new();
+    for (name, stems) in lowered {
+        let first = raw.get(&name).unwrap_or(&stems[0].1);
+        if stems.iter().all(|(_, s)| s == first) {
+            let first = first.clone();
+            raw.entry(name).or_insert(first);
+            continue;
+        }
+        for (file, stem) in &stems {
+            if stems.iter().all(|(f, s)| f != file || s == stem) {
+                own.push((file_alias(*file, &name), stem.clone()));
+            }
+        }
     }
     let mut out = HashMap::new();
     for name in raw.keys() {
@@ -969,7 +987,7 @@ fn alias_index_of(all_facts: &[FileFacts], language: &str) -> HashMap<String, St
             out.insert(name.clone(), cur.clone());
         }
     }
-    for (name, stem) in rivals {
+    for (name, stem) in rivals.into_iter().chain(own) {
         let ty = out.get(&stem).cloned().unwrap_or(stem);
         out.insert(name, ty);
     }
@@ -985,17 +1003,24 @@ fn cpp_alias_target<'a>(
     aliases: &'a HashMap<String, String>,
     ty: &str,
     caller: Option<&str>,
+    file: cgg_core::FileId,
 ) -> Option<(&'a str, bool)> {
     let scoped = caller.into_iter().flat_map(|qn| qn.rsplit("::"));
     scoped
         .map(|scope| scope.split('<').next().unwrap_or(scope))
         .find_map(|scope| aliases.get(&format!("{scope}::{ty}")))
+        .or_else(|| aliases.get(&file_alias(file, ty)))
         .map(|target| (target.as_str(), false))
         .or_else(|| {
             aliases
                 .get(ty)
                 .map(|target| (target.as_str(), target == ty))
         })
+}
+
+/// The key of an alias only `file` reads.
+fn file_alias(file: cgg_core::FileId, name: &str) -> String {
+    format!("{}/{name}", file.as_u32())
 }
 
 /// The scope and the lower-case name of the type an alias names
@@ -3856,7 +3881,7 @@ fn propagate_file_types(
         facts.renamed_classes.iter().cloned().collect();
     for (i, ty) in rewrites {
         // C++ `template <class T> void f(T t) { t.run(); }` beside a class
-        // `T`: whatever `T` stands for there, not that class.
+        // or an alias `T`: whatever `T` stands for there, not that one.
         if cpp && {
             let at = facts.references[i].site_byte;
             facts
@@ -3875,7 +3900,7 @@ fn propagate_file_types(
             let site = facts.references[i].site_byte;
             let caller = enclosing_def(facts, &spans, site);
             let caller = caller.map(|d| d.qualified_name.as_str());
-            match cpp_alias_target(aliases, &ty, caller) {
+            match cpp_alias_target(aliases, &ty, caller, facts.file) {
                 Some((target, guess)) => {
                     if guess {
                         weak.insert(i);

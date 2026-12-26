@@ -275,6 +275,44 @@ fn a_template_parameter_is_not_the_class_of_its_name() {
             "real:2 -> T::run@a.cpp high",
         ]
     );
+    // Nor is it the alias another file writes under the name.
+    assert_eq!(
+        edges(&[
+            (
+                "a.h",
+                "struct one { void run() {} };\nstruct two { void run() {} };\n\
+                 template <class I> void call(I& t) { t.run(); }\n",
+            ),
+            (
+                "b.cpp",
+                "#include \"a.h\"\nusing I = one;\nvoid go(I& i) { i.run(); }\n"
+            ),
+        ]),
+        [
+            "call:3 -> one::run@a.h medium",
+            "call:3 -> two::run@a.h medium",
+            "go:3 -> one::run@a.h high",
+        ]
+    );
+}
+
+/// One alias name for a different lower-case class in each file is each
+/// file's own.
+#[test]
+fn an_alias_is_read_as_its_own_file_writes_it() {
+    let backend = |class: &str| {
+        format!(
+            "struct {class} {{ void take() {{}} }};\nusing Dev = {class};\nvoid {class}_go(Dev* d) {{ d->take(); }}\n"
+        )
+    };
+    let (sycl, cuda) = (backend("sycl_dev"), backend("cuda_dev"));
+    assert_eq!(
+        edges(&[("a.cpp", &sycl), ("b.cu", &cuda)]),
+        [
+            "cuda_dev_go:3 -> cuda_dev::take@b.cu high",
+            "sycl_dev_go:3 -> sycl_dev::take@a.cpp high",
+        ]
+    );
 }
 
 /// `using Dev = dev;` names the class `dev`, `buf<int> b(q, N);` declares a
