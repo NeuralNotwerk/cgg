@@ -263,7 +263,7 @@ pub(crate) struct ModuleIndex<'a> {
 /// definitions by file and start byte alone: one function's definitions
 /// may be spread over files that spell its qualified name differently.
 pub(crate) const SETTLED_BY_PLACE: &[&str] = &[
-    "julia", "lua", "nix", "ocaml", "r", "ruby", "solidity", "starlark",
+    "apex", "julia", "lua", "nix", "ocaml", "r", "ruby", "solidity", "starlark",
 ];
 
 fn indexed(lang: &str) -> bool {
@@ -299,6 +299,11 @@ impl<'a> ModuleIndex<'a> {
         let option_methods: HashSet<(FileId, u32)> = facts
             .iter()
             .flat_map(|f| crate::js_objects::option_methods(f).map(|at| (f.file, at)))
+            .collect();
+        let aura_helpers: HashSet<FileId> = facts
+            .iter()
+            .filter(|f| crate::aura_helpers::is_helper(f))
+            .map(|f| f.file)
             .collect();
         for f in facts {
             for r in f.js_reads.iter().filter(|r| r.scope.is_none()) {
@@ -348,7 +353,9 @@ impl<'a> ModuleIndex<'a> {
             if option_methods.contains(&(c.file, c.start_byte)) {
                 ix.js_function_at.insert((c.file, c.start_byte), c.id);
             }
-            if matches!(c.language.as_str(), "typescript" | "go") {
+            if matches!(c.language.as_str(), "typescript" | "go")
+                || aura_helpers.contains(&c.file)
+            {
                 ix.start_of.insert(
                     c.id,
                     (c.start_byte, c.kind == cgg_core::CallableKind::Function),

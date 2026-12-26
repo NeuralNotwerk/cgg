@@ -34,6 +34,12 @@ pub struct SfMarkup {
     /// `{!name.x}` heads, Aura `{!c.name}` handlers, LWC template
     /// `on…={name}` handlers.
     pub expressions: Vec<String>,
+    /// Visualforce: the names of [`Self::expressions`] an input or an
+    /// `assignTo` writes back.
+    pub assigned: Vec<String>,
+    /// Every name in the merge expressions, in lower case
+    /// (`{!row.isOpen}` is `row` and `isopen`).
+    pub names: Vec<String>,
     /// Aura: `component.get("c.method")` sites of the bundle's JavaScript,
     /// as (JS path, byte, method).
     pub apex_calls: Vec<(std::path::PathBuf, u32, String)>,
@@ -105,6 +111,8 @@ pub fn read_lwc(module: &[u8], templates: &[Vec<u8>]) -> SfMarkup {
         controller: None,
         extensions: Vec::new(),
         expressions,
+        assigned: Vec::new(),
+        names: Vec::new(),
         apex_calls: Vec::new(),
         wires: lwc_wires(module),
     }
@@ -198,11 +206,18 @@ pub fn read(path: &Path, src: &[u8]) -> Option<SfMarkup> {
         .map(|e| e.split(',').map(last).filter(|s| !s.is_empty()).collect())
         .unwrap_or_default();
     let mut expressions = Vec::new();
+    let mut assigned: Vec<String> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
     let mut rest = &text[..];
     while let Some(i) = rest.find("{!") {
         let body = &rest[i + 2..];
         let end = body.find('}').unwrap_or(body.len());
         let expr = body[..end].trim();
+        for n in expr.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            if !n.is_empty() {
+                names.push(n.to_ascii_lowercase());
+            }
+        }
         let name = if kind == "aura" {
             expr.strip_prefix("c.").map(|s| s.to_string())
         } else {
@@ -215,6 +230,13 @@ pub fn read(path: &Path, src: &[u8]) -> Option<SfMarkup> {
         {
             expressions.push(n);
         }
+        if kind == "visualforce"
+            && writes_back(&text[..text.len() - body.len() - 2])
+            && let Some(n) = expr.split(['.', '[', ' ', '(']).next()
+            && !assigned.iter().any(|a| a == n)
+        {
+            assigned.push(n.to_string());
+        }
         rest = &body[end.min(body.len())..];
     }
     Some(SfMarkup {
@@ -222,9 +244,28 @@ pub fn read(path: &Path, src: &[u8]) -> Option<SfMarkup> {
         controller,
         extensions,
         expressions,
+        assigned,
+        names: {
+            names.sort_unstable();
+            names.dedup();
+            names
+        },
         apex_calls: Vec::new(),
         wires: Vec::new(),
     })
+}
+
+/// Whether the attribute value that opens where `before` ends is written
+/// back when the page is posted: an input's `value`, a parameter's
+/// `assignTo`.
+fn writes_back(before: &str) -> bool {
+    let Some(tag) = before.rfind('<').map(|at| before[at..].to_ascii_lowercase()) else {
+        return false;
+    };
+    let attribute = tag.trim_end_matches(['"', '\'']).trim_end();
+    attribute.ends_with("assignto=")
+        || attribute.ends_with("value=")
+            && (tag.starts_with("<apex:input") || tag.starts_with("<apex:select"))
 }
 
 /// `component.get("c.method")` / `cmp.get('c.method')` sites in an Aura

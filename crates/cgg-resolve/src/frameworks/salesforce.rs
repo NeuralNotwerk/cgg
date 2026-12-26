@@ -4,9 +4,9 @@
 //!
 //! Apex is case-insensitive, so class and method names are compared
 //! ignoring case. A Visualforce `{!name}` reads a property or calls an
-//! action; it is matched to a method `name` or an accessor `getName`, and
-//! a property (an Apex field with `get; set;`) is no callable, so matches
-//! nothing.
+//! action; it is matched to a method `name`, an accessor `getName` or the
+//! `get` of a property `name` (its `set` too where an input writes it). A
+//! property without code of its own (`get; set;`) matches nothing.
 
 use std::collections::BTreeMap;
 
@@ -91,8 +91,17 @@ pub fn entries(graph: &Graph, docs: &[MarkupDoc]) -> Vec<FrameworkEntry> {
                 }
                 for name in &m.expressions {
                     let lower = name.to_lowercase();
-                    for wanted in [lower.clone(), format!("get{lower}")] {
-                        if let Some(ids) = apex.get(&(owner.clone(), wanted)) {
+                    let property = format!("{owner}.{lower}");
+                    let mut wanted = vec![
+                        (owner.clone(), lower.clone()),
+                        (owner.clone(), format!("get{lower}")),
+                        (property.clone(), "get".to_string()),
+                    ];
+                    if m.assigned.contains(name) {
+                        wanted.push((property, "set".to_string()));
+                    }
+                    for key in wanted {
+                        if let Some(ids) = apex.get(&key) {
                             for id in ids {
                                 let is_ctor = graph
                                     .callables

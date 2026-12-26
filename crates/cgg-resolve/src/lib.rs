@@ -13,6 +13,8 @@
 #![allow(clippy::needless_update)]
 
 mod c_macro_uses;
+pub mod apex_types;
+pub mod aura_helpers;
 pub mod case_fold;
 mod class_scope;
 mod clojure_ns;

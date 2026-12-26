@@ -10,13 +10,17 @@
 //!   `trigger:Obj(before insert, …)`, which the platform runs on the
 //!   object's data events;
 //! - `webservice` (a modifier) as an attribute;
+//! - `testMethod` (a modifier) likewise;
+//! - a property accessor with a body as a callable `A.size.get`;
 //! - the enclosing class's sharing mode on every member, `sharing:with`,
 //!   `sharing:without`, `sharing:inherited` or `sharing:unspecified`: the
 //!   method's authorization context.
 //!
 //! SOQL and SOSL queries are expressions the walker passes by. Apex is
 //! case-insensitive: once every file is read, [`settle_case`] rewrites the
-//! names the files use to the spelling that declares them.
+//! names the files use to the spelling that declares them. What each call
+//! reaches is settled by the declared types ([`cgg_core::apex::ApexFacts`],
+//! `cgg_resolve::apex_types`).
 
 use crate::LanguagePlugin;
 use cgg_core::{FileFacts, ids::FileId};
@@ -56,7 +60,13 @@ impl LanguagePlugin for ApexPlugin {
         tree: &Tree,
         source: &[u8],
     ) -> FileFacts {
-        super::java::extract_java_like("apex", ctx, file, path, tree, source)
+        let mut facts =
+            super::java::extract_java_like("apex", ctx, file, path, tree, source);
+        facts.apex = Some(Box::new(super::apex_facts::read(tree, source)));
+        if ctx.deadcode_signals {
+            facts.property_uses = super::apex_facts::property_uses(tree, source);
+        }
+        facts
     }
 }
 

@@ -1,11 +1,11 @@
-//! C# accessors whose property something names.
+//! C# and Apex accessors whose property something names.
 //!
 //! The default graph draws no edge for a property read, so an accessor has
 //! no caller whether the whole tree reads its property or nothing does. A
 //! run that looks for dead code records the property names each file uses
 //! ([`cgg_core::PropertyUses`]); an accessor one of them may run is
 //! withheld from the report and keeps what it calls alive. Matched by name
-//! across the tree's C#, the receiver's type unread: a namesake's use
+//! across the tree's files of the language, the receiver's type unread: a namesake's use
 //! withholds a finding, never makes one.
 
 use std::collections::{HashMap, HashSet};
@@ -15,15 +15,19 @@ use cgg_core::{AccessorUse, FileFacts};
 
 /// The callables (by graph index, ascending) that are such accessors.
 pub(crate) fn used_accessors(graph: &Graph, facts: &[FileFacts]) -> Vec<u32> {
-    let mut read: HashSet<&str> = HashSet::new();
-    let mut written: HashSet<&str> = HashSet::new();
-    for f in facts.iter().filter(|f| f.language == "csharp") {
-        read.extend(f.property_uses.read.iter().map(String::as_str));
-        written.extend(f.property_uses.written.iter().map(String::as_str));
+    let mut read: HashSet<(&str, &str)> = HashSet::new();
+    let mut written: HashSet<(&str, &str)> = HashSet::new();
+    for f in facts
+        .iter()
+        .filter(|f| matches!(f.language.as_str(), "csharp" | "apex"))
+    {
+        let l = f.language.as_str();
+        read.extend(f.property_uses.read.iter().map(|n| (l, n.as_str())));
+        written.extend(f.property_uses.written.iter().map(|n| (l, n.as_str())));
         // `GetProperty("Size")`: the value it finds is read or set.
         for d in &f.dyn_uses {
-            read.insert(&d.name);
-            written.insert(&d.name);
+            read.insert((l, &d.name));
+            written.insert((l, &d.name));
         }
     }
     let used: HashMap<(cgg_core::FileId, u32), bool> = facts
@@ -32,14 +36,14 @@ pub(crate) fn used_accessors(graph: &Graph, facts: &[FileFacts]) -> Vec<u32> {
             f.property_uses
                 .accessors
                 .iter()
-                .map(|a| ((f.file, a.start_byte), a))
+                .map(|a| ((f.file, a.start_byte), (f.language.as_str(), a)))
         })
-        .map(|(at, a)| {
-            let p = a.property.as_str();
+        .map(|(at, (l, a))| {
+            let p = (l, a.property.as_str());
             let runs = match a.runs_on {
-                AccessorUse::Read => read.contains(p),
-                AccessorUse::Write => written.contains(p),
-                AccessorUse::Any => read.contains(p) || written.contains(p),
+                AccessorUse::Read => read.contains(&p),
+                AccessorUse::Write => written.contains(&p),
+                AccessorUse::Any => read.contains(&p) || written.contains(&p),
             };
             (at, runs)
         })

@@ -1621,6 +1621,11 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     cgg_resolve::julia_modules::settle(&mut all_facts);
     cgg_resolve::ocaml_modules::settle(&mut all_facts);
     {
+        let _s = cgg_core::profile::span("resolve::apex-types");
+        cgg_resolve::apex_types::settle(&mut all_facts);
+        cgg_resolve::aura_helpers::settle(&mut all_facts);
+    }
+    {
         let _s = cgg_core::profile::span("resolve::solidity-types");
         cgg_resolve::solidity_types::settle(&mut all_facts);
     }
@@ -2079,6 +2084,16 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     } else {
         Vec::new()
     };
+    // A property a Visualforce or Aura expression names has a use.
+    if let Some(f) = all_facts
+        .iter_mut()
+        .find(|f| f.language == "apex" && !f.property_uses.accessors.is_empty())
+    {
+        for d in &sf_markup {
+            f.property_uses.read.extend_from_slice(&d.markup.names);
+            f.property_uses.written.extend_from_slice(&d.markup.names);
+        }
+    }
     // AngularJS templates (`ng-click`, …): read only when some JavaScript
     // registers with an `angular.module`.
     let ng_templates = if all_facts

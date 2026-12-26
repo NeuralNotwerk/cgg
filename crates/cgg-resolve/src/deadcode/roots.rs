@@ -136,6 +136,7 @@ const IMPLICIT_RUST_TRAITS: &[&str] = &[
 const LIFECYCLE: &[(&str, &[&str])] = &[
     // `<clinit>`/`<instance-init>`: initializer blocks, which the JVM runs
     // when the class loads or with every constructor.
+    ("apex", &["<clinit>", "<instance-init>"]),
     ("groovy", &["<clinit>", "<instance-init>"]),
     ("java", &["<clinit>", "<instance-init>", "main"]),
     // `run`, `call` and the Android callbacks: `CONTRACT_LIFECYCLE`.
