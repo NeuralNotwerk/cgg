@@ -436,15 +436,10 @@ impl<'a> Names<'a> {
 
     pub(super) fn use_statement(&mut self, node: Node) {
         let mut u = FortranUse {
-            intrinsic: node
-                .utf8_text(self.source)
-                .unwrap_or("")
-                .split("::")
-                .next()
-                .unwrap_or("")
-                .to_ascii_lowercase()
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .any(|w| w == "intrinsic"),
+            // `use, intrinsic :: m`.
+            intrinsic: self.text(node).split_once("::").is_some_and(|(head, _)| {
+                head.split(',').skip(1).any(|w| w.trim() == "intrinsic")
+            }),
             ..Default::default()
         };
         fn rename(names: &Names, item: Node) -> Option<(String, String)> {
@@ -573,7 +568,18 @@ impl<'a> Names<'a> {
         if self.in_type {
             return;
         }
+        let attributes = || {
+            let ty = node.child_by_field_name("type");
+            children(node).into_iter().chain(ty.into_iter().flat_map(children))
+        };
+        let access = attributes()
+            .filter(|a| matches!(a.kind(), "type_qualifier" | "procedure_attribute"))
+            .map(|a| self.text(a))
+            .find(|a| a == "public" || a == "private");
         for (name, var, external) in self.declared(node) {
+            if let Some(a) = &access {
+                self.publish(&name, a);
+            }
             self.add_variable(name, var, external);
         }
     }
@@ -751,6 +757,16 @@ impl<'a> Names<'a> {
         }
     }
 
+    /// `real, public :: x` and `type, private :: t`.
+    fn publish(&mut self, name: &str, access: &str) {
+        let scope = self.scope();
+        let list = match access {
+            "public" => &mut scope.public_names,
+            _ => &mut scope.private_names,
+        };
+        list.push(name.to_string());
+    }
+
     /// Records the derived type `node` defines. Its children are then read
     /// with [`Self::in_type`] set.
     pub(super) fn derived_type(&mut self, node: Node) {
@@ -817,6 +833,9 @@ impl<'a> Names<'a> {
         }
         self.facts.types.push(ty);
         let index = self.facts.types.len() as u32 - 1;
+        if let Some(a) = child_of_kind(statement, "access_specifier").map(|a| self.text(a)) {
+            self.publish(&name, &a);
+        }
         self.add(self.cur, name, FortranEntity::Type(index));
     }
 
@@ -960,6 +979,16 @@ impl<'a> Names<'a> {
             "string_literal" => literal("character"),
             "boolean_literal" => literal("logical"),
             "complex_literal" => literal("complex"),
+            "relational_expression" | "logical_expression" => {
+                FortranValue::Typed("logical".into())
+            }
+            "array_literal" => match n.named_child(0) {
+                // `[character(len=8) :: "a", "b"]` names its type first.
+                Some(first) if !matches!(first.kind(), "intrinsic_type" | "derived_type") => {
+                    FortranValue::Array(Box::new(self.value(first)))
+                }
+                _ => FortranValue::Unknown,
+            },
             "unary_expression" if n.child_by_field_name("argument").is_some_and(|a| {
                 a.kind() == "number_literal"
             }) =>

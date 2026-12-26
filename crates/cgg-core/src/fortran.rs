@@ -160,6 +160,10 @@ pub enum FortranValue {
     Unknown,
     /// A literal scalar of this type.
     Literal(String),
+    /// A value of this type, scalar or array.
+    Typed(String),
+    /// `[a, b]`, by its first element.
+    Array(Box<FortranValue>),
     Name(Vec<FortranSeg>),
 }
 

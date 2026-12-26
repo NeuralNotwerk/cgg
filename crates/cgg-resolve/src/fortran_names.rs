@@ -56,6 +56,9 @@ struct Found<'a> {
     open: bool,
     /// The module outside the tree an `only` list takes the name from.
     outside: Option<String>,
+    /// The compiler or a module that is not in the tree may add procedures
+    /// to the generic name.
+    extended: bool,
 }
 
 impl<'a> Found<'a> {
@@ -68,6 +71,7 @@ impl<'a> Found<'a> {
         self.doubt |= other.doubt;
         self.open |= other.open;
         self.outside = self.outside.take().or(other.outside);
+        self.extended |= other.extended;
     }
 }
 
@@ -95,6 +99,8 @@ enum Type {
     Intrinsic(String),
     /// By file and index, and whether it is a `class`.
     Derived(usize, u32, bool),
+    /// A derived type the tree does not show, by the name it goes by.
+    Outside(String),
 }
 
 struct Tree<'a> {
@@ -246,6 +252,11 @@ impl<'a> Tree<'a> {
     }
 }
 
+/// Whether the language, or most compilers, have a procedure of the name.
+fn intrinsic(name: &str) -> bool {
+    cgg_core::stdlib::stdlib_names("fortran").is_some_and(|s| s.contains(name))
+}
+
 /// Modules every compiler supplies.
 fn intrinsic_module(name: &str) -> bool {
     matches!(
@@ -355,8 +366,8 @@ impl<'a, 't> Asker<'a, 't> {
                 return out;
             }
             let mut more = self.used(scope, name, depth);
-            more.open = false;
-            more.outside = None;
+            more.extended |= more.open || more.outside.is_some();
+            (more.open, more.outside) = (false, None);
             out.add(more);
             return out;
         }
@@ -501,7 +512,13 @@ impl<'a, 't> Asker<'a, 't> {
         for (at, e) in &found.of {
             match e {
                 // `real :: f` says what the external function `f` returns.
-                FortranEntity::Var(v) if v.data || call => out.data = true,
+                FortranEntity::Var(v)
+                    if v.data
+                        || call
+                        || self.tree.scope(*at).elements.iter().any(|x| x == name) =>
+                {
+                    out.data = true
+                }
                 FortranEntity::Var(_) => (external, plain) = (true, true),
                 FortranEntity::Type(_) => out.data = true,
                 FortranEntity::Procedure(s) | FortranEntity::Entry(s) => {
@@ -567,8 +584,10 @@ impl<'a, 't> Asker<'a, 't> {
 
     fn resolve_type(&self, at: At, t: &'a FortranTypeRef) -> Option<Type> {
         if t.base == "type" {
-            let (f, i) = self.type_named(at, &t.name)?;
-            return Some(Type::Derived(f, i, t.class));
+            return Some(match self.type_named(at, &t.name) {
+                Some((f, i)) => Type::Derived(f, i, t.class),
+                None => Type::Outside(t.name.clone()),
+            });
         }
         (t.base != "*").then(|| Type::Intrinsic(t.base.clone()))
     }
@@ -879,11 +898,7 @@ impl<'a, 't> Asker<'a, 't> {
         at: At,
         value: &'a FortranValue,
     ) -> Option<bool> {
-        let (ty, rank) = match value {
-            FortranValue::Unknown => return None,
-            FortranValue::Literal(t) => (Type::Intrinsic(t.clone()), Some(0)),
-            FortranValue::Name(path) => self.typed(at, path, 0)?,
-        };
+        let (ty, rank) = self.value_type(at, value)?;
         let want = dummy.ty.as_ref()?;
         if want.base == "*" {
             return Some(true);
@@ -893,7 +908,9 @@ impl<'a, 't> Asker<'a, 't> {
             (Type::Derived(af, ai, class), Type::Derived(bf, bi, _)) => {
                 (af, ai) == (bf, bi) || class && self.line(bf, bi).contains(&(af, ai))
             }
-            _ => false,
+            (Type::Intrinsic(_), _) | (_, Type::Intrinsic(_)) => false,
+            // A type of another project, or one extending it.
+            _ => return None,
         };
         if !same {
             return Some(false);
@@ -904,15 +921,31 @@ impl<'a, 't> Asker<'a, 't> {
         Some(dummy.rank? == rank?)
     }
 
-    /// Of several procedures of one generic name, those that can take the
-    /// arguments; all of them where none seems to.
+    fn value_type(
+        &self,
+        at: At,
+        value: &'a FortranValue,
+    ) -> Option<(Type, Option<u8>)> {
+        match value {
+            FortranValue::Unknown => None,
+            FortranValue::Literal(t) => Some((Type::Intrinsic(t.clone()), Some(0))),
+            FortranValue::Typed(t) => Some((Type::Intrinsic(t.clone()), None)),
+            FortranValue::Array(first) => Some((self.value_type(at, first)?.0, Some(1))),
+            FortranValue::Name(path) => self.typed(at, path, 0),
+        }
+    }
+
+    /// Of the procedures of one generic name, those that can take the
+    /// arguments. Where none seems to, all of them, or none if the name has
+    /// more procedures than the tree shows.
     fn narrowed(
         &self,
         of: Vec<(At, Option<usize>)>,
         at: At,
         args: &'a [FortranArg],
+        extended: bool,
     ) -> Vec<(At, Option<usize>)> {
-        if of.len() < 2 {
+        if of.len() < 2 && !extended {
             return of;
         }
         let fit: Vec<_> = of
@@ -920,7 +953,7 @@ impl<'a, 't> Asker<'a, 't> {
             .copied()
             .filter(|(p, passed)| self.takes(*p, *passed, at, args, false))
             .collect();
-        if fit.is_empty() { of } else { fit }
+        if fit.is_empty() && !extended { of } else { fit }
     }
 
     // ---- sites ------------------------------------------------------------
@@ -1004,9 +1037,10 @@ impl<'a, 't> Asker<'a, 't> {
                 // `t(1, 2)` builds a `t` from its components.
                 c.of.clear();
             } else {
+                let extended = found.extended || intrinsic(n);
                 c.data = false;
                 c.of = self
-                    .narrowed(all, at, &s.args)
+                    .narrowed(all, at, &s.args, extended)
                     .into_iter()
                     .map(|(p, _)| p)
                     .collect();
@@ -1035,7 +1069,7 @@ impl<'a, 't> Asker<'a, 't> {
             c.doubt |= elsewhere
                 && (found.open
                     || broken
-                    || cgg_core::stdlib::stdlib_names("fortran").is_some_and(|s| s.contains(n)));
+                    || intrinsic(n));
             if c.of.is_empty() {
                 if !found.open && !broken && self.tree.names.contains(n) {
                     out.calls
@@ -1044,7 +1078,7 @@ impl<'a, 't> Asker<'a, 't> {
                 return;
             }
         }
-        if c.of.is_empty() {
+        if c.of.is_empty() && !self.tree.names.contains(n) {
             return;
         }
         out.calls.push((
@@ -1098,7 +1132,7 @@ impl<'a, 't> Asker<'a, 't> {
                 let s = self.tree.scope(*p);
                 s.kind == FortranScopeKind::ModuleProcedure || s.is_function != call
             });
-            of = self.narrowed(of, at, &s.args);
+            of = self.narrowed(of, at, &s.args, false);
         }
         if of.is_empty() && !call {
             // A component's element.
