@@ -243,6 +243,12 @@ pub fn classify_external_with_locals(
                 verdict = Verdict::Stdlib;
             }
         }
+        if language == "cmake"
+            && verdict != Verdict::Stdlib
+            && stdlib.is_some_and(|std| cmake_builtin(&call, known_names, std))
+        {
+            verdict = Verdict::Stdlib;
+        }
         match verdict {
             Verdict::Unresolved => result.unresolved.push(call),
             Verdict::Stdlib => {
@@ -257,6 +263,25 @@ pub fn classify_external_with_locals(
         }
     }
     result
+}
+
+/// Whether a CMake call that no command of its file or of those it loads
+/// answers runs a built-in: one replaced in some other project of the tree
+/// is still the built-in here. Names ignore case, and `_message` is the
+/// built-in a command `message` of the tree replaces.
+fn cmake_builtin(
+    call: &AuditUnresolvedCall,
+    known_names: &HashSet<&str>,
+    std: &HashSet<&str>,
+) -> bool {
+    use crate::audit::UnresolvedReason;
+    if matches!(call.reason, UnresolvedReason::AmbiguousInFile) {
+        return false;
+    }
+    let lower = call.name.to_ascii_lowercase();
+    std.contains(lower.as_str())
+        || !known_names.contains(call.name.as_str())
+            && lower.strip_prefix('_').is_some_and(|n| std.contains(n))
 }
 
 /// Separators between a qualifier's segments: `std::fs`, `os.path`,

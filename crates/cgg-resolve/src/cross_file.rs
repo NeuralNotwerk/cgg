@@ -3130,6 +3130,7 @@ pub fn resolve(
         include_by_last.add(f);
     }
     include_by_last.shell_dirs = shell_dirs(facts);
+    include_by_last.cmake = crate::cmake_files::CmakeFiles::build(facts);
     let ql_scope = QlScope::build(facts, &include_by_last);
     // Rust: the crates each file's code can call into.
     let rust_crates = crate::crate_scope::RustCrateScope::build(facts);
@@ -4121,47 +4122,24 @@ pub fn resolve(
                     "include" | "add_subdirectory" | "find_package" => {
                         // CMake-style file inclusion (the C/C++ "include" arm
                         // above already claims the kind for those languages).
-                        if lang == "cmake"
-                            || lang == "verilog"
+                        if lang == "cmake" {
+                            collect_cmake_run(
+                                imp,
+                                facts,
+                                &include_by_exact,
+                                &include_by_last,
+                                &mut direct_imports,
+                                4,
+                                &mut include_visited,
+                            );
+                        } else if lang == "verilog"
                             || lang == "vhdl"
                             || lang == "erlang"
                             || lang == "fortran"
                         {
                             let path = imp.path.trim();
-                            // `include(${PROJECT_DIR}/cmake/x.cmake)`: the
-                            // variable is a directory of the tree; what
-                            // follows it is matched as a path suffix.
-                            let path = match path.strip_prefix("${") {
-                                Some(_) if lang == "cmake" => {
-                                    path.split_once("}/").map_or(path, |(_, rest)| rest)
-                                }
-                                _ => path,
-                            };
-                            // The files the statement can name: CMake's
-                            // `add_subdirectory(dir)` is `dir/CMakeLists.txt`
-                            // (never any other `CMakeLists.txt` of the
-                            // tree), `find_package(P)` a `FindP.cmake` or
-                            // `PConfig.cmake` module, `include(x)` the file
-                            // or module `x.cmake`.
                             let tries: Vec<String> =
                                 match (lang.as_str(), imp.kind.as_str()) {
-                                    ("cmake", "add_subdirectory") => {
-                                        vec![format!(
-                                            "{}/CMakeLists.txt",
-                                            path.trim_end_matches('/')
-                                        )]
-                                    }
-                                    ("cmake", "find_package") => vec![
-                                        format!("Find{path}.cmake"),
-                                        format!("{path}Config.cmake"),
-                                        format!(
-                                            "{}-config.cmake",
-                                            path.to_ascii_lowercase()
-                                        ),
-                                    ],
-                                    ("cmake", _) => {
-                                        vec![path.to_string(), format!("{path}.cmake")]
-                                    }
                                     ("verilog", _) => {
                                         vec![path.to_string(), format!("{path}.v")]
                                     }
@@ -5099,6 +5077,7 @@ pub fn resolve(
                             &mut fanout_rec,
                             components,
                             &mut by_name,
+                            &include_by_last.cmake,
                             &mut instance_guess,
                             &mut zig_certain,
                         )
@@ -5808,6 +5787,7 @@ pub fn resolve(
                                     &mut None,
                                     components,
                                     &mut false,
+                                    &include_by_last.cmake,
                                     &mut false,
                                     &mut false,
                                 )
@@ -6760,6 +6740,10 @@ pub fn resolve(
                     // A builtin container's method (`dict.get`) is the
                     // language's own: no in-tree candidate it could be.
                     && !cgg_core::stdlib::is_builtin_container_type(&lang, &r.receiver_hint)
+                    // Nor a CMake built-in some other project replaces.
+                    && !(lang == "cmake"
+                        && cgg_core::stdlib::stdlib_names(&lang)
+                            .is_some_and(|s| s.contains(r.name.as_str())))
                 {
                     // The name *is* in the graph, just not reachable
                     // from here. `no-candidate-in-file` reads as "this
@@ -8406,6 +8390,35 @@ fn shell_dirs(facts: &[FileFacts]) -> HashMap<&std::path::Path, Vec<&FileFacts>>
     out
 }
 
+/// The files a CMake `include()`, `find_package()` or `add_subdirectory()`
+/// runs, and those they run.
+fn collect_cmake_run(
+    imp: &cgg_core::ImportRecord,
+    includer: &FileFacts,
+    include_by_exact: &HashMap<&std::path::Path, &FileFacts>,
+    include_by_last: &IncludeByLast<'_>,
+    direct_imports: &mut HashMap<String, Vec<String>>,
+    depth: u8,
+    closure: &mut IncludeClosure,
+) {
+    if depth == 0 {
+        return;
+    }
+    for (target, guess) in include_by_last.cmake.targets(includer.file, imp) {
+        let outer = closure.guessing;
+        closure.guessing |= guess;
+        expand_include(
+            target,
+            include_by_exact,
+            include_by_last,
+            direct_imports,
+            depth,
+            closure,
+        );
+        closure.guessing = outer;
+    }
+}
+
 /// The files a Bash `source` names, and those they source.
 fn collect_shell_source(
     imp: &cgg_core::ImportRecord,
@@ -9118,6 +9131,7 @@ pub(crate) struct IncludeByLast<'a> {
     program_dirs: std::collections::HashSet<&'a std::path::Path>,
     /// [`shell_dirs`].
     shell_dirs: HashMap<&'a std::path::Path, Vec<&'a FileFacts>>,
+    cmake: crate::cmake_files::CmakeFiles<'a>,
 }
 
 impl<'a> IncludeByLast<'a> {
@@ -9456,7 +9470,17 @@ fn expand_include(
     // Bash: how many files were reached after each `source`.
     let mut sourced: Vec<(u32, usize)> = Vec::new();
     for imp in &target.imports {
-        if imp.kind == "include"
+        if target.language == "cmake" {
+            collect_cmake_run(
+                imp,
+                target,
+                include_by_exact,
+                include_by_last,
+                direct_imports,
+                depth - 1,
+                closure,
+            );
+        } else if imp.kind == "include"
             || (imp.kind == "system-include" && !is_platform_header(imp.path.trim()))
         {
             collect_include_defs(
@@ -14309,6 +14333,7 @@ fn try_resolve_ref(
     components: &crate::components::ComponentRoots,
     // Set when the global by-name fallback (step 1d) bound the call.
     by_name: &mut bool,
+    cmake: &crate::cmake_files::CmakeFiles<'_>,
     // Set when the call bound through the type of a module-level
     // instance that may be written again (a Python module global).
     instance_guess: &mut bool,
@@ -15873,6 +15898,29 @@ fn try_resolve_ref(
                 && cert.path(&cids);
             return Some(cids);
         }
+        // CMake: a command that replaces another calls it as `_name`.
+        if lang == "cmake"
+            && let Some(name) = r.name.strip_prefix('_')
+            && caller_qn == Some(name)
+            && direct_imports.contains_key(name)
+            && !by_simple.contains_key(&(lang.to_string(), r.name.clone()))
+        {
+            let replaced: Vec<CallableId> = by_simple
+                .get(&(lang.to_string(), name.to_string()))
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|c| {
+                    graph.callables.get(c).is_some_and(|n| {
+                        n.file != caller_file && file_mods.includes.contains_key(&n.file)
+                    })
+                })
+                .collect();
+            if let [one] = replaced.as_slice() {
+                *by_name = true;
+                return Some(vec![*one]);
+            }
+        }
         if let Some(qns) = direct_imports.get(&r.name) {
             let mut cids: Vec<CallableId> = Vec::new();
             let c_family = cgg_core::same_family(lang, "c");
@@ -16430,6 +16478,23 @@ fn try_resolve_ref(
             let collapsed = by_simple
                 .get(&(lang.to_string(), r.name.clone()))
                 .and_then(|cids| crate::dispatch::kotlin_expect_of(graph, lang, cids));
+            // CMake: of several commands of the name, those of the files
+            // loaded with this one.
+            let collapsed = if lang == "cmake" && !is_stdlib {
+                by_simple
+                    .get(&(lang.to_string(), r.name.clone()))
+                    .filter(|cids| cids.len() > 1)
+                    .map(|cids| {
+                        let with_file: Vec<(CallableId, FileId)> = cids
+                            .iter()
+                            .filter_map(|c| graph.callables.get(c).map(|n| (*c, n.file)))
+                            .collect();
+                        cmake.loaded_with(caller_file, &with_file)
+                    })
+                    .filter(|loaded| !loaded.is_empty())
+            } else {
+                collapsed
+            };
             if !is_stdlib
                 && let Some(cids) = collapsed
                     .as_ref()
@@ -19321,7 +19386,9 @@ fn included_copies(
         match per_file.iter_mut().find(|(f, _, _)| *f == n.file) {
             // Replaced definitions are gone from `by_simple`
             // (`shell_defs`): these are the arms of a condition.
-            Some(_) if lang == "bash" => per_file.push((n.file, n.id, n.start_byte)),
+            Some(_) if matches!(lang, "bash" | "cmake") => {
+                per_file.push((n.file, n.id, n.start_byte))
+            }
             Some(slot) if n.start_byte >= slot.2 => *slot = (n.file, n.id, n.start_byte),
             Some(_) => {}
             None => per_file.push((n.file, n.id, n.start_byte)),
