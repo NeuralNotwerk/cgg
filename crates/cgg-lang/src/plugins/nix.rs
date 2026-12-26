@@ -244,7 +244,7 @@ impl<'a> NixWalker<'a> {
         Some(at)
     }
 
-    /// The paths of `imports = [ ./a.nix <home-manager/nixos> ];`.
+    /// The paths of `imports = [ ./a.nix <channel/module.nix> ];`.
     fn record_modules(&mut self, binding: Node) {
         let (Some(path), Some(e)) = (
             binding.child_by_field_name("attrpath"),
