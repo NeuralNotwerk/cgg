@@ -43,10 +43,10 @@ pub enum NixExpr {
     Import(u32),
     /// `./a.nix`, as written.
     Path(String),
-    /// The parameter `x` of the lambda `x: …`.
-    Param(u32),
+    /// The parameter `x` of the lambda `x: …`, and its name.
+    Param(u32, String),
     /// A name of the lambda `args@{ a, … }: …`'s parameter.
-    Formal(u32),
+    Formal(u32, String),
     /// A name no scope binds, under the sets of the enclosing `with`s,
     /// innermost first.
     With(Vec<u32>, String),

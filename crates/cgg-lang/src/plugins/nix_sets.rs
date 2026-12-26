@@ -205,6 +205,14 @@ const GLOBALS: &[&str] = &[
     "true",
 ];
 
+/// `{ … }`, `rec { … }` (and the old `let { … }`), `let … in`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Bindings {
+    Set,
+    RecSet,
+    Let,
+}
+
 enum Scope<'a> {
     Names(HashMap<&'a str, u32>),
     With(u32),
@@ -364,7 +372,7 @@ impl<'a> Reader<'a> {
             "let_expression" => {
                 let mut c = e.walk();
                 let set = e.named_children(&mut c).find(|n| n.kind() == "binding_set");
-                self.scoped(set, true, |r, _| r.field(e, "body", def))
+                self.scoped(set, Bindings::Let, |r, _| r.field(e, "body", def))
             }
             "with_expression" => {
                 let env = self.field(e, "environment", None);
@@ -388,8 +396,11 @@ impl<'a> Reader<'a> {
             "attrset_expression" | "rec_attrset_expression" | "let_attrset_expression" => {
                 let mut c = e.walk();
                 let set = e.named_children(&mut c).find(|n| n.kind() == "binding_set");
-                let scoped = e.kind() != "attrset_expression";
-                let set = self.scoped(set, scoped, |_, set| set);
+                let kind = match e.kind() {
+                    "attrset_expression" => Bindings::Set,
+                    _ => Bindings::RecSet,
+                };
+                let set = self.scoped(set, kind, |_, set| set);
                 match e.kind() {
                     "let_attrset_expression" => {
                         self.push(NixExpr::Select(set, "body".to_string()))
@@ -412,6 +423,7 @@ impl<'a> Reader<'a> {
                 self.children(e);
                 OTHER
             }
+            "spath_expression" => self.push(NixExpr::Path(self.text(e).to_string())),
             "integer_expression" | "float_expression" | "uri_expression" => OTHER,
             _ => self.children(e),
         }
@@ -452,20 +464,22 @@ impl<'a> Reader<'a> {
         let mut names = HashMap::new();
         let formals = e.child_by_field_name("formals");
         if let Some(u) = e.child_by_field_name("universal") {
+            let name = self.text(u).to_string();
             let param = match formals {
-                Some(_) => NixExpr::Formal(id),
-                None => NixExpr::Param(id),
+                Some(_) => NixExpr::Formal(id, name),
+                None => NixExpr::Param(id, name),
             };
             let param = self.push(param);
             names.insert(self.text(u), param);
         }
         let mut defaults = Vec::new();
         if let Some(formals) = formals {
-            let formal = self.push(NixExpr::Formal(id));
             let mut c = formals.walk();
             for f in formals.children_by_field_name("formal", &mut c) {
                 if let Some(n) = f.child_by_field_name("name") {
-                    names.insert(self.text(n), formal);
+                    let name = self.text(n);
+                    let formal = self.push(NixExpr::Formal(id, name.to_string()));
+                    names.insert(name, formal);
                 }
                 defaults.extend(f.child_by_field_name("default"));
             }
@@ -550,14 +564,16 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Reads the bindings of a set or a `let`, in scope of one another when
-    /// `recursive`, and what `then` reads with them in scope.
+    /// Reads the bindings of a set or a `let`, and what `then` reads with
+    /// them in scope, if they are.
     fn scoped(
         &mut self,
         bindings: Option<Node>,
-        recursive: bool,
+        kind: Bindings,
         then: impl FnOnce(&mut Self, u32) -> u32,
     ) -> u32 {
+        // In scope of one another.
+        let recursive = kind != Bindings::Set;
         let mut c = bindings.map(|b| b.walk());
         let bindings: Vec<Node> = match (bindings, &mut c) {
             (Some(b), Some(c)) => b.children_by_field_name("binding", c).collect(),
@@ -617,8 +633,14 @@ impl<'a> Reader<'a> {
                 self.out.exprs[*slot as usize] = NixExpr::Alias(value);
             }
         }
-        let set = out.list.iter().map(|(n, a)| (*n, a.values[0])).collect();
-        let set = self.set(set, out.open);
+        // The names of a `let … in` are no set's.
+        let set = match kind {
+            Bindings::Let => UNKNOWN,
+            _ => {
+                let set = out.list.iter().map(|(n, a)| (*n, a.values[0])).collect();
+                self.set(set, out.open)
+            }
+        };
         let value = then(self, set);
         if recursive {
             self.scopes.pop();

@@ -11,7 +11,9 @@
 //! The answer goes on the reference ([`FileFacts::ns_calls`]): the
 //! functions the call names, or none where a lookup by name would find one
 //! the scope rules out. A call through a value cgg cannot see (a module's
-//! `lib`) is left to the resolvers that follow.
+//! `lib`) is a guess at the functions written in a set or file its path
+//! names (`lib.hm.strings.f`: `f` in `strings.nix`), and otherwise left to
+//! the resolvers that follow, unless the value is nixpkgs' own.
 //!
 //! What loads a file by its path (`import ./m.nix`, `callPackage ./p.nix
 //! { }`, `imports = [ ./m.nix ]`) is a call of that file's own callable.
@@ -19,8 +21,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+use cgg_core::ids::FileId;
 use cgg_core::nix::{NixExpr, NixFacts, NixSite};
-use cgg_core::{FileFacts, NIX_FILE_ATTR, NsCall, RefRecord};
+use cgg_core::stdlib::{NIX_OUTSIDE_SETS, NIX_PACKAGE_FUNCTIONS};
+use cgg_core::{DefRecord, FileFacts, NESTED_FN_ATTR, NIX_FILE_ATTR, NsCall, RefRecord};
 
 use crate::cross_file::normalize_lexically;
 
@@ -285,7 +289,7 @@ impl<'a> Tree<'a> {
             }
             // `self: { … }`, `final: prev: { … }`: what takes such a
             // function hands it its own result (`lib.fix`, an overlay).
-            NixExpr::Param(lambda) => match self.own_result(file, *lambda) {
+            NixExpr::Param(lambda, _) => match self.own_result(file, *lambda) {
                 Some(set) => match self.member(set, name) {
                     Member::Is(v) => Member::Is(Value { doubt: true, ..v }),
                     _ => Member::Unknown,
@@ -355,28 +359,60 @@ impl<'a> Tree<'a> {
         }
     }
 
-    /// What the receiver of a call starts from.
-    fn head(&self, file: usize, mut expr: u32) -> &'a NixExpr {
+    /// The attributes a call selects, last first, and what it selects them
+    /// from: `[f, strings, lib]` for `h.f x` where `h = lib.strings`.
+    fn path(&self, file: usize, mut expr: u32) -> (Vec<&'a str>, &'a NixExpr) {
+        let mut path = Vec::new();
         for _ in 0..MAX_DEPTH {
             expr = match self.at(file, expr) {
+                NixExpr::Select(e, name) => {
+                    path.push(name.as_str());
+                    *e
+                }
                 NixExpr::Alias(e)
-                | NixExpr::Select(e, _)
                 | NixExpr::OrElse(e, _)
-                | NixExpr::Apply(e) => *e,
-                e => return e,
+                | NixExpr::Either(e, _)
+                | NixExpr::Update(e, _)
+                | NixExpr::Apply(e)
+                | NixExpr::Import(e) => *e,
+                e => {
+                    match e {
+                        NixExpr::Param(_, name)
+                        | NixExpr::Formal(_, name)
+                        | NixExpr::With(_, name) => path.push(name),
+                        NixExpr::Path(p) => {
+                            path.push(p.trim_matches(['<', '>']));
+                        }
+                        _ => {}
+                    }
+                    return (path, e);
+                }
             };
         }
-        &NixExpr::Unknown
+        (path, &NixExpr::Unknown)
+    }
+
+    /// Whether a value is nixpkgs' or the configuration's
+    /// ([`NIX_OUTSIDE_SETS`]).
+    fn outside(&self, file: usize, path: &[&str], head: &NixExpr) -> bool {
+        path.iter().skip(1).any(|s| s.starts_with("nixpkgs"))
+            || path.len() > 1
+                && path.last().is_some_and(|s| NIX_OUTSIDE_SETS.contains(s))
+                && matches!(
+                    head,
+                    NixExpr::Param(..) | NixExpr::Formal(..) | NixExpr::With(..)
+                )
+            || matches!(head, NixExpr::With(sets, _) if sets.iter().any(|s| {
+                let (path, head) = self.path(file, *s);
+                // `with lib;`: the name itself counts.
+                path.last().is_some_and(|s| NIX_OUTSIDE_SETS.contains(s))
+                    && !matches!(head, NixExpr::With(..))
+            }))
     }
 
     fn answers(mut self) -> Answers {
         let facts = self.facts;
-        // The names a lookup by name could find.
-        let names: HashSet<&str> = facts
-            .iter()
-            .filter(|f| f.nix.is_some())
-            .flat_map(|f| f.definitions.iter().map(|d| d.simple_name.as_str()))
-            .collect();
+        let places = Places::build(&mut self);
         let (mut calls, mut added) = (Vec::new(), Vec::new());
         for (fi, f) in facts.iter().enumerate() {
             let Some(n) = nix(f) else {
@@ -387,7 +423,7 @@ impl<'a> Tree<'a> {
                 let Ok(i) = n.calls.binary_search_by_key(&r.site_byte, |c| c.0) else {
                     continue;
                 };
-                if let Some(call) = self.call(fi, n.calls[i].1, r, &own, &names) {
+                if let Some(call) = self.call(fi, n.calls[i].1, r, &own, &places) {
                     calls.push((fi, ri, call));
                 }
             }
@@ -416,6 +452,38 @@ impl<'a> Tree<'a> {
         (calls, added)
     }
 
+    /// The file an attribute holds (`import ./a.nix { }`).
+    fn loaded(&mut self, file: usize, mut expr: u32) -> Option<usize> {
+        for _ in 0..MAX_DEPTH {
+            expr = match self.at(file, expr) {
+                NixExpr::Alias(e) | NixExpr::Apply(e) => *e,
+                NixExpr::Import(path) => {
+                    return self.imported(file, *path).map(|(to, _)| to);
+                }
+                _ => return None,
+            };
+        }
+        None
+    }
+
+    /// The functions of the set an overlay (`final: prev: { … }`) returns,
+    /// `inner` being its second lambda.
+    fn overlay(&mut self, file: usize, inner: u32, out: &mut HashSet<(usize, u32)>) {
+        let v = self.value(file, inner);
+        let NixExpr::Lambda { body, .. } = self.at(v.file, v.expr) else {
+            return;
+        };
+        let set = self.value(v.file, *body);
+        if let NixExpr::Set { attrs, .. } = self.at(set.file, set.expr) {
+            for (_, e) in attrs {
+                let mut found = Functions::default();
+                let f = self.value(set.file, *e);
+                self.functions(f, &mut found);
+                out.extend(found.defs);
+            }
+        }
+    }
+
     fn ns_call(&self, name: &str, found: &Functions) -> NsCall {
         NsCall {
             qn: name.to_string(),
@@ -434,7 +502,7 @@ impl<'a> Tree<'a> {
         callee: u32,
         r: &RefRecord,
         own: &Own<'_>,
-        names: &HashSet<&str>,
+        places: &Places<'a>,
     ) -> Option<NsCall> {
         let written = match r.receiver_hint.as_str() {
             "" => r.name.clone(),
@@ -446,47 +514,182 @@ impl<'a> Tree<'a> {
         if !found.defs.is_empty() {
             return Some(self.ns_call(&written, &found));
         }
-        if !names.contains(r.name.as_str()) {
+        if !places.by_name.contains_key(r.name.as_str()) {
             return None;
         }
         let nothing = || Some(NsCall::new(written.clone(), Vec::new()));
         // A set without the name, or a function cgg has no callable for.
         if !matches!(
             self.at(v.file, v.expr),
-            NixExpr::Unknown | NixExpr::Param(_) | NixExpr::Formal(_)
+            NixExpr::Unknown | NixExpr::Param(..) | NixExpr::Formal(..)
         ) {
             return nothing();
         }
+        let (path, head) = self.path(fi, callee);
         if r.receiver_hint.is_empty() {
             // Nothing in scope has the name: the attribute of the file a
             // lookup by name finds is not in scope either.
-            return match self.head(fi, callee) {
+            return match head {
                 NixExpr::With(..) => own.simple.contains(r.name.as_str()).then(nothing)?,
                 _ => None,
             };
         }
-        // `prev.f`, `args.f`: a parameter of a function in the file is not
-        // the set of that name the file also has, nor the overlay's own.
-        // One of the file's own parameter may be (`config.lib.f`).
-        let of_file = |t: &Self, lambda: &u32| {
-            matches!(t.at(fi, *lambda), NixExpr::Lambda { def: Some(at), curried, .. }
-                if own.file == Some(*at) && !curried)
-        };
-        let same = own.qualified.get(written.as_str()).copied();
-        match self.head(fi, callee) {
-            NixExpr::Builtin if r.receiver_hint.starts_with("builtins") => nothing(),
-            NixExpr::Param(l) if matches!(self.at(fi, *l), NixExpr::Lambda { curried: true, .. }) => {
-                own.simple.contains(r.name.as_str()).then(nothing)?
+        match head {
+            NixExpr::Builtin if r.receiver_hint.starts_with("builtins") => {
+                return nothing();
             }
-            NixExpr::Param(l) | NixExpr::Formal(l) if !of_file(self, l) => {
-                own.simple.contains(r.name.as_str()).then(nothing)?
+            // `prev.f`, `args.f`: a parameter of a function in the file is
+            // not the set of that name the file also has, nor the overlay's
+            // own. One of the file's own parameter may be (`config.lib.f`).
+            NixExpr::Param(l, _) | NixExpr::Formal(l, _)
+                if own.simple.contains(r.name.as_str())
+                    && !matches!(
+                        self.at(fi, *l),
+                        NixExpr::Lambda { def: Some(at), curried: false, .. }
+                            if own.file == Some(*at)
+                    ) =>
+            {
+                return nothing();
             }
-            _ => same.map(|at| NsCall {
-                qn: written.clone(),
-                defs: vec![(self.facts[fi].file, at)],
-                doubtful: true,
-            }),
+            _ => {}
         }
+        let guess = |defs: Vec<(FileId, u32)>| {
+            Some(NsCall {
+                qn: written.clone(),
+                defs,
+                doubtful: true,
+            })
+        };
+        if let Some(at) = own.qualified.get(written.as_str()) {
+            return guess(vec![(self.facts[fi].file, *at)]);
+        }
+        let set = path.get(1).copied().unwrap_or("");
+        let named = places.named(r.name.as_str(), set);
+        if !named.is_empty() {
+            return guess(named);
+        }
+        if NIX_PACKAGE_FUNCTIONS.contains(&r.name.as_str())
+            || self.outside(fi, &path, head)
+        {
+            return nothing();
+        }
+        None
+    }
+}
+
+/// A function some set of the tree has, and what a path may call that set.
+struct Place<'a> {
+    file: FileId,
+    at: u32,
+    /// The attributes whose value has it.
+    sets: Vec<&'a str>,
+    /// The names of its file, where nothing says what holds it.
+    files: Vec<&'a str>,
+}
+
+/// The functions of the tree by the name a selection ends in.
+struct Places<'a> {
+    by_name: HashMap<&'a str, Vec<Place<'a>>>,
+}
+
+impl<'a> Places<'a> {
+    fn build(t: &mut Tree<'a>) -> Self {
+        let facts = t.facts;
+        // The attributes a file is loaded into (`dag = import ./dag.nix`),
+        // and the functions of overlays, which `pkgs` and `lib` have.
+        let mut loaded: HashMap<usize, Vec<&str>> = HashMap::new();
+        let mut overlaid: HashSet<(usize, u32)> = HashSet::new();
+        for (fi, f) in facts.iter().enumerate() {
+            let Some(n) = nix(f) else {
+                continue;
+            };
+            for (i, e) in n.exprs.iter().enumerate() {
+                match e {
+                    NixExpr::Set { attrs, .. } => {
+                        for (name, e) in attrs {
+                            if let Some(to) = t.loaded(fi, *e) {
+                                loaded.entry(to).or_default().push(name);
+                            }
+                        }
+                    }
+                    NixExpr::Lambda { curried: true, .. } => {
+                        t.overlay(fi, i as u32, &mut overlaid);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut by_name: HashMap<&str, Vec<Place<'_>>> = HashMap::new();
+        for (fi, f) in facts.iter().enumerate().filter(|(_, f)| f.nix.is_some()) {
+            let mut spans: Vec<(u32, u32)> = Vec::new();
+            let mut defs: Vec<&DefRecord> = f.definitions.iter().collect();
+            defs.sort_by_key(|d| (d.start_byte, std::cmp::Reverse(d.end_byte)));
+            for d in defs {
+                let has = |attr: &str| d.attributes.iter().any(|a| a == attr);
+                if has(NIX_FILE_ATTR) {
+                    continue;
+                }
+                while spans.last().is_some_and(|(_, end)| *end <= d.start_byte) {
+                    spans.pop();
+                }
+                let nested = !spans.is_empty();
+                spans.push((d.start_byte, d.end_byte));
+                let (set, name) = match d.qualified_name.rsplit_once('.') {
+                    Some((set, name)) if !name.ends_with('"') => {
+                        (set.rsplit('.').next().unwrap_or(set), name)
+                    }
+                    _ => ("", d.qualified_name.as_str()),
+                };
+                let place = by_name.entry(name).or_default();
+                let (mut sets, mut files) = (Vec::new(), Vec::new());
+                // One local to a function or a `let` is in no set a path
+                // reaches.
+                if !nested && !has(NESTED_FN_ATTR) {
+                    sets.push(set);
+                    if set.is_empty() {
+                        files.extend(file_set(f));
+                        sets.extend(loaded.get(&fi).into_iter().flatten().copied());
+                    }
+                }
+                if overlaid.contains(&(fi, d.start_byte)) {
+                    sets.extend(["pkgs", "lib"]);
+                }
+                sets.retain(|s| !s.is_empty());
+                place.push(Place {
+                    file: f.file,
+                    at: d.start_byte,
+                    sets,
+                    files,
+                });
+            }
+        }
+        Places { by_name }
+    }
+
+    /// The functions `name` of a set named `set`, else of a file.
+    fn named(&self, name: &str, set: &str) -> Vec<(FileId, u32)> {
+        let places = || self.by_name.get(name).into_iter().flatten();
+        let in_set: Vec<_> = places()
+            .filter(|p| p.sets.contains(&set))
+            .map(|p| (p.file, p.at))
+            .collect();
+        if !in_set.is_empty() {
+            return in_set;
+        }
+        places()
+            .filter(|p| p.files.contains(&set))
+            .map(|p| (p.file, p.at))
+            .collect()
+    }
+}
+
+/// What the set a file returns may be called: its stem, or the directory of
+/// a `default.nix`.
+fn file_set(f: &FileFacts) -> Option<&str> {
+    let stem = f.path.file_stem()?.to_str()?;
+    match stem {
+        "default" => f.path.parent()?.file_name()?.to_str(),
+        _ => Some(stem),
     }
 }
 
