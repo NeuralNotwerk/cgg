@@ -5,18 +5,19 @@ Each bullet says only what is left; finished items are deleted, and their
 record is `CHANGELOG.md` and the git history. When an item ships, delete
 its bullet here and describe it in `CHANGELOG.md`.
 
-The last round (0.22.9, 2026-12-26, `integrate/0229`) worked through the bugs
-of Perl, R and Julia; the ones before it took Haskell, F# and OCaml (0.22.8),
-Elixir, Lua and Erlang (0.22.7), Bash, SQL and Groovy (0.22.6), Ruby,
-Objective-C and PowerShell (0.22.5), Swift, Dart and Scala (0.22.4), Kotlin,
-Rust and PHP (0.22.3), C#, Go, C and C++ (0.22.2) and Python,
-JavaScript/TypeScript and Java (0.22.1). They closed most, narrowed the rest
-to what is written below, and added the gaps they found on the way. 0.22.0 did
-the same for every item then listed as P0 or P1. Bullets none of them touched
-rest on the audit of 2026-12-21 against 0.20.2 (`330d1204`): code at HEAD plus
-a pinning test or a fixture run for each. "The P0 round" in a bullet means the
-one released in 0.21.0. Within each section the older bullets come first, most
-impactful first; the additions of the 0.22 rounds follow them.
+The last round (0.22.10, 2026-12-26, `integrate/02210`) worked through the
+bugs of Clojure, Zig and Solidity; the ones before it took Perl, R and Julia
+(0.22.9), Haskell, F# and OCaml (0.22.8), Elixir, Lua and Erlang (0.22.7),
+Bash, SQL and Groovy (0.22.6), Ruby, Objective-C and PowerShell (0.22.5),
+Swift, Dart and Scala (0.22.4), Kotlin, Rust and PHP (0.22.3), C#, Go, C and
+C++ (0.22.2) and Python, JavaScript/TypeScript and Java (0.22.1). They closed
+most, narrowed the rest to what is written below, and added the gaps they
+found on the way. 0.22.0 did the same for every item then listed as P0 or P1.
+Bullets none of them touched rest on the audit of 2026-12-21 against 0.20.2
+(`330d1204`): code at HEAD plus a pinning test or a fixture run for each. "The
+P0 round" in a bullet means the one released in 0.21.0. Within each section
+the older bullets come first, most impactful first; the additions of the 0.22
+rounds follow them.
 
 Versioning: a new grammar, parse mechanism or language is a minor release
 (`0.x.0`); a fix to an existing parser or resolver is a patch.
@@ -69,7 +70,8 @@ output, P1 or P2. New framework rows, new readers and other features wait.
 | 0.22.7 | Elixir, Lua, Erlang (done) |
 | 0.22.8 | Haskell, F#, OCaml (done) |
 | 0.22.9 | Perl, R, Julia (done) |
-| 0.22.10 | Clojure, Zig, Solidity |
+| 0.22.10 | Clojure, Zig, Solidity (done) |
+| 0.22.11 | CMake, Nix, Starlark |
 | later | the other T3 and T4 languages, two or three at a time |
 
 A shared-code fix that also corrects another language ships with it. An
@@ -332,8 +334,8 @@ first touch.
   (`_build`, `.lake`, `zig-cache`, …) are not in the walker's deny list;
   Apex externals are 0% attributed (`System.debug` is `unattributed`); F# is
   not in `OVERLOAD_ARITY_LANGS`; Fortran,
-  Bash, PowerShell, Solidity, Nix and CMake record no value references
-  outside registrar arguments.
+  Bash, PowerShell, Nix and CMake record no value references outside
+  registrar arguments.
 - **Class records are not extended for the new `super` walk.** The
   `class-bases` view refs that 0.19.1 reads for `super` in TS/JS, Dart
   and Swift do not feed `ClassDecl`, so `--dynamic-dispatch` fan-out for
@@ -1791,12 +1793,10 @@ Left for later releases:
 
 ### Clojure
 
-- **`:gen-class`, `with-let`.** Root the `-name` defns of a `:gen-class`
-  namespace; add `with-let` to `CLOJURE_BINDING_FORMS` (Reagent, rems
-  `rems.app/page`).
-- **`deftest`/`defspec` are no definitions.** Record them as test callables,
-  give `clojure-test` a matcher, add `use-fixtures` as a registrar; today
-  functions called from tests are production `TopLevelInvocation` roots.
+- **`clojure-test` has no entry nodes.** `deftest` and `defspec` are
+  callables marked `test` and dead-code test roots, but the row has no
+  matcher, so no `<framework-entry>` leads to them; `use-fixtures` is no
+  registrar (its functions are value references).
 - **Route shapes (Clojure).** Read the first string of a leading vector route
   (clojars-web: 23); make the request-binding slot Compojure-only so `(testing
   "x" (f))` keeps its target; Pedestal terse `#{…}` routes.
@@ -1810,9 +1810,6 @@ Left for later releases:
 - **Framework def-macros.** One table of namespace, macro, kind: mount
   `defstate`, pathom3/fulcro `defresolver`/`defmutation`, trapperkeeper
   `defservice`, quartzite `defjob`, liberator `defresource`, midje `fact`.
-- **Clojure `letfn` body values.** Read a `letfn` body's forms as value
-  positions, as `let` does (`value_forms(&items[2..])`), so a `letfn` function
-  used only as a map value or vector element is credited (1 finding).
 - **APPS claims (Clojure).** Add a real compojure app (clojars-web) and fix the
   alias item so metabase's entries are real.
 - **`shadow-cljs.edn` entries.** Read `:init-fn`/`:main` as entries (a
@@ -1821,6 +1818,23 @@ Left for later releases:
   electric.
 - **clojure-mcp.** Add entry nodes for `defmethod`s on bhauman/clojure-mcp's
   multimethods (dead code is already right via `clojure:external-contract`).
+- **Clojure private vars through `:use`.** `(ns c (:use lib.b))` then
+  `(hid 1)`, with `(defn- hid …)` in `lib.b`, gives a `high` edge. Such code
+  does not compile unless `hid` comes from elsewhere, so a wrong edge needs a
+  library with the same name.
+- **Aliases in Clojure `in-ns` files.** `a_impl.clj` with `(in-ns 'a)` and
+  `(b/f x)`: `b` is aliased only in `a.clj`'s `ns`, and the call has no edge.
+- **Interop calls to in-tree Clojure methods.** `(.area o)` on an in-tree
+  `definterface` or protocol method has no edge; the interface is reported
+  dead (`medium`).
+- **Clojure locals that hold a function.** `(let [f (partial g 1)] (f 2))` has
+  no edge to `g`, and `(#'f x)` none when a local is also called `f`.
+- **Reagent components in hiccup.** `[row x]` is a use of `row`, not a call:
+  no edge without `--reference-edges`.
+- **`(:refer lib :only [f])` in `ns`** is not read; `(f 1)` has no edge. Rare.
+- **Clojure calls under a reader conditional.** In a `.cljc` file
+  `#?(:clj (x/f 2))` reaches the `.cljs` copy of `x/f` too, at `medium`: the
+  platform of the branch a call stands in is not recorded.
 
 ### OCaml
 
@@ -2009,17 +2023,6 @@ Left for later releases:
 
 ### Zig
 
-- **Zig builtin arguments dropped.** Walk builtin arguments
-  (`@intCast(compute())` records `compute`) and read `@export`'s first argument
-  as a value ref (ghostty: 207 sites).
-- **`build.zig` `build` dead in every Zig repo.** Root `build` in `build.zig`
-  only (path-gated or `build(Build)` signature) without entering `Builder.build`
-  in `src/pool.zig` (zls, libxev).
-- **std-invoked hooks dead.** A node-false `zig-std-hooks` row (`format`,
-  `jsonStringify`, `jsonParse`, `jsonParseFromValue`) limited to container
-  members (zls, ghostty).
-- **A legacy Zig root-file `pub fn panic` is no root**: cgg does not know
-  which file is the root.
 - **Every Zig rule detects on `std`.** Detect `zig-build` by `build.zig`,
   `zig-export` by recorded `export` visibility, `zig-test` by a test declaration
   or `_test.zig` (zls lists all four as seen).
@@ -2029,15 +2032,38 @@ Left for later releases:
   under `src/app/views`; needs a real app.
 - **Niche Zig rows.** ziggy-pydust (needs visibility), mach systems (enum
   literals), zap (archived 2026), zigler `~Z` sigils.
-- **Zig build-module aliases are not followed to a certain type.** A type
-  reached through a module `build.zig` names under another name (`stdx`,
-  `vsr`), or a local `self` with no written type
-  (`const self = try arena.create(Elf)`), leaves its member call `medium` or
-  unbound; a chain through such a module makes no edge (`t.vtStream()` of
-  `@import("ghostty-vt")`).
-- **A Zig function handed a type is not typed by it.** `gpa.create(App)` and
-  `prng.enum_uniform(Operation)` return that type; calls on the result are
-  left to the by-name lookup.
+- **Zig modules built outside `build.zig` are not followed.** Only a file
+  named `build.zig` is read for `addModule`/`createModule`, and only a root
+  file written as `b.path("…")` there. A module made in a helper file, by a
+  function taking the name as a parameter, or by
+  `b.dependency("x", …).module("y")` for a package in the tree, leaves
+  `@import("y")` to the by-name lookup (`medium`).
+- **A Zig decl literal as a call argument is not typed.** `take(.init(1))` needs
+  the parameter type of `take`, and a literal inside a tuple (`cg.select(.{ .{
+  ._, .mov, .tmp0d, .si(64) } })`) the type of the tuple's position. Today the
+  file's only declaration of the name is a `medium` guess, and with two there is
+  no edge. Rare in the app repos (about 80 of 5,500 `.init(`), but some 23,000
+  calls in one generated file of zig-zig (`src/codegen/x86_64/CodeGen.zig`),
+  right in every sampled one, and `high` before 0.22.10.
+- **Zig container elements are not typed.** The type arguments of a generic
+  instance are dropped, so `list.items[0].m()`, `for (list.items) |*x| x.m()`
+  and `map.getPtr(k).?.m()` of a `std.ArrayList(T)`/`AutoHashMap(K, T)`, and
+  `g.e.m()` of an in-tree `G(T)` with `e: E`, stay by name.
+- **A Zig value made by a branching expression is not typed.** `const x = blk: {
+  … break :blk A.init(); };` and `if (c) A.init() else A.init()` type nothing
+  even when every arm agrees. Untyped tuples (`t[0].m()`) neither.
+- **A Zig module chosen by `if`/`switch` fans out.** `const impl = if (os ==
+  .linux) @import("l.zig") else @import("w.zig");`: `impl.go()` reaches `go` of
+  any file at `medium`, not of those two only.
+- **`usingnamespace` members and `inline else` captures are by name**
+  (`medium`): the container `Mix(@This())` gives is not joined to the caller's.
+- **A Zig `callconv(.c)` function only a host calls reads as dead**, unless it
+  is `export`ed or its address is taken.
+- **`--dead-code` on the largest Zig repo is close to the 60 s cap.** On a
+  loaded host (load 40 to 70) 0.22.9 and this branch both exceeded it at `--jobs
+  4`, and both passed on other runs: about 155 and 165 CPU seconds in.
+- **A Zig local that names a function.** `const g = f; g();` inside a function
+  has no edge to `f`; at file level it has.
 
 ### Lua
 
@@ -2075,29 +2101,31 @@ Left for later releases:
 
 ### Solidity
 
-- **Pre-0.5 Solidity.** Read contract-named functions before 0.4.22 as
-  constructors, and treat empty visibility as public before 0.5.
 - **OpenZeppelin hook overrides.** Node-false row on `@openzeppelin/contracts`
   for `_update`, `_authorizeUpgrade`, `_beforeTokenTransfer`, `_msgSender`,
   ERC4626/Governor hooks; read `override_specifier`.
-- **Relative imports into `lib/` never match detection.** Also record the key
-  after a `lib/` or `node_modules/` segment so `../lib/forge-std/src/Test.sol`
-  detects (morpho-blue, metamorpho).
 - **Uniswap v4, LayerZero, ERC-4337 rows.** BaseHook
   `_beforeSwap`…`_afterDonate`; `_lzReceive`, OFT `_debit`/`_credit`; ERC-4337
   `_validateSignature`/`_validateNonce`/`_validatePaymasterUserOp`/`_postOp`.
 - **Hardhat tasks.** TS/JS row detected on `hardhat/config` for `task`,
   `subtask`, `setAction` (stargate-v2 95, kleros 7).
-- **Solidity Yul.** Record calls inside `assembly { … }` blocks; Yul is not read
-  at all today.
 - **Axelar, Hyperlane, Echidna/Medusa/Halmos.** Rows for Axelar
   `_execute`/`_executeWithToken`, Hyperlane `_handle`, and fuzz-property
   prefixes `echidna_*`/`property_*`/`optimize_*`/`check_*`.
-- **Solidity `using L for T` applies to every contract of the file.**
-  `contract M { using A for uint; … x.f() } contract N { using B for uint; …
-  x.f() }` binds each call to `A.f` and `B.f` at `medium`. Scoping the
-  record to its contract needs the contracts derived from it kept in scope
-  (inherited before Solidity 0.7).
+- **User-defined operators.** `using {add as +} for F global; … x + y` gives no
+  edge to `add`.
+- **State-variable initializers have no caller.** `uint z = calc();` in a
+  contract, and a file-level `uint constant K = f();`, run `calc` and `f` with
+  no edge; they belong to the contract's constructor, which may be unwritten.
+- **Constructors that run unwritten.** `contract C is B` with no arguments for
+  `B`, or `contract C is B(5)` with no constructor of its own, runs `B`'s
+  constructor with no edge.
+- **Public state variables have no callable.** `x.total()` for `uint public
+  total` gives no edge, so an interface function such a variable implements
+  has no link to it.
+- **Remappings are guessed from path tails.** `remappings.txt` and
+  `foundry.toml` are not read; a remapped import whose directories differ
+  from the file's is `medium`, and two files with equal tails tie.
 
 ### Bash
 

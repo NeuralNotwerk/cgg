@@ -8,6 +8,165 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.22.10] - 2026-12-26
+
+Bug fixes for Clojure, Zig and Solidity, the tenth of the patch releases that
+take one group of languages at a time. Clojure calls written through threading
+macros, `apply` and vars have edges and each test is a callable, Zig method
+calls follow the type of what they are called on, and Solidity calls are
+settled by declared types, overloads and inheritance. **Default graphs change
+in these languages, and so do some node ids** (see Compatibility).
+
+### Fixed
+
+- **Clojure calls that do not head a list.** A bare step of a threading macro
+  (`(-> x f)`; `->>`, `some->`, `some->>`, `cond->`, `cond->>`, `doto`), the
+  function given to `apply`, `trampoline` or `condp`, and an operator that is
+  itself an expression (`(#'f x)`, `((partial f 1) x)`, `((comp f g) x)`,
+  `((requiring-resolve 'a.b/f) x)`) had no edge. They are calls now. A
+  function only passed on (`(map f xs)`, `(-> f (apply xs))`) is still a use.
+- **Clojure vars that hold a function.** `(def g (partial f 1))`,
+  `(def g (comp f h))`, `(def g f)` where `f` is a function, and
+  `(defmulti m f)` have an edge to `f`.
+- **Clojure tests are callables.** `deftest` and `defspec` bodies belonged to
+  no callable. Each test is now a node marked `test` that owns its calls, and
+  the dead-code report counts it as a test root.
+- **`:gen-class` functions reported dead.** The functions a generated class
+  calls (`-main`, declared `:methods`, `:init` and the like, with the
+  `:prefix` in use) are roots, from the `ns` form or a top-level
+  `(gen-class …)`. A prefixed function the class does not declare is not.
+- **What a Clojure name means in its namespace.** `:only`, `:exclude`,
+  `:rename`, prefix lists (`[lib [core :as c]]`), `:require-macros`, and a
+  quoted `(require '[…])`, `(use …)` or `(alias …)` outside `ns` are read.
+  `:exclude`d names no longer get a `high` edge. A namespace split over files
+  with `in-ns` is one namespace, and a file with several `ns` forms keeps
+  their names apart.
+- **Clojure and ClojureScript copies of one namespace.** A `.cljs` caller was
+  bound to the `.clj` definition at `high`. The caller's file type now
+  decides, and a definition under `#?(:clj …)` counts for that platform only;
+  a `.cljc` caller reaches both copies at `medium`. Of a namespace that two
+  projects declare, the nearest copy is linked at `medium`.
+- **Clojure data read as calls.** Quoted lists, `case` constants and the
+  member lists of `..` and `.` gave `high` edges, and a quoted `'(defn f …)`
+  a callable. Code unquoted inside them is still read.
+- **Clojure constructors.** `(Foo. x)`, `(new Foo x)`, `->Foo` and `map->Foo`
+  reach the `defrecord` or `deftype`, in its namespace or through `:import`.
+- **Clojure locals.** The name bound by `as->`, keywords in `{:keys [:a ::b]}`
+  and Reagent's `with-let` bind; an `if-let` name does not reach the `else`.
+- **Clojure `letfn` and `with-…` bodies.** A function used there only as a
+  value is no longer reported dead.
+- **Zig method calls follow fields, captures and results.** The receiver is
+  read with the names in scope at the call: `self.inner.go()`, `s.opt.?.go()`,
+  `s.items[0].go()`, `if (s.opt) |x| x.go()`, `for (s.items) |*x| x.go()`, a
+  `switch` prong's `|x|`, `const x = s.opt orelse return;`,
+  `(try make()).go()` and `var a: *A, const b: B = two();` reach the type's
+  own function at `high`. They were a guess by name (`medium`), or had no
+  edge.
+- **Zig decl literals are calls of the expected type.** `const x: T = .init();`,
+  `return .init();`, `.{ .field = .init() }` and `[_]T{ .init() }` reach
+  `T.init`. **They were `high` calls of the file's own `init` when it had only
+  one, whatever the type**, `std` types included. With no type written the
+  file's `init` is `medium` now.
+- **A Zig local of one block no longer types another's.** After
+  `{ var x = A{}; … }`, a later block's `x` of unknown type was an `A`, at
+  `high`.
+- **A Zig function handed a type returns it.** After
+  `const x = try gpa.create(App);`, or a function declared
+  `fn make(comptime T: type) *T`, calls on the result reach `App`'s functions
+  at `high`.
+- **Zig modules are followed under the names `build.zig` gives them.** A
+  constant holding `b.createModule(…)` or `b.addModule(…)` is read under each
+  name `addImport("name", m)` or `.{ .name = "name", .module = m }` gives it,
+  and a type reached through a module types fields, parameters and locals. A
+  name one script gives to two files is no certain edge.
+- **Calls inside Zig builtins are recorded.** `@intCast(size())` lost the call
+  of `size`. `@call(.auto, f, .{})` is a call of `f`, and `@export(&f, …)`
+  reads `f`. The operand of `@TypeOf` is still no call.
+- **Zig calls on standard library values are external.** `self.mutex.lock()`
+  of a `std.Thread.Mutex` bound the tree's own `lock` at `medium`.
+- **A struct written inside a Zig function no longer hides the file's
+  functions.** With `const S = struct { fn size() … };` in one function, every
+  call of the file's own `size()` lost its edge, and `size()` of an imported
+  name reached the struct's, at `high`.
+- A bare Zig alias (`pub const run = start;`) reaches the function it names.
+- **Zig's inline callbacks are not dead**: `struct { fn less(…) … }.less`
+  reads the function that `struct` holds, also with `--reference-edges`, and
+  never a same-named one of the file.
+- **Zig functions the toolchain or `std` calls are not dead**: `build` of a
+  `build.zig`, `export fn`, `panic` in the file that declares `main`, and a
+  container's `pub` `format`, `formatNumber`, `jsonStringify`, `jsonParse` and
+  `jsonParseFromValue` with the parameters `std` passes. No entry node is
+  added for them. A `build`, `panic` or `format` anywhere else is reported as
+  before.
+- **Solidity: calls are settled by declared types.** The receiver of a call is
+  typed from a parameter, local, state variable, struct field, array or mapping
+  element, cast (`IERC20(x).transfer(…)`), `new`, or the result of another
+  call. A local or parameter hides a state variable of its name, so `v.f()` on
+  an `address v` no longer reaches a contract's `f`. A call through an
+  interface reaches the interface's function.
+- **Solidity: overloads.** Picked by argument count, by the names in
+  `f({a: 1, b: 2})`, then by argument type. When the types leave several, each
+  is `medium`.
+- **Solidity: inheritance.** `super.f()` reaches the next contract in
+  linearized order (`D is B, C` reaches `C.f`), and a bare or `this.` call the
+  most derived function the contract has.
+- **Solidity: `using … for` holds in its own contract** (before 0.7 in the
+  contracts derived from it too), not in every contract of the file.
+  `using {f, L.g} for T` and `global` are read.
+- **Solidity: imports.** `{A as B}`, `* as M` and `"f" as M` are followed, and
+  a remapped or root-relative path finds the file whose path ends alike.
+- **Solidity: call options.** `x.f{value: v}(a)`, `new C{salt: s}(a)` and the
+  older `x.f.value(v)(a)` are calls of `f` and of the constructor.
+- **Solidity: a call after an operator.** `a == b.f()` and `n * L.g()` were
+  read as calls on the whole operation and gave no edge, or a guess.
+- **Solidity before 0.5.** A function named after its contract is its
+  constructor, and a function with no visibility is public.
+- **Solidity: base constructors run from the header** (`contract C is B(5)`)
+  are called from the contract's constructor, when it writes one.
+- **Solidity: calls that reached a same-named function by name.**
+  `abi.decode`, `string.concat`, `bytes.concat` and an array's `push` and
+  `pop` give no edge, nor does a call of a public state variable's getter,
+  which has no function in the source.
+- **Solidity: Foundry and Chainlink are recognised through a relative import**
+  into `lib/` or `node_modules/` (`../lib/forge-std/src/Test.sol`), by the
+  path after that directory.
+
+### Added
+
+- **Solidity: Yul functions.** A function defined in an `assembly` block is a
+  callable (`C.f.dbl`), and calls of it in that block are edges.
+- **Solidity: functions as values.** `apply(square)`, `cb = square` and
+  `X.f.selector` are references, so `--dead-code` no longer lists those
+  functions and `--reference-edges` draws them.
+
+### Performance
+
+PERFORMANCE_TBD
+
+### Compatibility
+
+- Clojure graphs grow: 1.1 to 2.7 times the edges on the Clojure
+  applications measured, and a node for each test. Calls inside a test start
+  at the test, not at the function they were attributed to before, and a
+  `letfn` function inside a test is named under it (`ns/test.f`), so its id
+  changes.
+- Calls from `.cljc` files to a function with a Clojure and a ClojureScript
+  definition are `medium` with two targets, where they were `high` with one.
+- **The default graph changes for Zig.** Many edges go from `medium` to
+  `high`, guesses fanned out over same-named functions become one edge, and
+  guesses for calls on `std` values are gone. Node ids do not change; a few
+  functions written inside a builtin's arguments are new nodes. Other
+  languages are not affected.
+- The default Solidity graph changes. On three repositories: OpenZeppelin
+  18,752 → 16,423 edges (mostly overload sets narrowed to the overload meant),
+  with calls that have an edge up from 4,027 to 4,471 and `high` ones from
+  2,413 to 4,352; a Chainlink-based app 3,917 → 4,003 edges, `high` calls 903
+  → 1,505. Some calls in a file whose import path is wrong move from `high` to
+  `medium`.
+- The constructor of a pre-0.5 contract is named `C.constructor`, not `C.C`,
+  so its node id changes. Yul functions are new nodes. Pre-0.5 functions with
+  no visibility gain a `solidity-public` entry.
+
 ## [0.22.9] - 2026-12-26
 
 Bug fixes for Perl, R and Julia, the ninth of the patch releases that take one
