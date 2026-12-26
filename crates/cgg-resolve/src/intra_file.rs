@@ -2836,6 +2836,16 @@ pub fn link_file_in(
                 want.is_some_and(|w| w == zig_innermost(facts, d.start_byte, d.end_byte))
             });
         }
+        // `.init(1)` is one of the type its place expects, which the
+        // cross-file resolver reads; where that is not written, the file's
+        // one `init` is a guess.
+        if facts.language == "zig" && rh.is_empty() && rref.dot_call {
+            if facts.zig_receiver(rref).is_some_and(|t| !t.is_empty()) {
+                candidates.clear();
+            } else {
+                named_for_module = true;
+            }
+        }
         if rust_path || facts.language == "zig" {
             // Settled above.
         } else if is_self {

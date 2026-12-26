@@ -202,6 +202,21 @@ fn a_decl_literal_is_the_declared_type_s() {
 }
 
 #[test]
+fn a_decl_literal_of_no_known_type_is_a_guess() {
+    let all = edges(&[(
+        "a.zig",
+        "const std = @import(\"std\");\n\
+         const A = struct { fn init(x: u8) A { _ = x; return .{}; } };\n\
+         fn typed() void { const a: A = .init(1); _ = a; }\n\
+         fn outside() void { const m: std.Thread.Mutex = .init(1); _ = m; }\n\
+         fn unknown(x: anytype) void { x.f = .init(2); }\n",
+    )]);
+    assert_eq!(of(&all, "typed"), ["A.init:2 high"]);
+    assert!(of(&all, "outside").is_empty(), "{all:?}");
+    assert_eq!(of(&all, "unknown"), ["A.init:2 medium"]);
+}
+
+#[test]
 fn a_function_handed_a_type_returns_it() {
     let make = "fn make(n: u8, comptime T: type) !*T { _ = n; return error.No; }\n\
                 const P = struct { fn pick(p: *P, T: type) T { _ = p; return undefined; } };\n";
