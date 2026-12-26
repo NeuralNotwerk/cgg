@@ -495,3 +495,34 @@ in {
         &["a.nix:5 -> a.nix:3 my.f high"],
     );
 }
+
+/// A function is reached by the attribute that holds it, not only by the
+/// name it was bound to.
+#[test]
+fn a_function_is_known_by_the_attributes_that_hold_it() {
+    edges(
+        &[
+            (
+                "stubs.nix",
+                "{ lib, ... }:
+let
+  make = x: x;
+  private = x: x;
+in {
+  lib.test.mkStub = make;
+}
+",
+            ),
+            (
+                "use.nix",
+                "{ config, ... }: {
+  a = config.lib.test.mkStub 1;
+  b = config.lib.test.private 1;
+  c = config.lib.other.mkStub 1;
+}
+",
+            ),
+        ],
+        &["use.nix:2 -> stubs.nix:3 make medium"],
+    );
+}

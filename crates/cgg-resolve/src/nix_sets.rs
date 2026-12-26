@@ -588,7 +588,7 @@ impl<'a> Tree<'a> {
             NixExpr::Param(l, _) | NixExpr::Formal(l, _) => {
                 if let NixExpr::Lambda { def, body, curried } = self.at(fi, *l) {
                     let files = def.is_some() && *def == own.file && !curried;
-                    if !files && own.qualified.contains_key(written.as_str())
+                    if !files && own.simple.contains(r.name.as_str())
                         || *curried && self.has(fi, *body, &r.name)
                     {
                         return nothing();
