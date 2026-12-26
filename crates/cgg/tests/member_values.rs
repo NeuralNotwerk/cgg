@@ -152,7 +152,9 @@ class A extends Base {
   void r5() { void hook() {} hook(); }
 }
 enum E { a; final Cb hook = plain; void e() { hook(); } }
-mixin M { late Cb hook; void m() { hook(); } }",
+mixin M { late Cb hook; void m() { hook(); } }
+extension X on A { static Cb td = plain; void x() { td(); } }
+extension type T(Cb hook) { void t() { hook(); } }",
             ),
         ],
         &[

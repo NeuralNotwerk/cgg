@@ -27,6 +27,12 @@ pub(crate) fn record(
     if lang == "csharp" {
         out.primary_parameters(node);
     }
+    // Dart: `extension type Id(Cb raw)`.
+    if let Some(p) = node.child_by_field_name("representation")
+        && let Some(name) = p.child_by_field_name("name")
+    {
+        out.push(name, p, "", false);
+    }
     if let Some(body) = node.child_by_field_name("body") {
         let mut c = body.walk();
         for m in body.named_children(&mut c) {
