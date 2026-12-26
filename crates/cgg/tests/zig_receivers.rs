@@ -236,6 +236,14 @@ fn a_decl_literal_of_no_known_type_is_a_guess() {
     assert_eq!(of(&all, "typed"), ["A.init:2 high"]);
     assert!(of(&all, "outside").is_empty(), "{all:?}");
     assert_eq!(of(&all, "unknown"), ["A.init:2 medium"]);
+    // The element of a tuple in a list is not of the list's type.
+    let all = edges(&[(
+        "a.zig",
+        "const Op = struct { x: u8, fn ui(x: u8) Op { return .{ .x = x }; } };\n\
+         const Inst = struct { u8, Op };\n\
+         fn run() void { const l: []const Inst = &.{ .{ 1, .ui(2) } }; _ = l; }\n",
+    )]);
+    assert_eq!(of(&all, "run"), ["Op.ui:1 medium"]);
 }
 
 #[test]

@@ -1628,7 +1628,17 @@ impl<'a> ZigWalker<'a> {
         let fields: Vec<Node> = list.named_children(&mut list.walk()).collect();
         for f in fields {
             if f.kind() != "assignment_expression" {
-                self.expect(f, ty);
+                // `.{ .{ a, .init(1) } }`: a list of tuples, or of arrays.
+                let list = (f.kind() == "anonymous_struct_initializer")
+                    .then(|| f.named_child(0))
+                    .flatten();
+                let mixed = list.is_some_and(|l| {
+                    l.named_children(&mut l.walk())
+                        .any(|c| !matches!(c.kind(), "assignment_expression" | "comment"))
+                });
+                if !mixed {
+                    self.expect(f, ty);
+                }
                 continue;
             }
             if let Some(l) = f.child_by_field_name("left")
