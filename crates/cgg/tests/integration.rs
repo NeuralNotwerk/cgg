@@ -45,6 +45,7 @@ pub mod cmake_calls;
 pub mod confidence;
 pub mod cpp_classes;
 pub mod cpp_scopes;
+pub mod cpp_visibility;
 pub mod cs_accessors;
 pub mod cs_project_usings;
 pub mod cs_scopes;

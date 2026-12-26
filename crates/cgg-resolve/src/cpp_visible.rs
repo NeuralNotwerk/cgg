@@ -17,8 +17,8 @@ use crate::modules::FileModules;
 
 /// A definition no other file can name.
 struct Private {
-    /// The class it is a member of, when that has a base: an object of it
-    /// can reach another file as an object of the base.
+    /// The class it is a member of, when a base of that has the member too:
+    /// an object of it can reach another file as an object of the base.
     derived: Option<String>,
     /// A function that is no member.
     free: bool,
@@ -70,6 +70,61 @@ fn is_source_file(path: &std::path::Path) -> bool {
 fn says_static(signature: &str) -> bool {
     let head = signature.split('(').next().unwrap_or(signature);
     head.split_whitespace().any(|w| w == "static")
+}
+
+/// What the bases of the tree's C++ classes declare, by bare class name.
+struct Bases<'a> {
+    of: HashMap<&'a str, Vec<&'a str>>,
+    members: HashSet<(&'a str, &'a str)>,
+}
+
+impl<'a> Bases<'a> {
+    fn of(facts: &'a [FileFacts]) -> Self {
+        let mut out = Self {
+            of: HashMap::new(),
+            members: HashSet::new(),
+        };
+        for f in facts.iter().filter(|f| f.language == "cpp") {
+            for c in &f.classes {
+                let bases = out
+                    .of
+                    .entry(crate::cross_file::cpp_class_name(&c.class_qn))
+                    .or_default();
+                bases.extend(
+                    c.base_types
+                        .iter()
+                        .map(|b| crate::cross_file::cpp_class_name(b)),
+                );
+            }
+            for d in &f.definitions {
+                if let Some(s) = scope_of(&d.qualified_name) {
+                    let class = crate::cross_file::cpp_class_name(s);
+                    out.members.insert((class, d.simple_name.as_str()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether a base of `class`, near or far, declares `method`, or lies
+    /// outside the tree and may.
+    fn may_declare(&self, class: &str, method: &str) -> bool {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut open: Vec<&str> = self.of.get(class).cloned().unwrap_or_default();
+        while let Some(base) = open.pop() {
+            if !seen.insert(base) {
+                continue;
+            }
+            let Some(next) = self.of.get(base) else {
+                return true;
+            };
+            if self.members.contains(&(base, method)) {
+                return true;
+            }
+            open.extend(next);
+        }
+        false
+    }
 }
 
 impl CppVisibility {
@@ -125,6 +180,8 @@ impl CppVisibility {
             out.declared.push((files.clone(), paths_of_name[name] == 1));
         }
 
+        let bases = Bases::of(facts);
+
         // Members written outside their class, in a file that does not
         // declare it: `(callable, class, file)`.
         let mut apart: Vec<(CallableId, usize, FileId)> = Vec::new();
@@ -152,7 +209,9 @@ impl CppVisibility {
                         let derived = declared_here
                             .filter(|has_base| **has_base)
                             .and(class.as_deref())
-                            .map(|c| last_segment(c).to_string());
+                            .map(last_segment)
+                            .filter(|c| bases.may_declare(c, &d.simple_name))
+                            .map(str::to_string);
                         if let Some(c) = id(f, i) {
                             out.private.insert(
                                 c,

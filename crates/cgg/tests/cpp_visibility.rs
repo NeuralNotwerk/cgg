@@ -1,0 +1,319 @@
+//! Which file's definition a C-family call reaches when several files, none
+//! linked with the others, define one name: the calling file's own, then one
+//! its includes reach, then a guess among those another file could name.
+
+use assert_cmd::cargo::cargo_bin_cmd;
+use serde_json::Value;
+use tempfile::TempDir;
+
+/// `caller:line -> callee@file confidence`, sorted, each once; entry nodes
+/// off.
+fn edges(files: &[(&str, &str)]) -> Vec<String> {
+    let dir = TempDir::new().unwrap();
+    for (name, src) in files {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, src).unwrap();
+    }
+    let out = cargo_bin_cmd!("cgg")
+        .args(["-t", "json", "--no-entry-nodes", "."])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let g: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let node = |id: &Value| &g["callables"][id.as_str().unwrap()];
+    let mut v: Vec<String> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let dst = node(&e["dst"]);
+            let path = g["files"][dst["file"].to_string().trim_matches('"')]["path"]
+                .as_str()
+                .unwrap()
+                .trim_start_matches("./")
+                .to_string();
+            format!(
+                "{}:{} -> {}@{path} {}",
+                node(&e["src"])["simple_name"].as_str().unwrap(),
+                e["site_line"],
+                dst["qualified_name"].as_str().unwrap(),
+                e["confidence"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// A `static` function, a class written in a source file and an unnamed
+/// namespace are their own file's: a call elsewhere that names none of its
+/// own gets no edge, in C, C++, CUDA, HIP and Objective-C++.
+#[test]
+fn a_source_file_keeps_its_internal_names() {
+    for ext in ["cpp", "cu", "hip", "cc"] {
+        let (x, y) = (format!("a/x.{ext}"), format!("b/y.{ext}"));
+        let got = edges(&[
+            (
+                x.as_str(),
+                "void one(Ext& e) { helper(1); e.take(); }\nvoid two() { launch(2); }\n",
+            ),
+            (
+                y.as_str(),
+                "static int helper(int a) { return a; }\n\
+                 struct Dev { void take() {} };\n\
+                 namespace { void launch(int) {} }\n\
+                 void own(Dev& d) { helper(1); d.take(); launch(2); }\n",
+            ),
+        ]);
+        assert_eq!(
+            got,
+            [
+                format!("own:4 -> (anonymous)::launch@{y} high"),
+                format!("own:4 -> Dev::take@{y} high"),
+                format!("own:4 -> helper@{y} high"),
+            ],
+            "{ext}"
+        );
+    }
+    let bound = "static int helper(int a) { return a; }\n";
+    let c = "void one() { helper(1); }\n";
+    let m = "@implementation A\n- (void)go { helper(1); }\n@end\n";
+    for (caller, src) in [("a/x.c", c), ("a/x.m", m), ("a/x.mm", m)] {
+        assert!(edges(&[(caller, src), ("b/y.mm", bound), ("b/z.c", bound)]).is_empty());
+    }
+}
+
+/// A header's `static` function is every includer's, a source file another
+/// one includes is part of it, and an external function may be anyone's.
+#[test]
+fn what_another_file_can_name_stays_a_target() {
+    assert_eq!(
+        edges(&[
+            ("a/u.h", "static inline int half(int a) { return a / 2; }\n"),
+            (
+                "a/part.cpp",
+                "static int quarter(int a) { return a / 4; }\n"
+            ),
+            (
+                "a/x.cpp",
+                "#include \"u.h\"\n#include \"part.cpp\"\nint go() { return half(4) + quarter(4) + shared(1); }\n",
+            ),
+            ("b/z.cpp", "int shared(int a) { return a; }\n"),
+        ]),
+        [
+            "go:3 -> half@a/u.h high",
+            "go:3 -> quarter@a/part.cpp high",
+            "go:3 -> shared@b/z.cpp medium",
+        ]
+    );
+}
+
+/// `ops->close(f)` in C calls what the field holds, often a `static`
+/// function of its name; a class of a source file is reached through the
+/// base another file knows.
+#[test]
+fn an_internal_definition_is_reached_through_a_pointer() {
+    assert_eq!(
+        edges(&[
+            ("ops.h", "struct ops { int (*shut)(int); };\n"),
+            (
+                "a.c",
+                "#include \"ops.h\"\nint go(struct ops *o) { return o->shut(1); }\n",
+            ),
+            (
+                "b.c",
+                "#include \"ops.h\"\nstatic int shut(int f) { return f; }\nstruct ops all = { shut };\n",
+            ),
+        ]),
+        ["go:2 -> shut@b.c medium"]
+    );
+    assert_eq!(
+        edges(&[
+            ("i.h", "struct Shape { virtual void draw() = 0; };\n"),
+            (
+                "round.cpp",
+                "#include \"i.h\"\nstruct Round : Shape { void draw() override {} };\n",
+            ),
+            ("go.cpp", "#include \"i.h\"\nvoid go(std::unique_ptr<Shape> p) { auto q = p.get(); q->draw(); }\n"),
+        ])
+        .iter()
+        .filter(|e| e.contains("Round::draw"))
+        .count(),
+        1
+    );
+}
+
+/// A class of a source file is reached through its base for what the base
+/// declares, not for a member of its own.
+#[test]
+fn a_member_no_base_declares_stays_in_its_file() {
+    let own = |n: u8| {
+        format!(
+            "#include \"b.h\"\nnamespace {{ struct R{n} : R {{ void move(int) override {{}} int take() {{ return 0; }} }}; }}\n"
+        )
+    };
+    let (one, two) = (own(1), own(2));
+    let got = edges(&[
+        (
+            "b.h",
+            "struct R { virtual void move(int) = 0; };\n\
+             struct Path { Path& move(int); int take(); };\n",
+        ),
+        (
+            "b.cc",
+            "#include \"b.h\"\nPath& Path::move(int) { return *this; }\nint Path::take() { return 1; }\n",
+        ),
+        ("r1.cc", &one),
+        ("r2.cc", &two),
+        (
+            "x.cc",
+            "#include \"b.h\"\nint go() { Path p; return p.move(1).move(2).take(); }\n",
+        ),
+    ]);
+    let take: Vec<_> = got.iter().filter(|e| e.contains("::take@")).collect();
+    assert_eq!(take, ["go:2 -> Path::take@b.cc medium"]);
+}
+
+/// A prototype in a header is the function another file defines, whatever
+/// `static` functions share the name.
+#[test]
+fn a_prototype_is_not_a_static_functions() {
+    assert_eq!(
+        edges(&[
+            ("clock.h", "long now(void);\n"),
+            (
+                "clock.c",
+                "#include \"clock.h\"\nlong now(void) { return 1; }\n"
+            ),
+            ("cli.c", "static long now(void) { return 3; }\n"),
+            (
+                "run.c",
+                "#include \"clock.h\"\nlong run(void) { return now(); }\n"
+            ),
+        ]),
+        ["run:2 -> now@clock.c high"]
+    );
+}
+
+/// One header kept in two directories: a file has the copy it includes,
+/// the bodies beside that copy, and its functions. A file that includes
+/// neither may have either.
+#[test]
+fn a_copied_header_is_the_one_included() {
+    let h = "#pragma once\nstruct S { void in() {} void out(); };\nnamespace st { inline int parse(const char* s) { return 0; } }\n";
+    let body = "#include \"s.h\"\nvoid S::out() {}\n";
+    let x = "#include \"s.h\"\nvoid go(S& s) { s.in(); s.out(); st::parse(\"\"); }\n";
+    let got = edges(&[
+        ("a/s.h", h),
+        ("a/s.cpp", body),
+        ("a/x.cpp", x),
+        ("b/s.h", h),
+        ("b/s.cpp", body),
+        ("b/y.cpp", x),
+        ("c/z.cpp", "struct S;\nvoid far(S& s) { s.in(); }\n"),
+    ]);
+    assert_eq!(
+        got,
+        [
+            "far:2 -> S::in@a/s.h medium",
+            "far:2 -> S::in@b/s.h medium",
+            "go:2 -> S::in@a/s.h high",
+            "go:2 -> S::in@b/s.h high",
+            "go:2 -> S::out@a/s.cpp high",
+            "go:2 -> S::out@b/s.cpp high",
+            "go:2 -> st::parse@a/s.h high",
+            "go:2 -> st::parse@b/s.h high",
+        ]
+    );
+}
+
+/// A member of one class with a body per platform: either may be built.
+#[test]
+fn a_member_with_two_bodies_keeps_both() {
+    let own = "#include \"loop.h\"\nnamespace fml { int Loop::Create() { return 1; } }\n";
+    let far =
+        "#include \"../loop.h\"\nnamespace fml { int Loop::Create() { return 2; } }\n";
+    assert_eq!(
+        edges(&[
+            (
+                "fml/loop.h",
+                "namespace fml { struct Loop { static int Create(); }; }\n"
+            ),
+            ("fml/loop.cc", own),
+            ("fml/darwin/loop.cc", far),
+            (
+                "app/x.cc",
+                "#include \"../fml/loop.h\"\nint go() { return fml::Loop::Create(); }\n"
+            ),
+        ]),
+        [
+            "go:2 -> fml::Loop::Create@fml/darwin/loop.cc medium",
+            "go:2 -> fml::Loop::Create@fml/loop.cc medium",
+        ]
+    );
+}
+
+/// `T` in a template is whatever it is given, not a class the tree calls
+/// `T`; outside the template it is that class.
+#[test]
+fn a_template_parameter_is_not_the_class_of_its_name() {
+    assert_eq!(
+        edges(&[(
+            "a.cpp",
+            "struct T { void run() {} };\n\
+             void real(T& t) { t.run(); }\n\
+             template <class T> void call(T& t) { t.run(); }\n\
+             void after(T& t) { t.run(); }\n",
+        )]),
+        [
+            "after:4 -> T::run@a.cpp high",
+            "call:3 -> T::run@a.cpp medium",
+            "real:2 -> T::run@a.cpp high",
+        ]
+    );
+}
+
+/// `using Dev = dev;` names the class `dev`, `buf<int> b(q, N);` declares a
+/// variable, and `extern "C++"` may stand in front of a template. An alias
+/// of a scalar or of a class elsewhere names no class, and a field that
+/// shares an alias's name is a value.
+#[test]
+fn lower_case_classes_are_typed_through_aliases_and_constructions() {
+    assert_eq!(
+        edges(&[
+            (
+                "a.cpp",
+                "struct dev { void take() {} };\n\
+                 template <class T> struct buf { buf(int, int); void up() {} };\n\
+                 struct Up { void take() {} void up() {} };\n\
+                 using Dev = dev;\n\
+                 void one(Dev* d) { d->take(); }\n\
+                 void two(int q, int n) { buf<int> b(q, n); b.up(); }\n\
+                 extern \"C++\" template <class F> static void launch(F f) { f(); }\n\
+                 void three() { launch([] {}); }\n",
+            ),
+            (
+                "b.cpp",
+                "struct node { void size() {} };\n\
+                 struct Uses { using Graph = node; };\n",
+            ),
+            (
+                "c.cpp",
+                "struct Preset { void size() {} };\n\
+                 struct Expand { Preset Graph; void go() { Graph.size(); } };\n",
+            ),
+        ])
+        .into_iter()
+        .filter(|e| !e.contains("buf::buf"))
+        .collect::<Vec<_>>(),
+        [
+            "go:2 -> Preset::size@c.cpp high",
+            "one:5 -> dev::take@a.cpp high",
+            "three:8 -> launch@a.cpp high",
+            "two:6 -> buf::up@a.cpp high",
+        ]
+    );
+}
