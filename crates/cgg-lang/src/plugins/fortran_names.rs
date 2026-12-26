@@ -18,6 +18,8 @@ pub(super) struct Names<'a> {
     /// Record names written as values, which only `--reference-edges` and
     /// `--dead-code` read ([`crate::ExtractCtx::reference_sites`]).
     values: bool,
+    /// The left side of the assignment being read, by node id.
+    stored: usize,
 }
 
 fn children<'t>(n: Node<'t>) -> Vec<Node<'t>> {
@@ -72,6 +74,7 @@ impl<'a> Names<'a> {
             cur: 0,
             in_type: false,
             values,
+            stored: 0,
         }
     }
 
@@ -1091,11 +1094,7 @@ impl<'a> Names<'a> {
             FortranSiteKind::Call
         } else {
             // `a(i) = 1` stores an element.
-            let stored = node.parent().is_some_and(|p| {
-                p.kind() == "assignment_statement"
-                    && p.child_by_field_name("left") == Some(node)
-            });
-            if stored {
+            if self.stored == node.id() {
                 if let [one] = path.as_slice() {
                     let name = one.name.clone();
                     self.scope().elements.push(name);
@@ -1110,10 +1109,15 @@ impl<'a> Names<'a> {
 
     /// `p => f`: `f` is a value.
     pub(super) fn pointer_assignment(&mut self, node: Node) {
-        let target = children(node).into_iter().next_back();
-        if let Some(t) = target.filter(|_| {
-            node.parent().is_none_or(|p| p.kind() != "selector")
-                && node.named_child_count() > 1
+        let count = node.named_child_count();
+        if !self.values || count < 2 {
+            return;
+        }
+        let target = node.named_child(count as u32 - 1);
+        if let Some(t) = target.filter(|t| {
+            // `associate (p => f)` is an association, read with its block.
+            t.kind() == "identifier"
+                && node.parent().is_none_or(|p| p.kind() != "selector")
         }) {
             self.value_site(t);
         }
@@ -1129,19 +1133,9 @@ impl<'a> Names<'a> {
             node.child_by_field_name("right")
                 .or_else(|| node.child_by_field_name("argument")),
         );
-        let written = if assignment {
-            "=".to_string()
-        } else {
-            let mut c = node.walk();
-            let op = node.child_by_field_name("operator").or_else(|| {
-                node.children(&mut c)
-                    .find(|k| !k.is_named() && !matches!(k.kind(), "(" | ")" | "&"))
-            });
-            match op {
-                Some(o) => operator_name(o.utf8_text(self.source).unwrap_or("")),
-                None => return,
-            }
-        };
+        if assignment {
+            self.stored = left.map_or(0, |l| l.id());
+        }
         let defined = node
             .child_by_field_name("operator")
             .is_some_and(|o| o.kind() == "user_defined_operator");
@@ -1163,6 +1157,19 @@ impl<'a> Names<'a> {
                 return;
             }
         }
+        let written = if assignment {
+            "=".to_string()
+        } else {
+            let mut c = node.walk();
+            let op = node.child_by_field_name("operator").or_else(|| {
+                node.children(&mut c)
+                    .find(|k| !k.is_named() && !matches!(k.kind(), "(" | ")" | "&"))
+            });
+            match op {
+                Some(o) => operator_name(o.utf8_text(self.source).unwrap_or("")),
+                None => return,
+            }
+        };
         let args = [left, right]
             .into_iter()
             .flatten()

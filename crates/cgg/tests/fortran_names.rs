@@ -90,8 +90,8 @@ fn dead(files: &[(&str, &str)]) -> Vec<String> {
 fn a_type_bound_call_runs_the_binding_of_the_declared_type() {
     edges(
         &[(
-"a.f90",
-r"module m
+            "a.f90",
+            r"module m
 type :: a
 contains
  procedure :: go => go_a
@@ -131,15 +131,16 @@ subroutine u4(x)
 end subroutine
 end module
 ",
-),],
-&["a.f90:20 -> a.f90:12 m::go_a high",
-"a.f90:24 -> a.f90:12 m::go_a high",
-"a.f90:28 -> a.f90:12 m::go_a high",
-"a.f90:32 -> a.f90:18 m::go_b high",
-"a.f90:36 -> a.f90:18 m::go_b high",
-"a.f90:37 -> a.f90:15 m::base_a high",
-],
-);
+        )],
+        &[
+            "a.f90:20 -> a.f90:12 m::go_a high",
+            "a.f90:24 -> a.f90:12 m::go_a high",
+            "a.f90:28 -> a.f90:12 m::go_a high",
+            "a.f90:32 -> a.f90:18 m::go_b high",
+            "a.f90:36 -> a.f90:18 m::go_b high",
+            "a.f90:37 -> a.f90:15 m::base_a high",
+        ],
+    );
 }
 
 /// `generic :: set => …` in an extending type adds to the inherited name,
@@ -148,8 +149,8 @@ end module
 fn a_generic_binding_adds_to_the_one_it_inherits() {
     edges(
         &[(
-"a.f90",
-r"module m
+            "a.f90",
+            r"module m
 type :: a
 contains
  procedure :: s_int
@@ -187,12 +188,13 @@ subroutine u(x)
 end subroutine
 end module
 ",
-),],
-&["a.f90:33 -> a.f90:15 m::s_int high",
-"a.f90:34 -> a.f90:23 m::s_real_b high",
-"a.f90:35 -> a.f90:27 m::s_char high",
-],
-);
+        )],
+        &[
+            "a.f90:33 -> a.f90:15 m::s_int high",
+            "a.f90:34 -> a.f90:23 m::s_real_b high",
+            "a.f90:35 -> a.f90:27 m::s_char high",
+        ],
+    );
 }
 
 /// `pass(me)`, `nopass`, and a procedure component that holds a value.
@@ -200,8 +202,8 @@ end module
 fn the_passed_object_is_not_an_argument() {
     edges(
         &[(
-"a.f90",
-r"module m
+            "a.f90",
+            r"module m
 type :: a
  procedure(cb), pointer, nopass :: hook => null()
 contains
@@ -229,11 +231,12 @@ subroutine u(x)
 end subroutine
 end module
 ",
-),],
-&["a.f90:23 -> a.f90:13 m::put_a high",
-"a.f90:24 -> a.f90:17 m::make_a high",
-],
-);
+        )],
+        &[
+            "a.f90:23 -> a.f90:13 m::put_a high",
+            "a.f90:24 -> a.f90:17 m::make_a high",
+        ],
+    );
 }
 
 /// A `type is` branch sees the type it names, the code after it the
@@ -242,8 +245,8 @@ end module
 fn select_type_gives_the_type_of_its_branch() {
     edges(
         &[(
-"a.f90",
-r"module m
+            "a.f90",
+            r"module m
 type :: a
 contains
  procedure :: go => go_a
@@ -280,14 +283,15 @@ subroutine u(x)
 end subroutine
 end module
 ",
-),],
-&["a.f90:25 -> a.f90:18 m::extra high",
-"a.f90:27 -> a.f90:12 m::go_a high",
-"a.f90:31 -> a.f90:18 m::extra high",
-"a.f90:32 -> a.f90:15 m::go_b high",
-"a.f90:34 -> a.f90:12 m::go_a high",
-],
-);
+        )],
+        &[
+            "a.f90:25 -> a.f90:18 m::extra high",
+            "a.f90:27 -> a.f90:12 m::go_a high",
+            "a.f90:31 -> a.f90:18 m::extra high",
+            "a.f90:32 -> a.f90:15 m::go_b high",
+            "a.f90:34 -> a.f90:12 m::go_a high",
+        ],
+    );
 }
 
 /// A deferred binding reaches the types that implement it, at `medium`; a
@@ -296,8 +300,8 @@ end module
 fn a_deferred_binding_reaches_the_extending_types() {
     edges(
         &[(
-"a.f90",
-r"module m
+            "a.f90",
+            r"module m
 type, abstract :: shape
 contains
  procedure(area_i), deferred :: area
@@ -335,13 +339,14 @@ subroutine u(s)
 end subroutine
 end module
 ",
-),],
-&["a.f90:30 -> a.f90:22 m::sq_area medium",
-"a.f90:30 -> a.f90:25 m::ci_area medium",
-"a.f90:34 -> a.f90:22 m::sq_area high",
-"a.f90:35 -> a.f90:28 m::report high",
-],
-);
+        )],
+        &[
+            "a.f90:30 -> a.f90:22 m::sq_area medium",
+            "a.f90:30 -> a.f90:25 m::ci_area medium",
+            "a.f90:34 -> a.f90:22 m::sq_area high",
+            "a.f90:35 -> a.f90:28 m::report high",
+        ],
+    );
 }
 
 /// By the rank of an element and of a section; a vector subscript is not
@@ -350,8 +355,8 @@ end module
 fn a_generic_name_is_narrowed_by_rank() {
     edges(
         &[(
-"a.f90",
-r"module m
+            "a.f90",
+            r"module m
 interface f
  module procedure f0, f1
 end interface
@@ -371,13 +376,14 @@ subroutine u
 end subroutine
 end module
 ",
-),],
-&["a.f90:15 -> a.f90:6 m::f0 medium",
-"a.f90:15 -> a.f90:9 m::f1 medium",
-"a.f90:16 -> a.f90:6 m::f0 high",
-"a.f90:17 -> a.f90:9 m::f1 high",
-],
-);
+        )],
+        &[
+            "a.f90:15 -> a.f90:6 m::f0 medium",
+            "a.f90:15 -> a.f90:9 m::f1 medium",
+            "a.f90:16 -> a.f90:6 m::f0 high",
+            "a.f90:17 -> a.f90:9 m::f1 high",
+        ],
+    );
 }
 
 /// A generic name is narrowed by keyword and type.
@@ -385,8 +391,8 @@ end module
 fn a_generic_name_is_narrowed_by_keyword_and_type() {
     edges(
         &[(
-"a.f90",
-r"module m
+            "a.f90",
+            r"module m
 interface s
  module procedure s1, s2
 end interface
@@ -407,13 +413,14 @@ subroutine u
 end subroutine
 end module
 ",
-),],
-&["a.f90:15 -> a.f90:6 m::s1 high",
-"a.f90:16 -> a.f90:6 m::s1 high",
-"a.f90:17 -> a.f90:10 m::s2 high",
-"a.f90:18 -> a.f90:10 m::s2 high",
-],
-);
+        )],
+        &[
+            "a.f90:15 -> a.f90:6 m::s1 high",
+            "a.f90:16 -> a.f90:6 m::s1 high",
+            "a.f90:17 -> a.f90:10 m::s2 high",
+            "a.f90:18 -> a.f90:10 m::s2 high",
+        ],
+    );
 }
 
 /// A generic name collects the specifics of the modules it extends.
@@ -421,8 +428,8 @@ end module
 fn a_generic_name_collects_the_specifics_of_the_modules_it_extends() {
     edges(
         &[(
-"a.f90",
-r"module m1
+            "a.f90",
+            r"module m1
 interface show
  module procedure show_i
 end interface
@@ -447,11 +454,12 @@ call show(1)
 call show(1.0)
 end subroutine
 ",
-),],
-&["a.f90:22 -> a.f90:6 m1::show_i high",
-"a.f90:23 -> a.f90:16 m2::show_r high",
-],
-);
+        )],
+        &[
+            "a.f90:22 -> a.f90:6 m1::show_i high",
+            "a.f90:23 -> a.f90:16 m2::show_r high",
+        ],
+    );
 }
 
 /// `pt(1)` is the function; `pt(1.0, 2.0)` builds the type and calls
@@ -460,8 +468,8 @@ end subroutine
 fn a_constructor_generic_takes_only_what_its_function_takes() {
     edges(
         &[(
-"a.f90",
-r"module m
+            "a.f90",
+            r"module m
 type :: pt
  real :: x, y
 end type
@@ -479,10 +487,9 @@ subroutine u
 end subroutine
 end module
 ",
-),],
-&["a.f90:14 -> a.f90:9 m::pt_from_int high",
-],
-);
+        )],
+        &["a.f90:14 -> a.f90:9 m::pt_from_int high"],
+    );
 }
 
 /// Interfaces and type-bound generics; operands of the language's own
@@ -491,8 +498,8 @@ end module
 fn operators_run_the_procedure_that_takes_the_operands() {
     edges(
         &[(
-"a.f90",
-r"module m
+            "a.f90",
+            r"module m
 type :: v
 contains
  procedure :: add
@@ -543,14 +550,15 @@ subroutine u(a, b)
 end subroutine
 end module
 ",
-),],
-&["a.f90:40 -> a.f90:19 m::add high",
-"a.f90:41 -> a.f90:23 m::assign_r high",
-"a.f90:42 -> a.f90:27 m::eq_v high",
-"a.f90:43 -> a.f90:30 m::not_v high",
-"a.f90:44 -> a.f90:33 m::cross high",
-],
-);
+        )],
+        &[
+            "a.f90:40 -> a.f90:19 m::add high",
+            "a.f90:41 -> a.f90:23 m::assign_r high",
+            "a.f90:42 -> a.f90:27 m::eq_v high",
+            "a.f90:43 -> a.f90:30 m::not_v high",
+            "a.f90:44 -> a.f90:33 m::cross high",
+        ],
+    );
 }
 
 /// Whole, `only:` and renamed; a module that holds the function of the
@@ -558,16 +566,18 @@ end module
 #[test]
 fn an_array_of_a_used_module_is_not_a_call() {
     edges(
-        &[(
-"a.f90",
-r"module data
+        &[
+            (
+                "a.f90",
+                r"module data
 real :: work(10)
 real, allocatable :: grid(:,:)
 end module
 ",
-),(
-"b.f90",
-r"module other
+            ),
+            (
+                "b.f90",
+                r"module other
 contains
 real function work(i)
 integer::i
@@ -579,9 +589,10 @@ grid=i
 end function
 end module other
 ",
-),(
-"c.f90",
-r"subroutine q()
+            ),
+            (
+                "c.f90",
+                r"subroutine q()
 use data
 real::x
 x=work(1)+grid(1,2)
@@ -600,10 +611,10 @@ use other
 print *, work(1)
 end subroutine
 ",
-),],
-&["c.f90:17 -> b.f90:3 other::work high",
-],
-);
+            ),
+        ],
+        &["c.f90:17 -> b.f90:3 other::work high"],
+    );
 }
 
 /// An array of the own module is not a call.
@@ -611,8 +622,8 @@ end subroutine
 fn an_array_of_the_own_module_is_not_a_call() {
     edges(
         &[(
-"a.f90",
-r"module m
+            "a.f90",
+            r"module m
 real :: table(10)
 real, allocatable :: w(:)
 real :: s
@@ -630,9 +641,9 @@ real function w(i)
 end function
 end module
 ",
-),],
-&[],
-);
+        )],
+        &[],
+    );
 }
 
 /// `type, public ::` under a default `private`: the type is known, so its
@@ -641,8 +652,8 @@ end module
 fn access_attributes_count_as_access_statements() {
     edges(
         &[(
-"a.f90",
-r"module v
+            "a.f90",
+            r"module v
 implicit none ; private
 type, public :: t1
  real, pointer :: s(:,:,:) => NULL()
@@ -677,102 +688,114 @@ call ck(tv%s)
 end subroutine
 end module
 ",
-),],
-&["a.f90:28 -> a.f90:18 ckm::ck3 high",
-"a.f90:32 -> a.f90:18 ckm::ck3 high",
-],
-);
+        )],
+        &[
+            "a.f90:28 -> a.f90:18 ckm::ck3 high",
+            "a.f90:32 -> a.f90:18 ckm::ck3 high",
+        ],
+    );
 }
 
 /// A private name is not imported.
 #[test]
 fn a_private_name_is_not_imported() {
     edges(
-        &[(
-"a.f90",
-r"module ma
+        &[
+            (
+                "a.f90",
+                r"module ma
 private :: hid
 contains
 subroutine hid()
 end subroutine
 end module
 ",
-),(
-"b.f90",
-r"module mb
+            ),
+            (
+                "b.f90",
+                r"module mb
 contains
 subroutine hid()
 end subroutine
 end module
 ",
-),(
-"c.f90",
-r"subroutine q()
+            ),
+            (
+                "c.f90",
+                r"subroutine q()
 use ma
 use mb
 call hid()
 end subroutine
 ",
-),],
-&["c.f90:4 -> b.f90:3 mb::hid high",
-],
-);
+            ),
+        ],
+        &["c.f90:4 -> b.f90:3 mb::hid high"],
+    );
 }
 
 /// A name is followed through re exports and renames.
 #[test]
 fn a_name_is_followed_through_re_exports_and_renames() {
     edges(
-        &[(
-"a.f90",
-r"module ma
+        &[
+            (
+                "a.f90",
+                r"module ma
 contains
 subroutine deep()
 end subroutine
 end module ma
 ",
-),(
-"b.f90",
-r"module mb
+            ),
+            (
+                "b.f90",
+                r"module mb
 use ma
 implicit none
 private
 public :: deep
 end module
 ",
-),(
-"c.f90",
-r"program p
+            ),
+            (
+                "c.f90",
+                r"program p
 use mb
 call deep()
 end program
 ",
-),(
-"d.f90",
-r"module mc
+            ),
+            (
+                "d.f90",
+                r"module mc
 use ma, only: shallow => deep
 end module
 ",
-),(
-"e.f90",
-r"subroutine q()
+            ),
+            (
+                "e.f90",
+                r"subroutine q()
 use mc
 call shallow()
 end subroutine
 ",
-),(
-"f.f90",
-r"subroutine q2()
+            ),
+            (
+                "f.f90",
+                r"subroutine q2()
 use mc, only: xx => shallow
 call xx()
 end subroutine
 ",
-),],
-&["c.f90:3 -> a.f90:3 ma::deep high",
-"e.f90:3 -> a.f90:3 ma::deep high",
-"f.f90:3 -> a.f90:3 ma::deep high",
-],
-);
+            ),
+        ],
+        &[
+            "c.f90:3 -> a.f90:3 ma::deep high",
+            "e.f90:3 -> a.f90:3 ma::deep high",
+            "f.f90:3 -> a.f90:3 ma::deep high",
+        ],
+    );
 }
 
 /// An interface body yields to the procedure.
@@ -780,8 +803,8 @@ end subroutine
 fn an_interface_body_yields_to_the_procedure() {
     edges(
         &[(
-"a.f90",
-r"module m
+            "a.f90",
+            r"module m
 interface
 real function g(x)
 real::x
@@ -802,10 +825,9 @@ real::x
 g=x
 end function
 ",
-),],
-&["a.f90:15 -> a.f90:17 g high",
-],
-);
+        )],
+        &["a.f90:15 -> a.f90:17 g high"],
+    );
 }
 
 /// The interface of a dummy is not the module procedure.
@@ -813,8 +835,8 @@ end function
 fn the_interface_of_a_dummy_is_not_the_module_procedure() {
     edges(
         &[(
-"a.f90",
-r"module m
+            "a.f90",
+            r"module m
 contains
 subroutine apply(f)
  interface
@@ -832,31 +854,33 @@ subroutine u
 end subroutine
 end module
 ",
-),],
-&["a.f90:15 -> a.f90:3 m::apply high",
-],
-);
+        )],
+        &["a.f90:15 -> a.f90:3 m::apply high"],
+    );
 }
 
 /// An external procedure is found in any file.
 #[test]
 fn an_external_procedure_is_found_in_any_file() {
     edges(
-        &[(
-"a.f90",
-r"subroutine q()
+        &[
+            (
+                "a.f90",
+                r"subroutine q()
 external :: work
 call work()
 end subroutine
 ",
-),(
-"b.f90",
-r"subroutine work()
+            ),
+            (
+                "b.f90",
+                r"subroutine work()
 end subroutine
 ",
-),(
-"c.f90",
-r"subroutine q2()
+            ),
+            (
+                "c.f90",
+                r"subroutine q2()
 real, external :: fun
 print *, fun(1.0)
 end subroutine
@@ -865,80 +889,92 @@ real::x
 fun=x
 end function
 ",
-),],
-&["a.f90:3 -> b.f90:1 work high",
-"c.f90:3 -> c.f90:5 fun high",
-],
-);
+            ),
+        ],
+        &[
+            "a.f90:3 -> b.f90:1 work high",
+            "c.f90:3 -> c.f90:5 fun high",
+        ],
+    );
 }
 
 /// A bare call reaches the external procedure of another file.
 #[test]
 fn a_bare_call_reaches_the_external_procedure_of_another_file() {
     edges(
-        &[(
-"a.f90",
-r"subroutine lib1()
+        &[
+            (
+                "a.f90",
+                r"subroutine lib1()
 end subroutine
 subroutine u()
 call lib1()
 end subroutine
 ",
-),(
-"b.f90",
-r"subroutine v()
+            ),
+            (
+                "b.f90",
+                r"subroutine v()
 call lib1()
 end subroutine
 block data bd
 common /x/ y
 end block data
 ",
-),],
-&["a.f90:4 -> a.f90:1 lib1 high",
-"b.f90:2 -> a.f90:1 lib1 high",
-],
-);
+            ),
+        ],
+        &[
+            "a.f90:4 -> a.f90:1 lib1 high",
+            "b.f90:2 -> a.f90:1 lib1 high",
+        ],
+    );
 }
 
 /// Module copies go to the nearest.
 #[test]
 fn module_copies_go_to_the_nearest() {
     edges(
-        &[(
-"p1/m.f90",
-r"module util
+        &[
+            (
+                "p1/m.f90",
+                r"module util
 contains
 subroutine go()
 end subroutine
 end module util
 ",
-),(
-"p1/main.f90",
-r"program a
+            ),
+            (
+                "p1/main.f90",
+                r"program a
 use util
 call go()
 end program
 ",
-),(
-"p2/m.f90",
-r"module util
+            ),
+            (
+                "p2/m.f90",
+                r"module util
 contains
 subroutine go()
 end subroutine
 end module util
 ",
-),(
-"p2/main.f90",
-r"program b
+            ),
+            (
+                "p2/main.f90",
+                r"program b
 use util
 call go()
 end program
 ",
-),],
-&["p1/main.f90:3 -> p1/m.f90:3 util::go medium",
-"p2/main.f90:3 -> p2/m.f90:3 util::go medium",
-],
-);
+            ),
+        ],
+        &[
+            "p1/main.f90:3 -> p1/m.f90:3 util::go medium",
+            "p2/main.f90:3 -> p2/m.f90:3 util::go medium",
+        ],
+    );
 }
 
 /// Interface bodies, `module procedure` bodies and a helper of the
@@ -946,9 +982,10 @@ end program
 #[test]
 fn a_submodule_procedure_is_its_modules() {
     edges(
-        &[(
-"a.f90",
-r"module pm
+        &[
+            (
+                "a.f90",
+                r"module pm
 interface
 module subroutine work(x)
 real::x
@@ -959,9 +996,10 @@ end function
 end interface
 end module
 ",
-),(
-"b.f90",
-r"submodule (pm) impl
+            ),
+            (
+                "b.f90",
+                r"submodule (pm) impl
 contains
 module procedure work
 call helper()
@@ -974,21 +1012,24 @@ subroutine helper()
 end subroutine
 end submodule
 ",
-),(
-"c.f90",
-r"program p
+            ),
+            (
+                "c.f90",
+                r"program p
 use pm
 real::y
 call work(1.0)
 y=fw(2.0)
 end program
 ",
-),],
-&["b.f90:4 -> b.f90:10 pm::helper high",
-"c.f90:4 -> b.f90:3 pm::work high",
-"c.f90:5 -> b.f90:6 pm::fw high",
-],
-);
+            ),
+        ],
+        &[
+            "b.f90:4 -> b.f90:10 pm::helper high",
+            "c.f90:4 -> b.f90:3 pm::work high",
+            "c.f90:5 -> b.f90:6 pm::fw high",
+        ],
+    );
 }
 
 /// A submodule of a submodule sees its parents helpers.
@@ -996,8 +1037,8 @@ end program
 fn a_submodule_of_a_submodule_sees_its_parents_helpers() {
     edges(
         &[(
-"a.f90",
-r"module p
+            "a.f90",
+            r"module p
 interface
  module subroutine a
  end subroutine
@@ -1021,21 +1062,23 @@ module subroutine b
 end subroutine
 end submodule
 ",
-),],
-&["a.f90:12 -> a.f90:15 p::helper high",
-"a.f90:13 -> a.f90:20 p::b high",
-"a.f90:21 -> a.f90:15 p::helper high",
-],
-);
+        )],
+        &[
+            "a.f90:12 -> a.f90:15 p::helper high",
+            "a.f90:13 -> a.f90:20 p::b high",
+            "a.f90:21 -> a.f90:15 p::helper high",
+        ],
+    );
 }
 
 /// The one of its name in the module is everybody else's.
 #[test]
 fn an_internal_procedure_belongs_to_its_host() {
     edges(
-        &[(
-"a.f90",
-r"module m
+        &[
+            (
+                "a.f90",
+                r"module m
 contains
 subroutine help()
 end subroutine
@@ -1057,22 +1100,25 @@ end subroutine
 end subroutine
 end module m
 ",
-),(
-"b.f90",
-r"subroutine outer()
+            ),
+            (
+                "b.f90",
+                r"subroutine outer()
 use m
 call help()
 call only_in_c()
 end subroutine
 ",
-),],
-&["a.f90:12 -> a.f90:3 m::help high",
-"a.f90:15 -> a.f90:17 m::only_in_c high",
-"a.f90:18 -> a.f90:3 m::help high",
-"a.f90:6 -> a.f90:8 m::help high",
-"b.f90:3 -> a.f90:3 m::help high",
-],
-);
+            ),
+        ],
+        &[
+            "a.f90:12 -> a.f90:3 m::help high",
+            "a.f90:15 -> a.f90:17 m::only_in_c high",
+            "a.f90:18 -> a.f90:3 m::help high",
+            "a.f90:6 -> a.f90:8 m::help high",
+            "b.f90:3 -> a.f90:3 m::help high",
+        ],
+    );
 }
 
 /// An entry is the procedure it is written in.
@@ -1080,8 +1126,8 @@ end subroutine
 fn an_entry_is_the_procedure_it_is_written_in() {
     edges(
         &[(
-"a.f90",
-r"module m
+            "a.f90",
+            r"module m
 contains
 subroutine main1()
 return
@@ -1092,10 +1138,9 @@ call alt()
 end subroutine
 end module m
 ",
-),],
-&["a.f90:8 -> a.f90:3 m::main1 high",
-],
-);
+        )],
+        &["a.f90:8 -> a.f90:3 m::main1 high"],
+    );
 }
 
 /// Both arms of an ifdef stay.
@@ -1103,8 +1148,8 @@ end module m
 fn both_arms_of_an_ifdef_stay() {
     edges(
         &[(
-"a.F90",
-r"module m
+            "a.F90",
+            r"module m
 contains
 #ifdef MPI
 subroutine go()
@@ -1122,13 +1167,14 @@ call go()
 end subroutine
 end module m
 ",
-),],
-&["a.F90:12 -> a.F90:4 m::go medium",
-"a.F90:12 -> a.F90:7 m::go medium",
-"a.F90:14 -> a.F90:4 m::go medium",
-"a.F90:14 -> a.F90:7 m::go medium",
-],
-);
+        )],
+        &[
+            "a.F90:12 -> a.F90:4 m::go medium",
+            "a.F90:12 -> a.F90:7 m::go medium",
+            "a.F90:14 -> a.F90:4 m::go medium",
+            "a.F90:14 -> a.F90:7 m::go medium",
+        ],
+    );
 }
 
 /// A scalar function calls itself; one that returns an array indexes it.
@@ -1136,8 +1182,8 @@ end module m
 fn a_functions_own_name_is_its_result() {
     edges(
         &[(
-"a.f90",
-r"module m
+            "a.f90",
+            r"module m
 contains
 recursive function fact(n) result(r)
  integer :: n, r
@@ -1155,21 +1201,23 @@ function vec(n)
 end function
 end module
 ",
-),],
-&["a.f90:5 -> a.f90:3 m::fact high",
-"a.f90:9 -> a.f90:7 m::fib high",
-"a.f90:9 -> a.f90:7 m::fib high",
-],
-);
+        )],
+        &[
+            "a.f90:5 -> a.f90:3 m::fact high",
+            "a.f90:9 -> a.f90:7 m::fib high",
+            "a.f90:9 -> a.f90:7 m::fib high",
+        ],
+    );
 }
 
 /// A bind c interface keeps its edges.
 #[test]
 fn a_bind_c_interface_keeps_its_edges() {
     edges(
-        &[(
-"a.f90",
-r#"module m
+        &[
+            (
+                "a.f90",
+                r#"module m
 use iso_c_binding
 interface
 subroutine cwork(x) bind(c,name="c_work")
@@ -1185,16 +1233,19 @@ subroutine fromc() bind(c,name="f_from_c")
 end subroutine
 end module
 "#,
-),(
-"b.c",
-r"void f_from_c(void);
+            ),
+            (
+                "b.c",
+                r"void f_from_c(void);
 void c_work(float x){ f_from_c(); }
 ",
-),],
-&["a.f90:11 -> a.f90:4 m::cwork high",
-"b.c:2 -> b.c:1 f_from_c high",
-],
-);
+            ),
+        ],
+        &[
+            "a.f90:11 -> a.f90:4 m::cwork high",
+            "b.c:2 -> b.c:1 f_from_c high",
+        ],
+    );
 }
 
 /// Passed as an argument, or the target of a procedure pointer: in use.
@@ -1202,8 +1253,8 @@ void c_work(float x){ f_from_c(); }
 #[test]
 fn a_procedure_used_as_a_value_is_not_dead() {
     let files = [(
-"a.f90",
-r"module m
+        "a.f90",
+        r"module m
 abstract interface
  real function fn(x)
  real :: x
@@ -1235,7 +1286,7 @@ subroutine u
 end subroutine
 end module
 ",
-)];
+    )];
     assert_eq!(dead(&files), ["m::u"]);
     edges(&files, &["a.f90:29 -> a.f90:18 m::app high"]);
     edges_with(
@@ -1254,9 +1305,10 @@ end module
 /// names is still reported.
 #[test]
 fn a_final_procedure_is_not_dead() {
-    assert_eq!(dead(&[(
-"a.f90",
-r"module m
+    assert_eq!(
+        dead(&[(
+            "a.f90",
+            r"module m
 type :: t
 contains
  final :: done, done_arr
@@ -1275,16 +1327,20 @@ subroutine unused
 end subroutine
 end module
 ",
-)]), ["m::unused"]);
+        )]),
+        ["m::unused"]
+    );
 }
 
 /// The bodies of a generic interface name its procedures, wherever those
 /// are written; an interface without a name says nothing about use.
 #[test]
 fn a_specific_of_a_generic_interface_is_not_dead() {
-    assert_eq!(dead(&[(
-"a.f90",
-r"module p
+    assert_eq!(
+        dead(&[
+            (
+                "a.f90",
+                r"module p
 interface run
  module function run_a(s) result(r)
   integer :: s, r
@@ -1305,9 +1361,10 @@ interface
 end interface
 end module
 ",
-),(
-"b.f90",
-r"submodule (p) c
+            ),
+            (
+                "b.f90",
+                r"submodule (p) c
 contains
 module function run_a(s) result(r)
   integer :: s, r
@@ -1322,16 +1379,20 @@ subroutine ext_a(i)
  integer :: i
 end subroutine
 ",
-)]), ["p::lone"]);
+            )
+        ]),
+        ["p::lone"]
+    );
 }
 
 /// A name an unknown module may supply is not another module's that the
 /// caller does not use.
 #[test]
 fn a_module_not_in_the_tree_leaves_the_call_open() {
-    edges(&[(
-"a.f90",
-r"module a
+    edges(
+        &[(
+            "a.f90",
+            r"module a
 contains
 subroutine work
 end subroutine
@@ -1345,5 +1406,7 @@ subroutine u
 end subroutine
 end module
 ",
-)], &[]);
+        )],
+        &[],
+    );
 }
