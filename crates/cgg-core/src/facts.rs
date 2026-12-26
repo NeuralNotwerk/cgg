@@ -2580,7 +2580,8 @@ pub struct TypeSpan {
     pub start_byte: u32,
     pub end_byte: u32,
     /// What declares it, where the language distinguishes (Scala
-    /// `class` / `trait` / `object`, `anon` for `new T { … }`).
+    /// `class` / `trait` / `object`, `anon` for `new T { … }`). Zig: the
+    /// function read off an unnamed struct (`f` of `struct { … }.f`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kind: String,
     /// Its supertypes as written (`QueryTest`, `catalyst.SQLHelper`).

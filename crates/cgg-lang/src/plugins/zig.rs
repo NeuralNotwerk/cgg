@@ -471,6 +471,7 @@ impl<'a> ZigWalker<'a> {
                     },
                     start_byte: node.start_byte() as u32,
                     end_byte: node.end_byte() as u32,
+                    kind: self.picked_member(node),
                     ..Default::default()
                 });
                 self.containers.push((path, node.start_byte() as u32));
@@ -820,6 +821,26 @@ impl<'a> ZigWalker<'a> {
             .rev()
             .find(|n| n.id() != name.id() && Some(n.id()) != ty)?;
         Some((self.text(*name).to_string(), *value))
+    }
+
+    /// `f` of `struct { fn f() … }.f`, empty for any other container.
+    fn picked_member(&self, container: Node) -> String {
+        let mut inner = container;
+        while let Some(up) = inner.parent() {
+            match up.kind() {
+                "parenthesized_expression" => inner = up,
+                "field_expression" => {
+                    return up
+                        .named_children(&mut up.walk())
+                        .last()
+                        .filter(|n| n.id() != inner.id() && n.kind() == "identifier")
+                        .map(|n| self.text(n).to_string())
+                        .unwrap_or_default();
+                }
+                _ => break,
+            }
+        }
+        String::new()
     }
 
     /// `const T = struct { … }` and `const Self = @This();` outside any

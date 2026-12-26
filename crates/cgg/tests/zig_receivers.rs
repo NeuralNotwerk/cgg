@@ -406,3 +406,49 @@ fn what_the_toolchain_and_std_call_is_no_dead_code() {
     let want = ["B.build", "S.jsonParse", "format", "panic"];
     assert_eq!(d, want.iter().map(|s| s.to_string()).collect());
 }
+
+/// The function of a struct written inside a function is no candidate for
+/// a bare call outside that struct.
+#[test]
+fn a_local_structs_function_is_not_in_scope_outside_it() {
+    let got = edges(&[(
+        "m.zig",
+        "fn size() u32 { return 1; }\n\
+         fn run() u32 { return size(); }\n\
+         fn other() u32 {\n\
+         const S = struct {\n\
+         fn size() u32 { return 2; }\n\
+         };\n\
+         return S.size();\n\
+         }\n",
+    )]);
+    assert_eq!(of(&got, "run"), ["size:1 high"]);
+    assert_eq!(of(&got, "other"), ["other.S.size:5 high"]);
+    // Read off the struct, the function is in scope where its constant is.
+    let got = edges(&[(
+        "m.zig",
+        "fn run() void {\n\
+         const go = (struct { fn go() void {} }).go;\n\
+         go();\n\
+         }\n\
+         fn other() void { go(); }\n\
+         const C = struct {\n\
+         const get = struct { fn get() void {} }.get;\n\
+         fn use() void { get(); }\n\
+         };\n",
+    )]);
+    assert_eq!(of(&got, "run"), ["run.go:2 high"]);
+    assert_eq!(of(&got, "other"), [""; 0]);
+    assert_eq!(of(&got, "C.use").len(), 1);
+    // A name of `std` is not the local struct's function.
+    let got = edges(&[(
+        "m.zig",
+        "const size = @import(\"std\").size;\n\
+         fn run() void {\n\
+         _ = size();\n\
+         const S = struct { fn size() u32 { return 2; } };\n\
+         _ = S;\n\
+         }\n",
+    )]);
+    assert_eq!(of(&got, "run"), [""; 0]);
+}
