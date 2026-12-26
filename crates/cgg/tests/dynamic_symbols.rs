@@ -447,3 +447,19 @@ fn a_koffi_prototype_names_its_function() {
         set(&["go -> a.c:one Medium"])
     );
 }
+
+/// A mock says nothing about which library the program is linked with.
+#[test]
+fn a_declaration_whose_only_definition_is_a_mock_is_no_certain_edge() {
+    let rust =
+        "extern \"C\" { fn hw_reset(a: i32); }\npub fn r() { unsafe { hw_reset(1); } }\n";
+    let mock = "void hw_reset(int a) {}\n";
+    assert_eq!(
+        foreign(&[("src/r.rs", rust), ("tests/mock.c", mock)], 5, &["c-abi"]),
+        set(&["hw_reset -> mock.c:hw_reset Medium"])
+    );
+    assert_eq!(
+        foreign(&[("src/r.rs", rust), ("src/hw.c", mock)], 5, &["c-abi"]),
+        set(&["hw_reset -> hw.c:hw_reset High"])
+    );
+}

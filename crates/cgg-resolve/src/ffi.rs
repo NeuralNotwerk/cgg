@@ -367,6 +367,7 @@ fn link_symbols(
         0 => 0,
         cap => cap.max(SYMBOL_FANOUT_CAP),
     };
+    let in_test = |f| graph.files.get(&f).is_some_and(|r| r.test_role.is_some());
     let mut drawn: HashSet<(CallableId, CallableId)> = HashSet::new();
     let mut dropped: HashSet<(Option<CallableId>, &str)> = HashSet::new();
     for u in &uses {
@@ -429,7 +430,12 @@ fn link_symbols(
                 || found
                     .iter()
                     .all(|id| path(id).is_some_and(|p| names_library(p, &stem))))
-            && found.iter().all(|&id| same_parameters(graph, u, id));
+            && found.iter().all(|&id| same_parameters(graph, u, id))
+            // A mock stands in for a library the tree does not hold.
+            && (in_test(u.file.file)
+                || !found
+                    .iter()
+                    .any(|id| graph.callables.get(id).is_some_and(|c| in_test(c.file))));
         let mut used = functions.declared.clone();
         let too_many = found.len() > bound && !certain;
         // A call through what a lookup just listed returned is no other gap.
