@@ -267,6 +267,47 @@ fn a_module_build_zig_names_leads_to_its_types() {
 }
 
 #[test]
+fn a_module_held_by_a_constant_is_imported_under_the_names_given() {
+    let root = |ty: &str| {
+        format!("pub const Dir = struct {{ pub fn {ty}(d: *Dir) void {{ _ = d; }} }};\n")
+    };
+    let files = |script: &str| {
+        let build = format!(
+            "const std = @import(\"std\");\n\
+             pub fn build(b: *std.Build) void {{\n{script}\n}}\n"
+        );
+        edges(&[
+            ("build.zig", &build),
+            ("src/fs.zig", &root("open")),
+            ("src/old.zig", &root("open")),
+            (
+                "src/main.zig",
+                "const compat = @import(\"compat\");\n\
+                 fn run(d: *compat.Dir) void { d.open(); }\n",
+            ),
+        ])
+    };
+    let new = "const m = b.createModule(.{\n    .root_source_file = b.path(\"src/fs.zig\"),\n});\n";
+    let of_fs = |all: &BTreeSet<String>| of(all, "run");
+    for used in [
+        "exe.root_module.addImport(\"compat\", m);",
+        "const i = &.{.{ .name = \"compat\", .module = m }}; _ = i;",
+    ] {
+        let all = files(&format!("{new}{used}"));
+        assert_eq!(of_fs(&all), ["Dir.open:1 high"], "{used}");
+    }
+    // A name given to two files is neither for certain.
+    let all = files(&format!(
+        "{new}const o = b.createModule(.{{ .root_source_file = b.path(\"src/old.zig\") }});\n\
+         x.addImport(\"compat\", m); y.addImport(\"compat\", o);"
+    ));
+    assert!(!of_fs(&all).iter().any(|e| e.ends_with("high")), "{all:?}");
+    // One from elsewhere is not the tree's.
+    let all = files(&format!("{new}x.addImport(\"compat\", dep.module(\"z\"));"));
+    assert!(!of_fs(&all).iter().any(|e| e.ends_with("high")), "{all:?}");
+}
+
+#[test]
 fn a_standard_library_value_s_method_is_not_the_tree_s() {
     let all = edges(&[(
         "a.zig",

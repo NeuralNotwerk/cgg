@@ -3533,7 +3533,11 @@ impl<'a> LibIndex<'a> {
                 [one] => Some(one),
                 _ => None,
             });
-        if let Some((_, _, root)) = nearest {
+        if let Some((dir, _, root)) = nearest {
+            // One script gives the name to two files: which is not known.
+            if declared.iter().any(|(d, _, r)| d == dir && r != root) {
+                return Target::Unknown;
+            }
             return match self.zig_by_path.get(root) {
                 Some(f) => Target::File(*f),
                 None => Target::Unknown,
