@@ -22,7 +22,7 @@ mod library_handles;
 pub mod spawn;
 
 /// Whether `needle` occurs in `hay`.
-fn memmem(hay: &[u8], needle: &[u8]) -> bool {
+pub(crate) fn memmem(hay: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() {
         return false;
     }

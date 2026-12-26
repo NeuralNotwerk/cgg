@@ -11,6 +11,8 @@
 //! * `napi` — `#[napi]`, `#[module_exports]`
 //! * `jni` — `@JNI`, `native` keyword in Java
 //! * `pinvoke` — `[DllImport]` in C#
+//! * `dynamic-symbol` — a symbol looked up by name in a loaded library
+//!   (Rust `lib.get(b"f")`) → the definitions with C linkage
 //! * `vhdl-foreign` — `attribute foreign` of a VHDL subprogram
 //! * `kv-python` — Kivy `.kv` `on_release: root.foo()` → Python methods
 
@@ -29,6 +31,8 @@ use crate::names::owner_from_qn;
 pub struct FfiOutput {
     pub edges: Vec<CallEdge>,
     pub unresolved: Vec<AuditUnresolvedCall>,
+    /// Functions named outside every callable, which have no edge.
+    pub top_level: Vec<crate::factories::TopLevelBinding>,
 }
 
 /// Detect FFI boundaries and emit cross-language edges.
@@ -222,6 +226,15 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
         &mut out,
     );
 
+    link_symbol_lookups(
+        by_file_idx,
+        facts,
+        &by_name,
+        &mut seen_ffi_edges,
+        fanout_cap,
+        &mut out,
+    );
+
     // --- Pass B: existing attribute-driven FFI ---------------------
 
     // For each callable with FFI attributes, find matching call sites
@@ -297,6 +310,191 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
         }
     }
 
+    out
+}
+
+/// A symbol looked up by a literal name in a library loaded at run time
+/// ([`FileFacts::symbol_lookups`]): an edge from the function holding the
+/// literal to every definition of the name with C linkage, one for each
+/// library that could be the one loaded. Never `high`: which library that
+/// is, the source does not say.
+fn link_symbol_lookups(
+    by_file_idx: &CallablesByFile<'_>,
+    facts: &[FileFacts],
+    by_name: &HashMap<&str, Vec<(CallableId, &str)>>,
+    seen: &mut HashSet<(CallableId, CallableId, u32)>,
+    fanout_cap: usize,
+    out: &mut FfiOutput,
+) {
+    let wanted: HashSet<&str> = facts
+        .iter()
+        .flat_map(|f| &f.symbol_lookups)
+        .map(|l| l.name.as_str())
+        .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let targets = c_linkage_functions(by_file_idx.graph, facts, by_name, &wanted);
+    for f in facts {
+        for l in &f.symbol_lookups {
+            let Some(functions) = targets.get(l.name.as_str()) else {
+                continue;
+            };
+            let found = &functions.defined;
+            let mut used = functions.declared.clone();
+            let src = enclosing_callable(by_file_idx, f, l.site_byte);
+            let too_many = found.len() > fanout_cap.max(1);
+            if too_many {
+                out.unresolved.push(AuditUnresolvedCall::new(
+                    src,
+                    f.file,
+                    l.site_line,
+                    l.site_byte,
+                    l.name.clone(),
+                    String::new(),
+                    UnresolvedReason::FanoutCapExceeded {
+                        candidates: found.len() as u32,
+                    },
+                ));
+            }
+            match src.filter(|_| !too_many) {
+                Some(src) => {
+                    for &dst in found {
+                        if dst != src && seen.insert((src, dst, l.site_byte)) {
+                            out.edges.push(CallEdge {
+                                src,
+                                dst,
+                                site_line: l.site_line,
+                                site_byte: l.site_byte,
+                                confidence: Confidence::Medium,
+                                via: Via::Ffi("dynamic-symbol".into()),
+                                resolver: ResolverId::new("ffi-linker"),
+                                weight: 1,
+                                uncertain: Some(Uncertainty::NameOnly),
+                            });
+                        }
+                    }
+                }
+                None => used.extend(found),
+            }
+            // No edge to draw, but each is used all the same: a prototype
+            // is the function its header declares, not another.
+            if !used.is_empty() {
+                out.top_level.push(crate::factories::TopLevelBinding {
+                    file: f.file,
+                    site_byte: l.site_byte,
+                    site_line: l.site_line,
+                    name: l.name.clone(),
+                    targets: used,
+                    confidence: Confidence::Medium,
+                    bound: true,
+                    exclusive: true,
+                });
+            }
+        }
+    }
+}
+
+/// The functions with C linkage that carry one name.
+#[derive(Default)]
+struct CFunctions {
+    defined: Vec<CallableId>,
+    /// Prototypes, which never take an edge.
+    declared: Vec<CallableId>,
+}
+
+/// What a loader finds under each of the `wanted` names, in the order of the
+/// files: functions of C, those C++ gives C linkage, and Rust's
+/// `#[no_mangle]` and `#[export_name]` ones. No macro, `static` function or
+/// class member.
+fn c_linkage_functions<'w>(
+    graph: &Graph,
+    facts: &[FileFacts],
+    by_name: &HashMap<&str, Vec<(CallableId, &str)>>,
+    wanted: &HashSet<&'w str>,
+) -> HashMap<&'w str, CFunctions> {
+    let mut out: HashMap<&str, CFunctions> = HashMap::new();
+    let linkage = || facts.iter().filter_map(|f| f.c_linkage.as_deref());
+    let declared: HashSet<&str> = linkage()
+        .flat_map(|l| &l.declared)
+        .map(String::as_str)
+        .collect();
+    let macros: HashSet<&str> = linkage()
+        .flat_map(|l| &l.macros)
+        .map(String::as_str)
+        .chain(["EXTERN_C"])
+        .collect();
+    for f in facts {
+        if !cgg_core::same_family(f.language.as_str(), "c") {
+            continue;
+        }
+        let cpp = f.language == "cpp" || f.path.extension().is_some_and(|e| e == "mm");
+        for d in &f.definitions {
+            let name = d.simple_name.as_str();
+            let Some(&name) = wanted.get(name) else {
+                continue;
+            };
+            let anonymous = d.qualified_name.contains("(anonymous)");
+            if d.class_member || anonymous {
+                continue;
+            }
+            // What is written before the name: `static int f(`.
+            let before = d.signature_hint.split('(').next().unwrap_or("");
+            let mut words = before.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+            if words.clone().any(|w| w == "static")
+                || before.trim_start().starts_with("#")
+                || before.contains(&format!("::{name}"))
+            {
+                continue;
+            }
+            let own = f
+                .c_linkage
+                .as_ref()
+                .is_some_and(|l| l.defined.contains(&d.start_byte));
+            if cpp
+                && !own
+                && !words.any(|w| macros.contains(w))
+                && !(d.qualified_name == name && declared.contains(name))
+            {
+                continue;
+            }
+            let id = by_name.get(name).into_iter().flatten().find(|(id, _)| {
+                graph
+                    .callables
+                    .get(id)
+                    .is_some_and(|c| c.file == f.file && c.start_byte == d.start_byte)
+            });
+            if let Some((id, _)) = id {
+                let functions = out.entry(name).or_default();
+                if d.has_body {
+                    functions.defined.push(*id);
+                } else {
+                    functions.declared.push(*id);
+                }
+            }
+        }
+    }
+    for c in graph.callables.values().filter(|c| c.language == "rust") {
+        for a in &c.attributes {
+            let a = a.trim_start_matches("#[").trim_end_matches(']');
+            let a = a
+                .strip_prefix("unsafe(")
+                .and_then(|a| a.strip_suffix(')'))
+                .unwrap_or(a);
+            let name = match a.split_once('=') {
+                None if a.trim() == "no_mangle" => c.simple_name.as_str(),
+                Some((key, v)) if key.trim() == "export_name" => {
+                    v.trim().trim_matches('"')
+                }
+                _ => continue,
+            };
+            if !c.synthetic
+                && let Some(&name) = wanted.get(name)
+            {
+                out.entry(name).or_default().defined.push(c.id);
+            }
+        }
+    }
     out
 }
 

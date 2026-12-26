@@ -777,3 +777,108 @@ fn graph_lands_mid_stream_when_stdout_and_stderr_are_combined() {
          graph at {graph_at}, summary at {summary_at}:\n{text}"
     );
 }
+
+// ---------------------------------------------------------------------
+// Notes for an output that would mislead
+// ---------------------------------------------------------------------
+
+const NOTHING_LEFT: &str = "the graph is empty";
+
+/// Flags that leave no callable say so, under `-q` too, with the exit
+/// status and the graph unchanged; a tree that holds none does not.
+#[test]
+fn a_selection_that_leaves_nothing_is_said() {
+    let tmp = fixture();
+    let saved = tmp.path().join("g.json");
+    cgg()
+        .args(["-q", "-t", "json", "-o"])
+        .arg(&saved)
+        .arg(tmp.path())
+        .assert()
+        .success();
+    for (args, want) in [
+        (
+            &["--filter", "nope"][..],
+            "note: --filter 'nope' matched no callable;",
+        ),
+        (
+            &["--exclude-partial", "m."],
+            "note: --exclude-partial 'm.' removed every callable selected;",
+        ),
+        (
+            &[
+                "--filter",
+                "leaf",
+                "--exclude-glob",
+                "*",
+                "--exclude-regex",
+                ".",
+            ],
+            "note: --exclude-glob '*', --exclude-regex '.' removed every callable",
+        ),
+    ] {
+        for replay in [false, true] {
+            let mut run = cgg();
+            run.arg("-q").args(args);
+            if replay {
+                run.arg("--from-graph").arg(&saved);
+            } else {
+                run.arg(tmp.path());
+            }
+            run.assert()
+                .success()
+                .stdout(predicate::str::contains("no callables"))
+                .stderr(predicate::str::contains(want).and(predicate::function(
+                    |s: &str| s.matches(NOTHING_LEFT).count() == 1,
+                )));
+        }
+    }
+    cgg()
+        .args(["--filter", "leaf", "--exclude-partial", "orphan"])
+        .arg(tmp.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(NOTHING_LEFT).not());
+    let empty = tempfile::tempdir().unwrap();
+    write(empty.path(), "a.py", "X = 1\n");
+    cgg()
+        .args(["--filter", "nope"])
+        .arg(empty.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(NOTHING_LEFT).not());
+}
+
+/// `cgg src` in an exported tree: the crate's name is lost, and the note
+/// names the directory that gives it.
+#[test]
+fn a_crate_manifest_not_read_is_said() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    write(&base, "krate/Cargo.toml", "[package]\nname = \"mine\"\n");
+    write(&base, "krate/src/a/b.rs", "pub fn f() {}\n");
+    write(&base, "krate/other/x.rs", "pub fn f() {}\n");
+    let said = predicate::str::contains("krate/Cargo.toml is not read, as no git");
+    let run = |root: &str, quiet: bool| {
+        let mut c = cgg();
+        if quiet {
+            c.arg("-q");
+        }
+        c.arg(base.join(root)).assert().success()
+    };
+    for root in ["krate/src", "krate/src/a", "krate/src/a/b.rs"] {
+        run(root, false)
+            .stdout(predicate::str::contains("crate::f"))
+            .stderr(said.clone());
+        run(root, true).stderr(predicate::str::is_empty());
+    }
+    // The manifest is under the root, or names no crate of these files.
+    for root in ["krate", "krate/other"] {
+        run(root, false).stderr(predicate::str::contains("is not read").not());
+    }
+    // Read, inside a repository.
+    std::fs::create_dir_all(base.join("krate/.git")).unwrap();
+    run("krate/src", false)
+        .stdout(predicate::str::contains("mine::a::b::f"))
+        .stderr(predicate::str::contains("is not read").not());
+}

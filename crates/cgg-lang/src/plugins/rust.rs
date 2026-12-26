@@ -130,6 +130,7 @@ impl LanguagePlugin for RustPlugin {
         emit_self_field_local_types(&mut facts, &struct_fields);
         anchor_inline_child_paths(&mut facts);
         super::rust_outside::record(tree.root_node(), source, &mut facts);
+        super::rust_symbols::record(tree.root_node(), source, &mut facts);
         facts
             .classes
             .extend(rust_type_links(tree.root_node(), source));
@@ -5041,7 +5042,7 @@ fn mentions_macro_rules(source: &[u8]) -> bool {
 }
 
 /// Every `macro_rules!` in the file the expander can handle, by name.
-fn collect_macro_defs(
+pub(super) fn collect_macro_defs(
     root: Node,
     source: &[u8],
 ) -> std::collections::HashMap<String, super::rust_macro::MacroDef> {
