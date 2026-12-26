@@ -658,6 +658,9 @@ impl<'a> Tree<'a> {
             if r.receiver_hint == VALUE_REF_HINT {
                 if let Some(v) = values.get(&r.site_byte) {
                     let held = self.eval(fi, &v.callee, 0);
+                    if held.funcs.is_empty() && held.unknown {
+                        continue;
+                    }
                     let doubt = held.guess || held.unknown;
                     out.calls
                         .push((ri, self.named(&r.name, &held.funcs, doubt)));

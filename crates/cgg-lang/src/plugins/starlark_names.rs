@@ -300,7 +300,23 @@ impl<'s> Names<'s> {
                     self.facts.results.entry(f).or_default().push(v);
                 }
             }
-            "call" => self.call(node),
+            "call" => {
+                self.call(node);
+                // The callee has its own record: only what is under it.
+                match node.child_by_field_name("function") {
+                    Some(f) if f.kind() == "attribute" => {
+                        if let Some(on) = f.child_by_field_name("object") {
+                            self.walk_object(on);
+                        }
+                    }
+                    Some(f) => self.walk_object(f),
+                    None => {}
+                }
+                for a in args(node) {
+                    self.walk(a);
+                }
+                return;
+            }
             "keyword_argument" => {
                 if let Some(v) = node.child_by_field_name("value") {
                     self.walk(v);
@@ -309,10 +325,8 @@ impl<'s> Names<'s> {
             }
             "attribute" => {
                 self.value(node);
-                if let Some(on) = node.child_by_field_name("object")
-                    && on.kind() != "identifier"
-                {
-                    self.walk(on);
+                if let Some(on) = node.child_by_field_name("object") {
+                    self.walk_object(on);
                 }
                 return;
             }
@@ -324,6 +338,13 @@ impl<'s> Names<'s> {
         }
         for ch in named(node) {
             self.walk(ch);
+        }
+    }
+
+    /// What is called, or read a member of: a bare name there is no value.
+    fn walk_object(&mut self, on: Node<'_>) {
+        if on.kind() != "identifier" {
+            self.walk(on);
         }
     }
 
@@ -483,12 +504,6 @@ impl<'s> Names<'s> {
 
     /// A name or a member that is read, called or not.
     fn value(&mut self, node: Node<'_>) {
-        // A callee has its own record.
-        if node.parent().is_some_and(|p| {
-            p.kind() == "call" && p.child_by_field_name("function") == Some(node)
-        }) {
-            return;
-        }
         let e = self.expr(node, 0);
         if e.leads() {
             self.facts.values.push(StarSite {

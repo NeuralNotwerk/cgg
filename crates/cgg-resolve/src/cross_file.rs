@@ -4645,6 +4645,10 @@ pub fn resolve(
                         .get(&ri)
                         .filter(|_| lang == "starlark")
                         .map(|ns| modix.definitions_at(&ns.qn, &ns.defs));
+                    // A rule, a provider or another repository's function.
+                    if settled.as_ref().is_some_and(Vec::is_empty) {
+                        continue;
+                    }
                     let Some(cands) = settled
                         .as_ref()
                         .or_else(|| by_simple.get(&(lang.clone(), r.name.clone())))
