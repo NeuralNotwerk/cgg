@@ -578,7 +578,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Solidity | import "./X.sol", `{A as B}`, `* as M`, remapped paths | Parameters, locals, state variables, struct fields, casts, call results | Contracts, libraries, modifiers, Yul functions; `super` in linearized order; `using … for` by scope; overloads narrowed by argument count and type | `.sol` |
 | F# | `open` (scoped, last one wins, `[<AutoOpen>]`), `A.B.f` paths, `module X = A.B` abbreviations | — | let bindings (`let f = fun …` too), members of every kind of type, abstract slots; `x \|> f` is a call | `.fs` `.fsi` `.fsx` |
 | Starlark | load("//path:f.bzl", …) | — | def/call/attribute; Bazel/Buck/Pants | `.bzl` `.star` `.bazel`, `BUILD`, `BUILD.bazel`, `WORKSPACE`, `BUCK` |
-| CMake | include(), add_subdirectory() | — | function()/macro()/normal commands | `.cmake`, `CMakeLists.txt` |
+| CMake | include(), add_subdirectory(), find_package() | — | function()/macro()/normal commands | `.cmake`, `CMakeLists.txt` |
 | Nix | import &lt;path&gt; | — | function-valued bindings, apply expressions | `.nix` |
 | Verilog / SV | — | — | Modules, tasks, functions; module instantiation as edges. Task/function *calls* are not captured, so `` `include `` yields no edges | `.v` `.vh` `.sv` `.svh` |
 | VHDL | library, use clauses | — | Entities, architectures, processes, procedures/functions and their calls, component and entity instantiations; members named by path (`top.rtl`) | `.vhd` `.vhdl` |

@@ -1879,7 +1879,9 @@ pub fn link_file_in(
                     .iter()
                     .enumerate()
                     .map(|(i, d)| (i as u32, d))
-                    .rfind(|(_, d)| d.simple_name == name && d.start_byte < me.start_byte),
+                    .rfind(|(_, d)| {
+                        d.simple_name == name && d.start_byte < me.start_byte
+                    }),
             );
         }
         if php_namespaces && !rref.value_ref && !rref.receiver_hint.starts_with('$') {
@@ -3420,9 +3422,7 @@ pub fn link_file_in(
             candidates = vec![keep];
         }
         // A shell function redefined in the file: the one in force.
-        if candidates.len() > 1
-            && matches!(facts.language.as_str(), "bash" | "cmake")
-        {
+        if candidates.len() > 1 && matches!(facts.language.as_str(), "bash" | "cmake") {
             let live = crate::shell_defs::reached(
                 &candidates,
                 enclosing.map(|i| &facts.definitions[i]),

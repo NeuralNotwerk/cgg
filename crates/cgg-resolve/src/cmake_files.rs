@@ -171,7 +171,11 @@ fn targets<'a>(
                 std::path::Component::CurDir | std::path::Component::ParentDir
             )
         });
-        let above = if own_dir_only || dotted { 1 } else { usize::MAX };
+        let above = if own_dir_only || dotted {
+            1
+        } else {
+            usize::MAX
+        };
         let near = dir.ancestors().take(above).find_map(|d| {
             let mut p = d.join(name);
             if dotted {

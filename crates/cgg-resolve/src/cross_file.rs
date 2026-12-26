@@ -16487,9 +16487,7 @@ fn try_resolve_ref(
                     .map(|cids| {
                         let with_file: Vec<(CallableId, FileId)> = cids
                             .iter()
-                            .filter_map(|c| {
-                                graph.callables.get(c).map(|n| (*c, n.file))
-                            })
+                            .filter_map(|c| graph.callables.get(c).map(|n| (*c, n.file)))
                             .collect();
                         cmake.loaded_with(caller_file, &with_file)
                     })
@@ -19388,7 +19386,9 @@ fn included_copies(
         match per_file.iter_mut().find(|(f, _, _)| *f == n.file) {
             // Replaced definitions are gone from `by_simple`
             // (`shell_defs`): these are the arms of a condition.
-            Some(_) if matches!(lang, "bash" | "cmake") => per_file.push((n.file, n.id, n.start_byte)),
+            Some(_) if matches!(lang, "bash" | "cmake") => {
+                per_file.push((n.file, n.id, n.start_byte))
+            }
             Some(slot) if n.start_byte >= slot.2 => *slot = (n.file, n.id, n.start_byte),
             Some(_) => {}
             None => per_file.push((n.file, n.id, n.start_byte)),

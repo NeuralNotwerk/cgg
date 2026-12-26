@@ -354,8 +354,7 @@ impl<'a> CmakeWalker<'a> {
         let Some(tree) = parser.parse(&text, None) else {
             return;
         };
-        let mut inner =
-            FileFacts::new(self.facts.file, self.facts.path.clone(), "cmake");
+        let mut inner = FileFacts::new(self.facts.file, self.facts.path.clone(), "cmake");
         let mut w = CmakeWalker {
             source: &text,
             facts: &mut inner,

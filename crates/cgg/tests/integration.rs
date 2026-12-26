@@ -41,6 +41,7 @@ pub mod channels_trpc;
 pub mod cli;
 pub mod cli_surface;
 pub mod clojure_calls;
+pub mod cmake_calls;
 pub mod confidence;
 pub mod cpp_classes;
 pub mod cpp_scopes;

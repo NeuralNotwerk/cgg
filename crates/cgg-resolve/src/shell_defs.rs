@@ -84,7 +84,10 @@ pub(crate) fn reached(
 /// The definitions no other file's call reaches: `(file, start byte)`.
 pub(crate) fn hidden_from_others(facts: &[FileFacts]) -> HashSet<(FileId, u32)> {
     let mut out = HashSet::new();
-    for f in facts.iter().filter(|f| matches!(f.language.as_str(), "bash" | "cmake")) {
+    for f in facts
+        .iter()
+        .filter(|f| matches!(f.language.as_str(), "bash" | "cmake"))
+    {
         let mut by_name: HashMap<&str, Vec<(u32, &DefRecord)>> = HashMap::new();
         for (i, d) in f.definitions.iter().enumerate() {
             by_name
