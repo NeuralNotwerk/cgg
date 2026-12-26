@@ -130,6 +130,31 @@ fn an_internal_definition_is_reached_through_a_pointer() {
         ]),
         ["go:2 -> shut@b.c medium"]
     );
+    // In C++, one its own file stores: by name, by address, in either form.
+    for (store, reached) in [
+        ("ops all = { shut };", true),
+        ("ops all = { .shut = &shut };", true),
+        ("void set(ops* o) { o->shut = shut; }", true),
+        ("int use() { return shut(2); }", false),
+    ] {
+        let far = format!(
+            "#include \"ops.h\"\nstatic int shut(int f) {{ return f; }}\n{store}\n"
+        );
+        let got = edges(&[
+            ("ops.h", "struct ops { int (*shut)(int); };\n"),
+            (
+                "a.cc",
+                "#include \"ops.h\"\nint go(ops* o) { return o->shut(1); }\nint bare() { return shut(1); }\n",
+            ),
+            ("b.cc", &far),
+        ]);
+        assert_eq!(
+            got.contains(&"go:2 -> shut@b.cc medium".to_string()),
+            reached,
+            "{store}: {got:?}"
+        );
+        assert!(!got.iter().any(|e| e.starts_with("bare")), "{got:?}");
+    }
     assert_eq!(
         edges(&[
             ("i.h", "struct Shape { virtual void draw() = 0; };\n"),

@@ -96,6 +96,7 @@ impl LanguagePlugin for CppPlugin {
         };
         w.walk(tree.root_node());
         let mut out = facts;
+        keep_own_functions(&mut out);
         if ctx.reference_sites {
             let mut got = super::c_values::collect(ctx, tree, source, true, true);
             super::c_values::without_declared_names(&mut got.refs, &out.definitions);
@@ -158,6 +159,24 @@ pub(super) fn extract_fragment(
     facts
 }
 
+/// Leaves of the stored names those the file defines a free function of.
+fn keep_own_functions(facts: &mut FileFacts) {
+    let mut stored = std::mem::take(&mut facts.cpp_stored_functions);
+    if stored.is_empty() {
+        return;
+    }
+    let own: std::collections::HashSet<&str> = facts
+        .definitions
+        .iter()
+        .filter(|d| !d.class_member)
+        .map(|d| d.simple_name.as_str())
+        .collect();
+    stored.retain(|n| own.contains(n.as_str()));
+    stored.sort_unstable();
+    stored.dedup();
+    facts.cpp_stored_functions = stored;
+}
+
 struct CppWalker<'a> {
     source: &'a [u8],
     facts: &'a mut FileFacts,
@@ -207,6 +226,7 @@ impl<'a> CppWalker<'a> {
                 inline: true,
             });
         }
+        self.record_stored_functions(node);
         let depth = self.scope.len();
         match node.kind() {
             "namespace_definition" => {
@@ -1056,6 +1076,34 @@ impl<'a> CppWalker<'a> {
                     type_module: String::new(),
                 });
             }
+        }
+    }
+
+    /// The names `{ .close = shut, open, &read }` and `ops->close = shut`
+    /// store; [`keep_own_functions`] drops those that are no function.
+    fn record_stored_functions(&mut self, node: Node) {
+        let mut store = |value: Node| {
+            let name = match value.kind() {
+                "pointer_expression" => value.child_by_field_name("argument"),
+                _ => Some(value),
+            };
+            if let Some(name) = name.filter(|n| n.kind() == "identifier") {
+                let name = name.utf8_text(self.source).unwrap_or_default();
+                self.facts.cpp_stored_functions.push(name.to_string());
+            }
+        };
+        match node.kind() {
+            "initializer_list" => {
+                let mut c = node.walk();
+                node.named_children(&mut c).for_each(&mut store);
+            }
+            "initializer_pair" => {
+                node.child_by_field_name("value").map(&mut store);
+            }
+            "assignment_expression" => {
+                node.child_by_field_name("right").map(&mut store);
+            }
+            _ => {}
         }
     }
 

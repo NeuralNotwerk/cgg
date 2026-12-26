@@ -20,8 +20,11 @@ struct Private {
     /// The class it is a member of, when a base of that has the member too:
     /// an object of it can reach another file as an object of the base.
     derived: Option<String>,
-    /// A function that is no member.
+    /// A function that is no member, and whether its file stores it by name
+    /// (`{ .close = shut }`), or is no C++ file and may: a call through a
+    /// field may run it.
     free: bool,
+    stored: bool,
 }
 
 /// Where the class of a member is declared.
@@ -195,6 +198,8 @@ impl CppVisibility {
         for f in family() {
             let unit = out.units.contains(&f.file);
             let own = in_file.get(&f.file);
+            let stored: HashSet<&str> =
+                f.cpp_stored_functions.iter().map(String::as_str).collect();
             for (i, d) in f.definitions.iter().enumerate() {
                 let cpp = d.cpp_member || f.language == "cpp";
                 if d.is_minted_closure() || d.attributes.iter().any(|a| a == "macro") {
@@ -209,9 +214,8 @@ impl CppVisibility {
                 let declared_here = class.as_ref().and_then(|c| own?.get(c));
                 if unit {
                     let unnamed = scope.is_some_and(|s| s.contains("(anonymous)"));
-                    let internal = !d.class_member
-                        && d.variant != DefVariant::Constructor
-                        && says_static(&d.signature_hint);
+                    let free = !d.class_member && d.variant != DefVariant::Constructor;
+                    let internal = free && says_static(&d.signature_hint);
                     if declared_here.is_some() || unnamed || internal {
                         let derived = declared_here
                             .filter(|has_base| **has_base)
@@ -224,7 +228,9 @@ impl CppVisibility {
                                 c,
                                 Private {
                                     derived,
-                                    free: internal,
+                                    free,
+                                    stored: f.language != "cpp"
+                                        || stored.contains(d.simple_name.as_str()),
                                 },
                             );
                         }
@@ -324,7 +330,7 @@ impl CppView<'_> {
                 .as_deref()
                 .is_some_and(|class| crate::cross_file::cpp_class_name(receiver) != class)
             || self.instantiated
-            || self.fields && p.free && !receiver.is_empty()
+            || p.free && !receiver.is_empty() && (self.fields || p.stored)
     }
 
     /// Of `cids`, those [`Self::admits`] lets through.
