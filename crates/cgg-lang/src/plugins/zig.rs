@@ -679,6 +679,16 @@ impl<'a> ZigWalker<'a> {
                 ) else {
                     return;
                 };
+                // `struct { fn less(…) … }.less`: its own, in scope inside it.
+                if CONTAINERS.contains(&obj.kind()) {
+                    if let Some(inside) = obj.child(0) {
+                        let name = self.text(m).to_string();
+                        let own = Recv::Read(format!("@at:{}", obj.start_byte()));
+                        self.site(inside, &name, "", Some(own));
+                        self.push_value(inside, name, String::new());
+                    }
+                    return;
+                }
                 let recv = self.text(obj).to_string();
                 let segs: Vec<&str> = recv.split('.').collect();
                 let plain = segs.iter().all(|seg| {

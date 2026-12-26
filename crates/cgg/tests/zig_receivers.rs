@@ -121,6 +121,28 @@ fn an_exported_function_is_in_use() {
 }
 
 #[test]
+fn a_function_of_an_inline_struct_is_a_value() {
+    let d = dead(&[(
+        "a.zig",
+        "fn use(f: anytype) void { _ = f; }\n\
+         pub fn main() void {\n\
+         \x20   use(struct { fn less() void {} fn idle() void {} }.less);\n\
+         \x20   use(@ptrCast(&struct { fn cb() void {} }.cb));\n}\n",
+    )]);
+    assert_eq!(d, BTreeSet::from(["main.idle".to_string()]));
+    // Two of one name: each its own.
+    let src = "fn use(f: anytype) void { _ = f; }\n\
+               pub fn main() void {\n\
+               \x20   use(struct { fn less() void {} }.less);\n\
+               \x20   use(struct { fn less() void {} }.less);\n}\n\
+               fn less() void {}\n";
+    assert_eq!(
+        dead(&[("a.zig", src)]),
+        BTreeSet::from(["less".to_string()])
+    );
+}
+
+#[test]
 fn receivers_are_typed_through_fields_and_captures() {
     let s = "const S = struct { a: A, o: ?*B, l: []A, p: *S };\n";
     for (body, want) in [
