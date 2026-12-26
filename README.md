@@ -575,7 +575,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Haskell | import lists, `hiding`, `qualified`/`as`, re-exports | class methods to their instances | Top-level, `let` and `where` bindings (equations as one), instance methods, calls in `hsx` and Shakespeare quasi-quotes | `.hs` `.lhs` |
 | OCaml | open, include, `Mod.f` paths, `module X = M` aliases, functor arguments, first-class modules written out (`(val (module A) : S)`), `dune` libraries | — | let/let rec, modules, `let%test`/`let%test_unit`/`let%expect_test` as callables named by line (`test_at_12`); `x \|> f` and `f @@ x` are calls | `.ml` `.mli` |
 | PowerShell | Import-Module (lists too), `#Requires -Modules`, dot-source (`$PSScriptRoot\x.ps1` too), using, a manifest's `RootModule`/`NestedModules` | `[Foo]$x`, `[Foo]::new()`, `New-Object Foo`, class properties, casts | Cmdlets, classes, filters; names ignore case; `Set-Alias`/`New-Alias` at script level; `Export-ModuleMember`, `.psd1` `FunctionsToExport` | `.ps1` `.psm1` `.psd1` |
-| Solidity | import "./X.sol" | `T x` locals and state variables | Contracts, libraries, modifiers; overloads narrowed by argument count | `.sol` |
+| Solidity | import "./X.sol", `{A as B}`, `* as M`, remapped paths | Parameters, locals, state variables, struct fields, casts, call results | Contracts, libraries, modifiers, Yul functions; `super` in linearized order; `using … for` by scope; overloads narrowed by argument count and type | `.sol` |
 | F# | `open` (scoped, last one wins, `[<AutoOpen>]`), `A.B.f` paths, `module X = A.B` abbreviations | — | let bindings (`let f = fun …` too), members of every kind of type, abstract slots; `x \|> f` is a call | `.fs` `.fsi` `.fsx` |
 | Starlark | load("//path:f.bzl", …) | — | def/call/attribute; Bazel/Buck/Pants | `.bzl` `.star` `.bazel`, `BUILD`, `BUILD.bazel`, `WORKSPACE`, `BUCK` |
 | CMake | include(), add_subdirectory() | — | function()/macro()/normal commands | `.cmake`, `CMakeLists.txt` |
@@ -2977,7 +2977,7 @@ know](#adding-a-framework-cgg-does-not-know).
   bounded JavaScript-family syntax set in its README.
 - Dead-code signal coverage is very uneven across languages. `visibility` is
   extracted for 8 of 50 plugins, real attributes for 11, and value-reference
-  capture for 30. Every report prints a per-language capability table so a "no"
+  capture for 31. Every report prints a per-language capability table so a "no"
   column is visible before the findings are.
 
 ## Potential future improvements
@@ -3001,7 +3001,7 @@ flight.
   (`#ifdef __OBJC__`, or C++ beside it) has no callable, so only its
   adopters' overrides are linked. The members of a C++ class in an `.mm`
   file are extracted; a call through a C++ object there (`e.run()`) is
-  not. (Function-as-value capture covers 30 plugins.)
+  not. (Function-as-value capture covers 31 plugins.)
 - **Frameworks written in markup.** `.razor` (Blazor), `.vue` and `.astro`
   files are not parsed, so their routes and handlers are reported as a gap.
   A Blazor `.razor.cs` code-behind is read.
