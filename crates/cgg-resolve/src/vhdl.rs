@@ -132,7 +132,13 @@ pub(crate) struct Declared<'a> {
 }
 
 /// A package a use clause names, and the one name it takes from it.
-type Used<'a> = (&'a str, Option<&'a str>);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Used<'a> {
+    pub(crate) package: &'a str,
+    pub(crate) name: Option<&'a str>,
+    /// Of the standard libraries; with an empty `package`, any of them.
+    pub(crate) standard: bool,
+}
 
 /// Where a name is declared.
 #[derive(Default)]
@@ -178,15 +184,15 @@ pub(crate) struct VhdlUnits<'a> {
     pub(crate) types: Vec<TypeDecl<'a>>,
     /// Symbols the tree defines as operators.
     pub(crate) operators: HashSet<&'a str>,
-    /// File and design unit → the packages whose names are visible there,
-    /// each with the one name used of it.
-    visible: HashMap<(FileId, &'a str), Vec<Used<'a>>>,
+    /// File and region → the packages the use clauses of just that region
+    /// make visible.
+    visible: FxHashMap<(FileId, &'a str), Vec<Used<'a>>>,
     packages: HashSet<&'a str>,
     /// Packages whose declaration is in the tree, and what it lists.
     exports: HashMap<&'a str, HashSet<&'a str>>,
     instances: HashMap<&'a str, &'a str>,
-    /// Context name → its use clauses.
-    contexts: HashMap<&'a str, Vec<&'a VhdlUse>>,
+    /// Context name → its use clauses and the contexts it refers to.
+    contexts: HashMap<&'a str, (Vec<&'a VhdlUse>, Vec<&'a VhdlUse>)>,
     configurations: HashMap<&'a str, BTreeSet<&'a str>>,
     /// Component → the entities configurations bind it to.
     bindings: HashMap<&'a str, BTreeSet<&'a str>>,
@@ -318,7 +324,10 @@ impl<'a> VhdlUnits<'a> {
                 ix.instances.entry(name).or_insert(of);
             }
             for u in unit.uses.iter().filter(|u| !u.context.is_empty()) {
-                ix.contexts.entry(&u.context).or_default().push(u);
+                ix.contexts.entry(&u.context).or_default().0.push(u);
+            }
+            for c in unit.contexts.iter().filter(|c| !c.context.is_empty()) {
+                ix.contexts.entry(&c.context).or_default().1.push(c);
             }
             for (c, e) in &unit.configurations {
                 ix.configurations.entry(c).or_default().insert(e);
@@ -402,7 +411,8 @@ impl<'a> VhdlUnits<'a> {
     fn see(&mut self, facts: &'a [FileFacts]) {
         let mut package_files: HashMap<&str, BTreeSet<FileId>> = HashMap::new();
         for (f, u) in &self.units {
-            for p in &u.packages {
+            // Declarations, not bodies.
+            for (p, _) in &u.exports {
                 package_files.entry(p).or_default().insert(*f);
             }
         }
@@ -410,26 +420,35 @@ impl<'a> VhdlUnits<'a> {
             let Some(unit) = f.vhdl.as_deref().filter(|_| f.language == "vhdl") else {
                 continue;
             };
-            let mut heads: BTreeSet<&str> = BTreeSet::from([""]);
+            let mut scopes: BTreeSet<&str> = BTreeSet::new();
             let head = |r: &'a str| r.split('.').next().unwrap_or(r);
-            heads.extend(f.definitions.iter().map(|d| head(&d.qualified_name)));
-            heads.extend(unit.packages.iter().map(String::as_str));
-            for h in heads {
-                let mut seen: Vec<(&'a str, Option<&'a str>)> = Vec::new();
-                for u in self.uses(f.file, h, &package_files) {
-                    if STANDARD_LIBRARIES.contains(&u.library.as_str()) {
-                        continue;
-                    }
-                    if let Some(p) = self.package(&u.package) {
-                        let entry = (p, u.name.as_deref());
-                        if !seen.contains(&entry) {
-                            seen.push(entry);
-                        }
+            scopes.extend(f.definitions.iter().map(|d| head(&d.qualified_name)));
+            scopes.extend(unit.packages.iter().map(String::as_str));
+            let clauses = unit.uses.iter().chain(&unit.contexts);
+            scopes.extend(clauses.map(|u| u.scope.as_str()));
+            for s in scopes {
+                let mut seen: Vec<Used<'a>> = Vec::new();
+                for u in self.uses(f.file, s, &package_files) {
+                    if !seen.contains(&u) {
+                        seen.push(u);
                     }
                 }
-                self.visible.insert((f.file, h), seen);
+                if !seen.is_empty() {
+                    self.visible.insert((f.file, s), seen);
+                }
             }
         }
+    }
+
+    /// The packages in use in `region` and in the regions around it.
+    pub(crate) fn used<'u>(
+        &'u self,
+        file: FileId,
+        region: &'u str,
+    ) -> impl Iterator<Item = &'u Used<'a>> {
+        outward(region)
+            .filter_map(move |r| self.visible.get(&(file, r)))
+            .flatten()
     }
 
     fn signature(&self, s: &Subprogram<'a>) -> Signature {
@@ -580,25 +599,16 @@ impl<'a> VhdlUnits<'a> {
         region: &'u str,
         name: &'u str,
     ) -> impl Iterator<Item = &'a str> + use<'a, 'u> {
-        let head = region.split('.').next().unwrap_or(region);
         let declaring = self
             .names
             .get(name)
             .map(|d| d.packages.as_slice())
             .filter(|p| !p.is_empty())
             .unwrap_or_default();
-        let visible = (!declaring.is_empty())
-            .then(|| {
-                self.visible
-                    .get(&(file, head))
-                    .or_else(|| self.visible.get(&(file, "")))
-            })
-            .flatten();
         declaring.iter().copied().filter(move |d| {
-            visible
-                .into_iter()
-                .flatten()
-                .any(|(p, only)| p == d && only.is_none_or(|n| n == name))
+            self.used(file, region).any(|u| {
+                !u.standard && u.package == *d && u.name.is_none_or(|n| n == name)
+            })
         })
     }
 
@@ -877,39 +887,74 @@ impl<'a> VhdlUnits<'a> {
                 })
     }
 
-    /// The use clauses in force in `file`, with those of the entity the
-    /// architecture `region` belongs to and of the package it is the body
-    /// of.
+    /// What the use clauses of the region `scope` make visible, with those
+    /// of the entity it is or of the package it is the body of, wherever
+    /// that is declared.
     fn uses(
         &self,
         file: FileId,
-        head: &str,
+        scope: &str,
         package_files: &HashMap<&str, BTreeSet<FileId>>,
-    ) -> Vec<&'a VhdlUse> {
+    ) -> Vec<Used<'a>> {
         let mut files = vec![file];
-        if let Some(es) = self.entities.get(head) {
+        if let Some(es) = self.entities.get(scope) {
             let of: BTreeSet<FileId> = es.iter().map(|e| e.file).collect();
             files.extend(self.nearest(file, of));
-        } else if let Some(of) = package_files.get(head) {
+        } else if let Some(of) = package_files.get(scope) {
             files.extend(self.nearest(file, of.clone()));
         }
         files.dedup();
-        let mut out: Vec<&'a VhdlUse> = Vec::new();
+        let mut out: Vec<Used<'a>> = Vec::new();
         for f in files {
             let Some(unit) = self.units.get(&f) else {
                 continue;
             };
             let unit: &'a VhdlFacts = unit;
-            out.extend(unit.uses.iter().filter(|u| u.context.is_empty()));
-            for (lib, ctx) in &unit.contexts {
-                if !STANDARD_LIBRARIES.contains(&lib.as_str())
-                    && let Some(uses) = self.contexts.get(ctx.as_str())
-                {
-                    out.extend(uses);
-                }
+            let here = |u: &&VhdlUse| u.context.is_empty() && u.scope == scope;
+            for u in unit.uses.iter().filter(here) {
+                out.extend(self.clause(u));
+            }
+            for c in unit.contexts.iter().filter(here) {
+                self.context(c, &mut out, 0);
             }
         }
         out
+    }
+
+    fn clause(&self, u: &'a VhdlUse) -> Option<Used<'a>> {
+        let standard = STANDARD_LIBRARIES.contains(&u.library.as_str());
+        Some(Used {
+            package: if standard {
+                &u.package
+            } else {
+                self.package(&u.package)?
+            },
+            name: u.name.as_deref(),
+            standard,
+        })
+    }
+
+    /// The use clauses of the context `c` refers to. One that is not in the
+    /// tree may use any standard package.
+    fn context(&self, c: &VhdlUse, out: &mut Vec<Used<'a>>, depth: u32) {
+        let Some((uses, contexts)) = self
+            .contexts
+            .get(c.package.as_str())
+            .filter(|_| !STANDARD_LIBRARIES.contains(&c.library.as_str()))
+        else {
+            out.push(Used {
+                package: "",
+                name: None,
+                standard: true,
+            });
+            return;
+        };
+        out.extend(uses.iter().filter_map(|u| self.clause(u)));
+        if depth < 8 {
+            contexts
+                .iter()
+                .for_each(|c| self.context(c, out, depth + 1));
+        }
     }
 
     /// The subprogram a call of `name` is of. `receiver` is what is written
@@ -968,8 +1013,17 @@ impl<'a> VhdlUnits<'a> {
             return Found::Nothing;
         }
         let id = |c: &Candidate| self.subprograms[c.of as usize].id;
+        // Two use clauses that name one thing each hide both.
+        let clash = receiver.is_empty()
+            && function
+            && kept
+                .fits
+                .iter()
+                .all(|c| c.level.0 as usize == outward(at.region).count())
+            && self.beside_standard(at, name);
         match kept.fits.as_slice() {
             [] => Found::Nothing,
+            [c] if clash => Found::Guess(vec![id(c)], Uncertainty::Candidates),
             [c] if by_name => Found::Guess(vec![id(c)], Uncertainty::NameOnly),
             [c] if !kept.copy && (kept.sure || !standard) => Found::One(id(c)),
             many => {

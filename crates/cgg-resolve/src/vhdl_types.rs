@@ -122,6 +122,139 @@ pub(crate) fn standard_function(name: &str) -> Option<&'static str> {
     })
 }
 
+/// The standard packages that declare `name` as a type, a constant, an
+/// enumeration literal or a function that needs no argument, so that a use
+/// clause of one and of a package with a function of that name hide each
+/// other.
+fn standard_packages(name: &str) -> &'static [&'static str] {
+    match name {
+        "input" | "left" | "line" | "line_vector" | "output" | "right" | "side"
+        | "text" | "width" => &["textio"],
+        "std_logic" | "std_logic_vector" | "std_ulogic" | "std_ulogic_vector"
+        | "ux01" | "ux01z" | "x01" | "x01z" => &["std_logic_1164"],
+        "signed"
+        | "u_signed"
+        | "u_unsigned"
+        | "unresolved_signed"
+        | "unresolved_unsigned"
+        | "unsigned" => &["numeric_std", "numeric_bit", "std_logic_arith"],
+        "copyrightnotice" => &["math_real", "math_complex", "numeric_std", "numeric_bit"],
+        "complex" | "complex_polar" | "positive_real" | "principal_value" => {
+            &["math_complex"]
+        }
+        "directory" | "directory_items" | "dayofweek" | "dir_separator"
+        | "dir_workingdir" | "epoch" | "file_line" | "file_name" | "file_path"
+        | "get_call_path" | "gmtime" | "localtime" | "resolution_limit"
+        | "time_record" | "tool_edition" | "tool_name" | "tool_type" | "tool_vendor"
+        | "tool_version" | "vhdl_version" | "monday" | "tuesday" | "wednesday"
+        | "thursday" | "friday" | "saturday" | "sunday" => &["env"],
+        n if n.starts_with("math_c") => &["math_complex"],
+        n if n.starts_with("math_") => &["math_real"],
+        n if n.starts_with("status_")
+            || n.starts_with("call_path_")
+            || n.starts_with("dir_") && n.contains("_status") =>
+        {
+            &["env"]
+        }
+        "fixed_round" | "fixed_saturate" | "fixed_truncate" | "fixed_wrap" | "float"
+        | "float128" | "float32" | "float64" | "fphdlsynth_or_real" | "isx" | "nan"
+        | "neg_denormal" | "neg_inf" | "neg_normal" | "neg_zero" | "pos_denormal"
+        | "pos_inf" | "pos_normal" | "pos_zero" | "quiet_nan" | "round_inf"
+        | "round_nearest" | "round_neginf" | "round_type" | "round_zero" | "sfixed"
+        | "ufixed" | "valid_fpstate" => &[
+            "fixed_float_types",
+            "fixed_pkg",
+            "fixed_generic_pkg",
+            "float_pkg",
+            "float_generic_pkg",
+        ],
+        "now"
+        | "false"
+        | "true"
+        | "error"
+        | "failure"
+        | "note"
+        | "warning"
+        | "append_mode"
+        | "ascending"
+        | "descending"
+        | "file_origin_begin"
+        | "file_origin_current"
+        | "file_origin_end"
+        | "mode_error"
+        | "name_error"
+        | "open_ok"
+        | "read_mode"
+        | "read_write_mode"
+        | "state_closed"
+        | "state_open"
+        | "write_mode"
+        | "bit"
+        | "bit_vector"
+        | "boolean"
+        | "boolean_vector"
+        | "character"
+        | "delay_length"
+        | "file_open_kind"
+        | "file_open_state"
+        | "file_open_status"
+        | "file_origin_kind"
+        | "integer"
+        | "integer_vector"
+        | "natural"
+        | "positive"
+        | "range_direction"
+        | "real"
+        | "real_vector"
+        | "severity_level"
+        | "string"
+        | "time"
+        | "time_vector"
+        | "fs"
+        | "ps"
+        | "ns"
+        | "us"
+        | "ms"
+        | "sec"
+        | "min"
+        | "hr"
+        | "ack"
+        | "bel"
+        | "bs"
+        | "can"
+        | "cr"
+        | "dc1"
+        | "dc2"
+        | "dc3"
+        | "dc4"
+        | "del"
+        | "dle"
+        | "em"
+        | "enq"
+        | "eot"
+        | "esc"
+        | "etb"
+        | "etx"
+        | "ff"
+        | "fsp"
+        | "gsp"
+        | "ht"
+        | "lf"
+        | "nak"
+        | "nul"
+        | "rsp"
+        | "si"
+        | "so"
+        | "soh"
+        | "stx"
+        | "sub"
+        | "syn"
+        | "usp"
+        | "vt" => &["standard"],
+        _ => &[],
+    }
+}
+
 /// The type of a literal of the standard packages.
 fn standard_literal(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -241,6 +374,19 @@ impl<'a> VhdlUnits<'a> {
             VhdlTypeDef::Open => None,
             _ => Some(Ty::Tree(first)),
         })
+    }
+
+    /// Whether `name`, written at `at`, may also be what a standard package
+    /// in use there declares: see [`standard_packages`].
+    pub(crate) fn beside_standard(&self, at: &Place<'_>, name: &str) -> bool {
+        let packages = standard_packages(name);
+        packages.contains(&"standard")
+            || !packages.is_empty()
+                && self.used(at.file, at.region).any(|u| {
+                    u.standard
+                        && (u.package.is_empty() || packages.contains(&u.package))
+                        && u.name.is_none_or(|n| n == name)
+                })
     }
 
     /// The type `path` names where it is written.
@@ -651,6 +797,9 @@ impl<'a> VhdlUnits<'a> {
             }
             return self.object_type(o, region, depth);
         }
+        // A name both the tree and a standard package have is the tree's
+        // alone where that package is not used.
+        let outside = found.is_empty() || self.beside_standard(at, name);
         let mut types: Vec<Ty> = Vec::new();
         let mut add = |t: Ty| {
             if !types.contains(&t) {
@@ -660,7 +809,7 @@ impl<'a> VhdlUnits<'a> {
         // A literal is no array.
         if args.is_none() {
             found.literals.iter().for_each(|t| add(*t));
-            if let Some(t) = standard_literal(name) {
+            if let Some(t) = standard_literal(name).filter(|_| outside) {
                 add(Ty::Std(t));
             }
         }

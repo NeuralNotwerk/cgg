@@ -721,6 +721,142 @@ fn vhdl_names_of_units_and_labels_are_no_calls() {
     );
 }
 
+/// The calls of `r` that go to a package `p…`, as `caller -> callee
+/// confidence`.
+fn vhdl_package_calls(r: &Run) -> Vec<&str> {
+    r.edges
+        .iter()
+        .filter(|e| e.contains(" -> p"))
+        .map(|e| e.split(" @").next().unwrap())
+        .collect()
+}
+
+/// VHDL: a context clause belongs to the design unit below it and to that
+/// unit's architectures or body, not to the rest of the file.
+#[test]
+fn vhdl_context_clauses_belong_to_their_unit() {
+    let package = |p: &str| {
+        format!(
+            "package {p} is function size return natural; function mk(x : integer) return integer; end package;\n\
+             package body {p} is\n\
+               function size return natural is begin return 1; end;\n\
+               function mk(x : integer) return integer is begin return x; end;\n\
+             end package body;\n"
+        )
+    };
+    let unit = |clause: &str, e: &str| {
+        format!(
+            "{clause}\nentity {e} is end entity;\n\
+             architecture x of {e} is signal n : integer; begin n <= size; n <= mk(1); end architecture;\n"
+        )
+    };
+    let units = [
+        unit("use work.p1.all;", "e1"),
+        unit("use work.p2.all;", "e2"),
+        unit("use work.p1.mk;", "e3"),
+        unit("context work.c;", "e4"),
+        unit("", "e5"),
+    ]
+    .concat();
+    let r = run(&[
+        ("p1.vhd", &package("p1")),
+        ("p2.vhd", &package("p2")),
+        (
+            "c.vhd",
+            "context inner is library work; use work.p2.all; end context;\n\
+             context c is library work; context work.inner; end context;\n",
+        ),
+        ("e.vhd", &units),
+        (
+            "q.vhd",
+            "use work.p1.all;\npackage q is function f return integer; end package;\n",
+        ),
+        (
+            "q_body.vhd",
+            "package body q is function f return integer is begin return size; end; end package body;\n",
+        ),
+        (
+            "cfg.vhd",
+            "use work.p1.all;\n\
+             configuration k of e5 is for x end for; end configuration;\n\
+             architecture y of e5 is signal n : integer; begin n <= size; end architecture;\n",
+        ),
+    ]);
+    assert_eq!(
+        vhdl_package_calls(&r),
+        [
+            "e1.x -> p1.mk high",
+            "e1.x -> p1.size high",
+            "e2.x -> p2.mk high",
+            "e2.x -> p2.size high",
+            "e3.x -> p1.mk high",
+            "e4.x -> p2.mk high",
+            "e4.x -> p2.size high",
+            "q.f -> p1.size high",
+        ]
+    );
+}
+
+/// VHDL: a function named like something of a standard package is hidden
+/// by it only where that package is used, and there both are.
+#[test]
+fn vhdl_standard_names_hide_only_where_used() {
+    let arch = |clause: &str, a: &str| {
+        format!(
+            "{clause}\nuse work.pk.all;\n\
+             architecture {a} of e is signal n : integer; begin\n\
+               n <= width; n <= left; n <= side(2);\n\
+             end architecture;\n"
+        )
+    };
+    let archs = [
+        "entity e is end entity;\n".to_string(),
+        arch("", "plain"),
+        arch("use std.textio.all;", "textio"),
+        arch("use std.textio.line;", "one_name"),
+    ]
+    .concat();
+    let r = run(&[
+        (
+            "p.vhd",
+            "package pk is\n\
+               function width return integer;\n\
+               function left return integer;\n\
+               function side(x : integer) return integer;\n\
+             end package;\n\
+             package body pk is\n\
+               function width return integer is begin return 1; end;\n\
+               function left return integer is begin return 1; end;\n\
+               function side(x : integer) return integer is begin return x; end;\n\
+             end package body;\n",
+        ),
+        ("e.vhd", &archs),
+        (
+            "f.vhd",
+            "use work.pk.all;\n\
+             entity f is end entity;\n\
+             architecture a of f is signal n, width : integer; begin\n\
+               n <= width; n <= work.pk.left;\n\
+             end architecture;\n",
+        ),
+    ]);
+    assert_eq!(
+        vhdl_package_calls(&r),
+        [
+            "e.one_name -> pk.left high",
+            "e.one_name -> pk.side high",
+            "e.one_name -> pk.width high",
+            "e.plain -> pk.left high",
+            "e.plain -> pk.side high",
+            "e.plain -> pk.width high",
+            "e.textio -> pk.left medium",
+            "e.textio -> pk.side medium",
+            "e.textio -> pk.width medium",
+            "f.a -> pk.left high",
+        ]
+    );
+}
+
 /// VHDL: a resolution function in a subtype indication, an alias of a
 /// function and of a package, and a method of an element or a field.
 #[test]

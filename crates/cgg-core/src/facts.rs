@@ -3092,8 +3092,8 @@ pub struct VhdlFacts {
     pub instances: Vec<(String, String)>,
     /// Use clauses.
     pub uses: Vec<VhdlUse>,
-    /// Contexts referred to (`context lib.ctx;`) as `(lib, ctx)`.
-    pub contexts: Vec<(String, String)>,
+    /// Contexts referred to (`context lib.ctx;`): `package` is the context.
+    pub contexts: Vec<VhdlUse>,
     /// `configuration c of e`: `(c, e)`.
     pub configurations: Vec<(String, String)>,
     /// `for u : comp use entity work.e`: `(comp, e)`.
@@ -3250,8 +3250,11 @@ pub struct VhdlAlias {
 /// `use lib.pkg.all;` or `use lib.pkg.name;`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VhdlUse {
-    /// The context declaration holding the clause; empty for the file's own.
+    /// The context declaration holding the clause, if one does.
     pub context: String,
+    /// The region the clause is in force in: the design unit it stands
+    /// before, or the region it is written in.
+    pub scope: String,
     pub library: String,
     pub package: String,
     /// `None` for `.all`.

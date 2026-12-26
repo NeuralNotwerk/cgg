@@ -61,6 +61,7 @@ impl LanguagePlugin for VhdlPlugin {
             package_declaration: false,
             package_body: false,
             context: String::new(),
+            unclaimed: (0, 0),
         };
         w.walk(tree.root_node());
         facts.vhdl = Some(Box::new(w.unit));
@@ -88,6 +89,9 @@ struct VhdlWalker<'a> {
     package_body: bool,
     /// The context declaration being walked.
     context: String,
+    /// The first use clause and context reference whose design unit is
+    /// still to come.
+    unclaimed: (usize, usize),
 }
 
 /// How a `name` node is used where it stands.
@@ -251,6 +255,25 @@ impl<'a> VhdlWalker<'a> {
             .unwrap_or_default()
     }
 
+    /// The context clauses above a design unit are those of `scope`.
+    fn claim(&mut self, scope: &str) {
+        let (uses, contexts) = self.unclaimed;
+        let above = self.unit.uses[uses..].iter_mut();
+        for u in above.chain(&mut self.unit.contexts[contexts..]) {
+            if u.scope.is_empty() {
+                u.scope = scope.to_string();
+            }
+        }
+        self.unclaimed = (self.unit.uses.len(), self.unit.contexts.len());
+    }
+
+    /// The same for a unit that is no region and calls nothing.
+    fn claim_unnamed(&mut self) {
+        if self.region.is_empty() {
+            self.unclaimed = (self.unit.uses.len(), self.unit.contexts.len());
+        }
+    }
+
     fn walk(&mut self, node: Node) {
         match node.kind() {
             "entity_declaration" => {
@@ -309,6 +332,7 @@ impl<'a> VhdlWalker<'a> {
                     let of = self.last(of);
                     self.unit.instances.push((name.to_ascii_lowercase(), of));
                 }
+                self.claim_unnamed();
                 return;
             }
             "configuration_declaration" => {
@@ -326,6 +350,7 @@ impl<'a> VhdlWalker<'a> {
                         .push((name.to_ascii_lowercase(), of));
                 }
                 self.bindings(node);
+                self.claim_unnamed();
                 return;
             }
             "configuration_specification" => {
@@ -550,6 +575,20 @@ impl<'a> VhdlWalker<'a> {
                 self.name(node, Use::Value);
                 return;
             }
+            // A name of the standard packages outside any `name` node; the
+            // tree may have a function of it (`ack`).
+            "library_constant_character"
+            | "library_constant_debug"
+            | "library_constant_env"
+            | "library_constant_standard"
+                if !self.choice =>
+            {
+                let name = self.lower(node);
+                if !self.hidden(&name) {
+                    self.bare(node, vec![VhdlPart::Id(name)]);
+                }
+                return;
+            }
             "library_clause" => {
                 if let Some(list) = self.child_kind(node, "logical_name_list") {
                     let names: Vec<String> = self
@@ -620,6 +659,10 @@ impl<'a> VhdlWalker<'a> {
 
     fn inside(&mut self, name: String, node: Node) {
         self.enter(name);
+        if self.unclaimed != (self.unit.uses.len(), self.unit.contexts.len()) {
+            let scope = self.region.clone();
+            self.claim(&scope);
+        }
         self.walk_children(node);
         self.leave();
     }
@@ -650,24 +693,27 @@ impl<'a> VhdlWalker<'a> {
     fn visible(&mut self, used: bool, path: &str) {
         let path = path.to_ascii_lowercase();
         let segs: Vec<&str> = path.split('.').collect();
+        let clause = |library: &str, package: &str, name: &str| VhdlUse {
+            context: self.context.clone(),
+            scope: self.region.clone(),
+            library: library.to_string(),
+            package: package.to_string(),
+            name: (name != "all").then(|| name.to_string()),
+        };
         match segs.as_slice() {
-            [library, name] if !used => self
-                .unit
-                .contexts
-                .push((library.to_string(), name.to_string())),
-            [library, package, name] if used => self.unit.uses.push(VhdlUse {
-                context: self.context.clone(),
-                library: library.to_string(),
-                package: package.to_string(),
-                name: (*name != "all").then(|| name.to_string()),
-            }),
+            [library, name] if !used => {
+                let c = clause(library, name, "all");
+                self.unit.contexts.push(c);
+            }
+            [library, package, name] if used => {
+                let u = clause(library, package, name);
+                self.unit.uses.push(u);
+            }
             // `use p.all;` of a package instantiated here.
-            [package, name] if used => self.unit.uses.push(VhdlUse {
-                context: self.context.clone(),
-                library: "work".into(),
-                package: package.to_string(),
-                name: (*name != "all").then(|| name.to_string()),
-            }),
+            [package, name] if used => {
+                let u = clause("work", package, name);
+                self.unit.uses.push(u);
+            }
             _ => {}
         }
     }
@@ -1449,11 +1495,11 @@ impl<'a> VhdlWalker<'a> {
                             .all(|e| e.kind() == "association_element")
                     })
             })
-            && kids.first().is_some_and(|n| {
-                matches!(
-                    n.kind(),
-                    "identifier" | "library_namespace" | "library_function"
-                )
+            && kids.first().is_some_and(|n| match n.kind() {
+                "identifier" | "library_namespace" | "library_function" => true,
+                "library_constant" => true,
+                "library_type" => SPARE_TYPES.contains(&self.lower(*n).as_str()),
+                _ => false,
             });
         if used == Use::Value {
             self.value_calls(node, &kids);
@@ -1482,7 +1528,11 @@ impl<'a> VhdlWalker<'a> {
         let step = |n: &Node| {
             matches!(
                 n.kind(),
-                "identifier" | "library_namespace" | "library_function"
+                "identifier"
+                    | "library_namespace"
+                    | "library_function"
+                    | "library_constant"
+                    | "library_type"
             )
         };
         if !kids.first().is_some_and(step) {
@@ -1518,6 +1568,10 @@ impl<'a> VhdlWalker<'a> {
         }
     }
 }
+
+/// Types only `std.textio`, `std.env` or `ieee.math_complex` declares, so
+/// that `width(3)` need be no conversion.
+const SPARE_TYPES: &[&str] = &["complex", "directory", "line", "side", "text", "width"];
 
 /// Where a name is a design unit, a type, a label or a unit of measure,
 /// never the call of a function.
