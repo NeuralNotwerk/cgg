@@ -100,6 +100,30 @@ fn is_function(kind: &str) -> bool {
     )
 }
 
+/// Every name a pattern gives a value to; a default's value is code.
+fn names_in<'t>(pattern: Node<'t>, out: &mut Vec<Node<'t>>) {
+    match pattern.kind() {
+        "identifier" | "shorthand_property_identifier_pattern" => out.push(pattern),
+        "member_expression" | "subscript_expression" => {}
+        "assignment_pattern" | "object_assignment_pattern" => {
+            if let Some(l) = pattern.child_by_field_name("left") {
+                names_in(l, out);
+            }
+        }
+        "pair_pattern" => {
+            if let Some(v) = pattern.child_by_field_name("value") {
+                names_in(v, out);
+            }
+        }
+        _ => {
+            let mut c = pattern.walk();
+            for k in pattern.named_children(&mut c) {
+                names_in(k, out);
+            }
+        }
+    }
+}
+
 impl<'a> Reader<'a> {
     fn text(&self, n: Node) -> &'a str {
         n.utf8_text(self.source).unwrap_or("")
@@ -126,35 +150,11 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Every name a pattern gives a value to; a default's value is code.
-    fn names<'t>(&self, pattern: Node<'t>, out: &mut Vec<Node<'t>>) {
-        match pattern.kind() {
-            "identifier" | "shorthand_property_identifier_pattern" => out.push(pattern),
-            "member_expression" | "subscript_expression" => {}
-            "assignment_pattern" | "object_assignment_pattern" => {
-                if let Some(l) = pattern.child_by_field_name("left") {
-                    self.names(l, out);
-                }
-            }
-            "pair_pattern" => {
-                if let Some(v) = pattern.child_by_field_name("value") {
-                    self.names(v, out);
-                }
-            }
-            _ => {
-                let mut c = pattern.walk();
-                for k in pattern.named_children(&mut c) {
-                    self.names(k, out);
-                }
-            }
-        }
-    }
-
     /// Gives the names of `pattern` a value, `this` where `this` is set;
     /// `over` is where they are declared, if they are.
     fn give(&mut self, pattern: Node, over: Option<Node>, this: bool) {
         let mut names = Vec::new();
-        self.names(pattern, &mut names);
+        names_in(pattern, &mut names);
         let this = this && pattern.kind() == "identifier";
         for n in names {
             let name = self.text(n);
