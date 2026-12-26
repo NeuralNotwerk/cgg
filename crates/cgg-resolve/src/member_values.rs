@@ -17,7 +17,9 @@
 //!   whatever their type, then those of the types around it. Methods and
 //!   properties of one name overload each other.
 //! * Groovy: the methods of the class and its bases, what a static import
-//!   names, then the properties, private ones of a base left out.
+//!   names, then the properties, private ones of a base left out. In a
+//!   closure the methods of its delegate, which the tree does not show,
+//!   come before the properties too: such a call is left alone.
 //!
 //! A base the tree does not declare, or several types might be, ends the
 //! reading there: it takes no edge away.
@@ -185,6 +187,7 @@ impl<'a> Types<'a> {
                 || r.value_ref
                 || r.property_read
                 || r.constructs
+                || r.loose_self
                 || f.ns_calls.contains_key(&i)
             {
                 continue;
@@ -279,14 +282,9 @@ impl<'a> Types<'a> {
                 if found.is_none() {
                     found = bodies
                         .iter()
-                        .flat_map(|(i, b)| b.values.iter().map(move |v| (*i, v)))
-                        .filter(|(i, v)| {
-                            v.name == name
-                                && (!v.private
-                                    || p == own
-                                    || *i == fi && f.language == "swift")
-                        })
-                        .find_map(|(_, v)| self.callable(&f.language, v));
+                        .flat_map(|(_, b)| &b.values)
+                        .filter(|v| v.name == name && (!v.private || p == own))
+                        .find_map(|v| self.callable(&f.language, v));
                 }
                 if found.is_some() && !methods_first {
                     continue;
