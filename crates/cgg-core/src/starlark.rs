@@ -24,6 +24,9 @@ pub enum StarExpr {
     /// The name a `load` takes out of a file: the load, by index in
     /// [`StarlarkFacts::loads`], and the name in that file.
     Loaded(u32, String),
+    /// `import_module("./x.star")`: the file, as an object with its names
+    /// for members (Kurtosis), by index in [`StarlarkFacts::modules`].
+    Module(u32),
     /// `struct(a = f)`. `open`: also given `**kwargs`.
     Struct {
         members: Vec<(String, StarExpr)>,
@@ -36,6 +39,8 @@ pub enum StarExpr {
     Index(Box<StarExpr>, Option<String>),
     /// The result of a call.
     Call(Box<StarExpr>),
+    /// `lambda x: f(self, x)`, which runs `f`.
+    Forward(Box<StarExpr>),
     /// `a if c else b`, `a or b`, `t + u`.
     Choice(Vec<StarExpr>),
 }
@@ -46,12 +51,16 @@ impl StarExpr {
         match self {
             StarExpr::Unknown | StarExpr::None | StarExpr::Plain => false,
             StarExpr::Param(_) | StarExpr::Builtin(_) => false,
-            StarExpr::Var(_) | StarExpr::Def(_) | StarExpr::Loaded(..) => true,
+            StarExpr::Var(_)
+            | StarExpr::Def(_)
+            | StarExpr::Loaded(..)
+            | StarExpr::Module(_) => true,
             StarExpr::Struct { members, .. } => members.iter().any(|(_, e)| e.leads()),
             StarExpr::Table(items) => items.iter().any(|(_, e)| e.leads()),
-            StarExpr::Member(on, _) | StarExpr::Index(on, _) | StarExpr::Call(on) => {
-                on.leads()
-            }
+            StarExpr::Member(on, _)
+            | StarExpr::Index(on, _)
+            | StarExpr::Call(on)
+            | StarExpr::Forward(on) => on.leads(),
             StarExpr::Choice(of) => of.iter().any(StarExpr::leads),
         }
     }
@@ -84,6 +93,8 @@ pub struct StarlarkFacts {
     pub names: BTreeMap<String, u32>,
     /// The label of each `load`, and the `site_byte` of its import record.
     pub loads: Vec<(String, u32)>,
+    /// The paths `import_module` is given.
+    pub modules: Vec<String>,
     /// What each function returns, by the function's start byte.
     pub results: BTreeMap<u32, Vec<StarExpr>>,
     /// The calls [`crate::FileFacts::references`] holds.

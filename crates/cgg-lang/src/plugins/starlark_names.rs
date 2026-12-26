@@ -26,12 +26,14 @@ pub(super) fn collect(
             file_name,
             Some("MODULE.bazel" | "WORKSPACE" | "WORKSPACE.bazel")
         ),
+        modules: Default::default(),
     };
     let mut names = Vec::new();
     n.bound_names(root, &mut names);
     n.open_scope(names, true);
     n.facts.names = n.scopes[0].iter().map(|(k, v)| (k.clone(), *v)).collect();
     n.walk(root);
+    n.facts.modules = n.modules.into_inner();
     n.facts
 }
 
@@ -43,6 +45,8 @@ struct Names<'s> {
     /// The function around, by start byte.
     function: Option<u32>,
     declares_repo: bool,
+    /// The paths `import_module` is given.
+    modules: std::cell::RefCell<Vec<String>>,
 }
 
 /// The arguments of a call.
@@ -217,6 +221,21 @@ impl<'s> Names<'s> {
         }
     }
 
+    /// `HANDLERS["k"] = f`: an entry of what `HANDLERS` holds.
+    fn written_entry(&mut self, left: Node<'_>, value: &StarExpr) {
+        if left.kind() == "subscript"
+            && value.leads()
+            && let (Some(on), Some(key)) = (
+                left.child_by_field_name("value"),
+                left.child_by_field_name("subscript"),
+            )
+            && let StarExpr::Var(v) = self.expr(on, 0)
+        {
+            let entry = StarExpr::Table(vec![(self.string(key), value.clone())]);
+            self.facts.vars[v as usize].values.push(entry);
+        }
+    }
+
     fn walk(&mut self, node: Node<'_>) {
         match node.kind() {
             "function_definition" => {
@@ -246,6 +265,7 @@ impl<'s> Names<'s> {
                     node.child_by_field_name("right"),
                 ) {
                     let v = self.expr(right, 0);
+                    self.written_entry(left, &v);
                     self.bind(left, v);
                     if left.kind() != "identifier" {
                         self.walk(left);
@@ -502,10 +522,10 @@ impl<'s> Names<'s> {
             | "float"
             | "true"
             | "false"
-            | "lambda"
             | "comparison_operator"
             | "not_operator"
             | "unary_operator" => StarExpr::Plain,
+            "lambda" => self.forwarded(n, depth),
             "parenthesized_expression" => {
                 n.named_child(0).map_or(StarExpr::Unknown, read)
             }
@@ -566,6 +586,33 @@ impl<'s> Names<'s> {
         }
     }
 
+    /// `lambda x: f(self, x)` runs the function `f`; what any other lambda
+    /// calls is the function's around it.
+    fn forwarded(&self, n: Node<'_>, depth: usize) -> StarExpr {
+        let callee = n
+            .child_by_field_name("body")
+            .filter(|b| b.kind() == "call")
+            .and_then(|b| b.child_by_field_name("function"))
+            .filter(|f| f.kind() == "identifier");
+        let taken = |name: &str| {
+            n.child_by_field_name("parameters")
+                .map(named)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|p| match p.kind() {
+                    "identifier" => Some(p),
+                    _ => p.child_by_field_name("name").or_else(|| p.named_child(0)),
+                })
+                .any(|p| self.text(p) == name)
+        };
+        match callee {
+            Some(f) if !taken(self.text(f)) => {
+                StarExpr::Forward(Box::new(self.expr(f, depth + 1)))
+            }
+            _ => StarExpr::Plain,
+        }
+    }
+
     fn call_expr(&self, n: Node<'_>, depth: usize) -> StarExpr {
         let read = |k: Node<'_>| self.expr(k, depth + 1);
         let Some(callee) = n.child_by_field_name("function").map(read) else {
@@ -602,6 +649,27 @@ impl<'s> Names<'s> {
                     },
                 ));
                 choice(of)
+            }
+            ("import_module", [path, ..]) => {
+                let Some(path) = self.string(*path) else {
+                    return StarExpr::Unknown;
+                };
+                let mut modules = self.modules.borrow_mut();
+                let at = modules.iter().position(|m| *m == path);
+                StarExpr::Module(at.unwrap_or_else(|| {
+                    modules.push(path);
+                    modules.len() - 1
+                }) as u32)
+            }
+            // `Info, _new = provider(init = _init)`: `Info(…)` runs `_init`.
+            ("provider", _) => {
+                let init = keywords().into_iter().find(|(k, _)| k == "init");
+                match init {
+                    Some((_, e)) => {
+                        StarExpr::Table(vec![(None, e), (None, StarExpr::Plain)])
+                    }
+                    None => StarExpr::Call(Box::new(callee)),
+                }
             }
             ("list" | "tuple" | "sorted" | "reversed" | "set", [of, ..]) => read(*of),
             ("getattr", [on, key, default @ ..]) => {

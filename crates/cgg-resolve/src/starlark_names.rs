@@ -381,7 +381,12 @@ impl<'a> Tree<'a> {
                 tables: vec![(fi, e)],
                 ..Held::default()
             },
+            // Without its members, a value like any other.
+            StarExpr::Module(_) => Held::unknown(),
             StarExpr::Member(on, name) => {
+                if let StarExpr::Module(m) = self.written(fi, on) {
+                    return self.module_member(fi, *m, name, depth);
+                }
                 let on = self.eval(fi, on, depth + 1);
                 let mut held = self.rest(&on);
                 for (at, table) in on.tables {
@@ -436,6 +441,17 @@ impl<'a> Tree<'a> {
                 }
                 held
             }
+            StarExpr::Forward(to) => {
+                let to = self.eval(fi, to, depth + 1);
+                match to.funcs.is_empty() {
+                    true => Held::plain(),
+                    false => Held {
+                        funcs: to.funcs,
+                        guess: true,
+                        ..Held::default()
+                    },
+                }
+            }
             StarExpr::Choice(of) => {
                 let mut held = Held::default();
                 for e in of {
@@ -459,29 +475,70 @@ impl<'a> Tree<'a> {
 
     fn element(&mut self, on: Held<'a>, key: Option<&str>, depth: usize) -> Held<'a> {
         let mut held = self.rest(&on);
+        // Which entry it is, or that no other took its place, is a guess.
+        held.guess = true;
+        let entries = |t: &'a StarExpr| match t {
+            StarExpr::Table(items) => items.as_slice(),
+            _ => &[],
+        };
+        let has_key = key.is_some_and(|k| {
+            let mut all = on.tables.iter().flat_map(|(_, t)| entries(t));
+            all.any(|(name, _)| name.as_deref() == Some(k))
+        });
+        // No entry is written under the key: one under a key the source
+        // computes, or one it does not show.
+        held.unknown |= key.is_some() && !has_key;
         for (at, table) in on.tables {
-            let StarExpr::Table(items) = table else {
-                held.unknown = true;
-                continue;
-            };
-            let named = key.and_then(|k| {
-                items
-                    .iter()
-                    .rev()
-                    .find(|(name, _)| name.as_deref() == Some(k))
-            });
-            if let Some((_, v)) = named {
-                held.add(self.eval(at, v, depth + 1));
-                continue;
-            }
-            // Any of them, or one put there later.
-            held.guess = true;
-            held.unknown |= key.is_some();
-            for (_, v) in items {
-                held.add(self.eval(at, v, depth + 1));
+            held.unknown |= !matches!(table, StarExpr::Table(_));
+            for (name, v) in entries(table) {
+                let may = match key {
+                    Some(_) if has_key => name.as_deref() == key,
+                    Some(_) => name.is_none(),
+                    None => true,
+                };
+                if may {
+                    held.add(self.eval(at, v, depth + 1));
+                }
             }
         }
         held
+    }
+
+    /// A member of the file `import_module` names: a path from the calling
+    /// file (`./x.star`), from the package's root (`/src/x.star`), or of a
+    /// package by its address (`github.com/org/package/src/x.star`).
+    fn module_member(&mut self, fi: usize, m: u32, name: &str, depth: usize) -> Held<'a> {
+        let Some(path) = star(&self.facts[fi]).and_then(|s| s.modules.get(m as usize))
+        else {
+            return Held::unknown();
+        };
+        let dir = self.facts[fi].path.parent().unwrap_or(Path::new(""));
+        let above = |rel: &str| dir.ancestors().find_map(|a| self.below(a, rel));
+        let (file, guess) = if path.starts_with('.') {
+            let at = crate::cross_file::normalize_lexically(&dir.join(path));
+            (self.by_path.get(at.as_path()).copied(), false)
+        } else if let Some(rel) = path.strip_prefix('/') {
+            (above(rel), false)
+        } else {
+            let rel: Vec<&str> = path.splitn(4, '/').skip(3).collect();
+            (rel.first().and_then(|r| above(r)), true)
+        };
+        let var = file.and_then(|f| {
+            let v = star(&self.facts[f])?.names.get(name)?;
+            Some((f, *v))
+        });
+        match var {
+            Some((f, v)) => {
+                let mut held = self.var(f, v, depth + 1);
+                held.guess |= guess;
+                held
+            }
+            None => Held {
+                outside: (guess && file.is_none()).then(|| path.clone()),
+                plain: !guess || file.is_some(),
+                ..Held::default()
+            },
+        }
     }
 
     fn loaded(&mut self, fi: usize, load: u32, name: &str, depth: usize) -> Held<'a> {
@@ -516,11 +573,14 @@ impl<'a> Tree<'a> {
     /// all of them.
     fn by_member(&self, fi: usize, on: &StarExpr, name: &str, cap: usize) -> Vec<Func> {
         let context = |e: &StarExpr| matches!(e, StarExpr::Param(p) if STARLARK_CONTEXTS.contains(&p.as_str()));
-        let of_context = match self.written(fi, on) {
+        let refused = match self.written(fi, on) {
+            // What a call gives (`expect.that_str(s).equals(t)`) is most
+            // often another library's object.
+            StarExpr::Call(_) => true,
             StarExpr::Member(up, m) => m == "actions" || context(self.written(fi, up)),
             e => context(e),
         };
-        if of_context || cap == 0 || STARLARK_VALUE_METHODS.contains(&name) {
+        if refused || cap == 0 || STARLARK_VALUE_METHODS.contains(&name) {
             return Vec::new();
         }
         let all = self.members.get(name).map_or(&[][..], Vec::as_slice);
@@ -536,12 +596,21 @@ impl<'a> Tree<'a> {
     }
 
     /// A name's one value, or the expression itself.
-    fn written(&self, fi: usize, e: &'a StarExpr) -> &'a StarExpr {
+    fn written<'e>(&self, fi: usize, e: &'e StarExpr) -> &'e StarExpr
+    where
+        'a: 'e,
+    {
         let StarExpr::Var(v) = e else { return e };
         match star(&self.facts[fi]).and_then(|s| s.vars.get(*v as usize)) {
             Some(var) if var.values.len() == 1 => &var.values[0],
             _ => e,
         }
+    }
+
+    fn file_level(&self, fi: usize, v: u32) -> bool {
+        star(&self.facts[fi])
+            .and_then(|s| s.vars.get(v as usize))
+            .is_some_and(|v| v.file_level)
     }
 
     fn named(&self, written: &str, funcs: &[Func], doubtful: bool) -> NsCall {
@@ -630,6 +699,13 @@ impl<'a> Tree<'a> {
         cap: usize,
         out: &mut Answers,
     ) {
+        // What a function's own `lambda` calls it calls already.
+        if let StarExpr::Var(v) = callee
+            && !self.file_level(fi, *v)
+            && matches!(self.written(fi, callee), StarExpr::Forward(_))
+        {
+            return;
+        }
         let held = self.eval(fi, callee, 0);
         if !held.funcs.is_empty() {
             let doubt =
@@ -648,10 +724,7 @@ impl<'a> Tree<'a> {
                 out.calls.push((ri, self.named(&r.name, &found, true)));
             }
             // A parameter or a local: what it holds is not known.
-            StarExpr::Var(v)
-                if star(&self.facts[fi])
-                    .and_then(|s| s.vars.get(*v as usize))
-                    .is_some_and(|v| !v.file_level) => {}
+            StarExpr::Var(v) if !self.file_level(fi, *v) => {}
             _ => out.calls.push((ri, self.named(&r.name, &[], false))),
         }
     }
