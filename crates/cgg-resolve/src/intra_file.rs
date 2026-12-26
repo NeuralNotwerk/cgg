@@ -1866,6 +1866,22 @@ pub fn link_file_in(
             })
             .map(|(i, d)| (i as u32, d))
             .collect();
+        // CMake: a command that replaces another calls it as `_name`.
+        if facts.language == "cmake"
+            && candidates.is_empty()
+            && let Some(name) = rref.name.strip_prefix('_')
+            && let Some(me) = enclosing.map(|i| &facts.definitions[i])
+            && me.simple_name == name
+        {
+            candidates.extend(
+                facts
+                    .definitions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, d)| (i as u32, d))
+                    .rfind(|(_, d)| d.simple_name == name && d.start_byte < me.start_byte),
+            );
+        }
         if php_namespaces && !rref.value_ref && !rref.receiver_hint.starts_with('$') {
             candidates.clear();
         }
@@ -3404,7 +3420,9 @@ pub fn link_file_in(
             candidates = vec![keep];
         }
         // A shell function redefined in the file: the one in force.
-        if candidates.len() > 1 && facts.language == "bash" {
+        if candidates.len() > 1
+            && matches!(facts.language.as_str(), "bash" | "cmake")
+        {
             let live = crate::shell_defs::reached(
                 &candidates,
                 enclosing.map(|i| &facts.definitions[i]),
@@ -3692,10 +3710,10 @@ pub fn link_file_in(
                     });
                 }
             }
-            // Bash: the arms of an `if` or `case` define one function
+            // Bash, CMake: the arms of an `if` or `case` define one function
             // each its own way (`shell_defs`); any may be in force.
             // Clojure: the same under an `if`, or a later redefinition.
-            _ if matches!(facts.language.as_str(), "bash" | "clojure")
+            _ if matches!(facts.language.as_str(), "bash" | "clojure" | "cmake")
                 && candidates.len() <= fanout_cap
                 && (src.is_some() || module_src.is_some()) =>
             {

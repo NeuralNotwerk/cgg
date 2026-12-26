@@ -1,6 +1,6 @@
-//! Bash: which of one file's same-named functions a call reaches.
+//! Bash and CMake: which of one file's same-named functions a call reaches.
 //!
-//! A shell function is defined when control passes its definition, so a
+//! A shell function or CMake command is defined when control passes its definition, so a
 //! later one replaces an earlier, the arms of an `if` are alternatives, and
 //! one written inside a function exists once that function has run. The
 //! conditions around each are in [`DefRecord::preproc_branches`].
@@ -84,7 +84,7 @@ pub(crate) fn reached(
 /// The definitions no other file's call reaches: `(file, start byte)`.
 pub(crate) fn hidden_from_others(facts: &[FileFacts]) -> HashSet<(FileId, u32)> {
     let mut out = HashSet::new();
-    for f in facts.iter().filter(|f| f.language == "bash") {
+    for f in facts.iter().filter(|f| matches!(f.language.as_str(), "bash" | "cmake")) {
         let mut by_name: HashMap<&str, Vec<(u32, &DefRecord)>> = HashMap::new();
         for (i, d) in f.definitions.iter().enumerate() {
             by_name
