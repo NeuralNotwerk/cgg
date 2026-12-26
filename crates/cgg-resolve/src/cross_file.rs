@@ -15013,8 +15013,12 @@ fn try_resolve_ref(
     // (`std.debug.print()`) is the function the file the path ends in
     // declares; through a dependency, external.
     if lang == "zig"
-        && !heads.locals.shadows_receiver_head(r)
-        && let Some(scoped) = libix.resolve_zig(caller_file, r)
+        && let Some(scoped) = libix.resolve_zig_site(caller_file, r).or_else(|| {
+            if heads.locals.shadows_receiver_head(r) {
+                return None;
+            }
+            libix.resolve_zig(caller_file, r)
+        })
     {
         match scoped {
             crate::modules::Scoped::Bound { cids, certain }

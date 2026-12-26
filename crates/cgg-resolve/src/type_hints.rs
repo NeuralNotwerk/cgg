@@ -3414,6 +3414,7 @@ fn propagate_file_types(
                 rref.site_byte,
                 enclosing.map(|d| (d.start_byte, d.end_byte)),
             )
+            .filter(|ty| !ty.is_empty())
         } else if go {
             // Go's own reading stays file-wide, as before; only a value
             // made through a package is looked up where it is in scope. A

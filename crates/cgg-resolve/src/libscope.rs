@@ -555,6 +555,14 @@ pub(crate) struct LibIndex<'a> {
     /// Zig: `(file, container body span)` → its value declarations by
     /// name, as written (`frame` → `Functions(@This()).frame`).
     zig_decls: HashMap<(FileId, u32, u32), HashMap<&'a str, String>>,
+    /// Zig: `(file, container start, u32::MAX for the file)` → its fields
+    /// and values, by name (`FileFacts::zig_values`).
+    zig_values: HashMap<(FileId, u32), HashMap<&'a str, &'a cgg_core::ZigValue>>,
+    /// Zig: file → its facts, for the receivers of its calls.
+    zig_facts: HashMap<FileId, &'a FileFacts>,
+    /// Zig: functions returning a type they are handed: the parameter's
+    /// position and their number of parameters.
+    zig_param_returns: HashMap<CallableId, (u32, u32)>,
     /// Perl: `(package, sub name)` → its subs (`main` for none).
     perl_subs: HashMap<(String, String), Vec<CallableId>>,
     /// Perl: every package a `package` statement of the tree declares.
@@ -3266,6 +3274,25 @@ impl<'a> LibIndex<'a> {
             }
         }
         for f in facts.iter().filter(|f| f.language == "zig") {
+            self.zig_facts.insert(f.file, f);
+            for v in &f.zig_values {
+                self.zig_values
+                    .entry((f.file, v.container))
+                    .or_default()
+                    .insert(v.name.as_str(), v);
+            }
+            if !f.zig_param_returns.is_empty() {
+                let of: HashMap<u32, Option<(u32, u32)>> =
+                    f.zig_param_returns.iter().copied().collect();
+                for c in by_file.get(&f.file).into_iter().flatten() {
+                    if let Some(own) = of.get(&c.start_byte) {
+                        self.zig_returns.remove(&c.id);
+                        if let Some(own) = own {
+                            self.zig_param_returns.insert(c.id, *own);
+                        }
+                    }
+                }
+            }
             if f.type_spans.is_empty() {
                 continue;
             }
@@ -3547,7 +3574,16 @@ impl<'a> LibIndex<'a> {
             // @import("x.zig").f;`, `const f = mod.path.f;`): the one
             // declaration the alias names, never a same-named function of
             // another file.
-            return match self.zig_bind(file, &r.name, Some(r.site_byte))? {
+            let Some(bind) = self.zig_bind(file, &r.name, Some(r.site_byte)) else {
+                // `const run = start;` names `start`.
+                let v = self.zig_values.get(&(file, u32::MAX))?.get(r.name.as_str())?;
+                return if v.field {
+                    None
+                } else {
+                    self.zig_follow(file, r.name.clone())
+                };
+            };
+            return match bind {
                 ZigBind::Import(_) | ZigBind::Instance(_) => None,
                 ZigBind::Alias(_) | ZigBind::ImportMember(..) => {
                     self.zig_follow(file, r.name.clone())
@@ -3600,6 +3636,232 @@ impl<'a> LibIndex<'a> {
         self.zig_follow(g, r.name.clone())
     }
 
+    /// The call of a receiver whose type its plugin read
+    /// ([`cgg_core::ZigSite`]): the member its type declares. `None` when
+    /// that does not lead to a type.
+    pub(crate) fn resolve_zig_site(&self, file: FileId, r: &RefRecord) -> Option<Scoped> {
+        let recv = self.zig_facts.get(&file)?.zig_receiver(r)?;
+        let fuel = std::cell::Cell::new(ZIG_FUEL);
+        let (ty, _) = self.zig_eval(file, recv, r.site_byte, &fuel)?;
+        let missing = || Some(Scoped::Refused(r.receiver_hint.clone()));
+        match ty {
+            // A file is a struct: its functions, and the names it gives
+            // others'.
+            ZigTy::File(g) => self.zig_follow(g, r.name.clone()).or_else(|| {
+                let values = self.zig_values.get(&(g, u32::MAX));
+                let declared = |n: &str| values.is_some_and(|v| v.contains_key(n))
+                    || self.zig_top.get(&g).is_some_and(|t| t.contains_key(n))
+                    || self.zig_binds.get(&g).is_some_and(|b| b.contains_key(n));
+                match declared("usingnamespace") || declared(&r.name) {
+                    true => None,
+                    false => missing(),
+                }
+            }),
+            ZigTy::Container(g, s, _) => {
+                // A tuple is indexed (`entry[1].f()`), which is not read.
+                let open = self
+                    .zig_values
+                    .get(&(g, s))
+                    .is_none_or(|v| v.contains_key("usingnamespace"));
+                match self.zig_member_of(ty, &r.name, &r.receiver_hint, 0) {
+                    Some(Scoped::Refused(_)) if open => None,
+                    found => found,
+                }
+            }
+            ZigTy::External(m) => Some(Scoped::External(m)),
+        }
+    }
+
+    /// The type of `expr` ([`cgg_core::ZigSite`]) written at `site` of
+    /// `file`, and whether it is a value rather than the type itself.
+    fn zig_eval(
+        &self,
+        file: FileId,
+        expr: &str,
+        site: u32,
+        fuel: &std::cell::Cell<u32>,
+    ) -> Option<(ZigTy, bool)> {
+        let mut segs = zig_segments(expr);
+        let head = segs.next()?;
+        // `const Self = @This();` in a file is the file.
+        let step = |(ty, value), seg: ZigSeg| match ty {
+            ZigTy::Container(g, 0, _) => (ZigTy::File(g), value | seg.instance),
+            ty => (ty, value | seg.instance),
+        };
+        let mut at = step(self.zig_head(file, head, site, fuel)?, head);
+        for seg in segs {
+            at = step(self.zig_next(at, seg, (file, site), fuel)?, seg);
+        }
+        Some(at)
+    }
+
+    fn zig_head(
+        &self,
+        file: FileId,
+        seg: ZigSeg,
+        site: u32,
+        fuel: &std::cell::Cell<u32>,
+    ) -> Option<(ZigTy, bool)> {
+        fuel.set(fuel.get().checked_sub(1)?);
+        if let Some(at) = seg.name.strip_prefix("@at:") {
+            let at: u32 = at.parse().ok()?;
+            let &(s, e) = self.zig_containers.get(&file)?.iter().find(|(s, _)| *s == at)?;
+            return Some((ZigTy::Container(file, s, e), true));
+        }
+        let around = || {
+            let mut v: Vec<(u32, u32)> = self
+                .zig_containers
+                .get(&file)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|(s, e)| *s <= site && site < *e)
+                .collect();
+            v.sort_by_key(|(s, e)| e - s);
+            v
+        };
+        if let Some(args) = seg.args {
+            // A function of a container around the site, or of the file.
+            let own = around()
+                .into_iter()
+                .find_map(|(s, e)| self.zig_members.get(&(file, s, e))?.get(seg.name))
+                .or_else(|| self.zig_top.get(&file)?.get(seg.name));
+            if let Some(fns) = own {
+                return self.zig_call(fns, args, (file, site), fuel);
+            }
+            let ty = self.zig_built(file, &format!("{}()", seg.name), Some(site), 0)?;
+            return Some((ty, !zig_type_name(seg.name)));
+        }
+        // Declared around the site, then what the file names.
+        let declared = |s: u32| {
+            let v = self.zig_values.get(&(file, s))?.get(seg.name)?;
+            (!v.field).then_some(*v)
+        };
+        if let Some(v) = around().into_iter().find_map(|(s, _)| declared(s)) {
+            return self.zig_value(file, v, fuel);
+        }
+        let name = [seg.name.to_string()];
+        if let Some(ty) = self.zig_type(file, &name, Some(site), Some(site), 0) {
+            let value = matches!(
+                self.zig_bind(file, seg.name, Some(site)),
+                Some(ZigBind::Instance(_))
+            ) && !zig_type_name(seg.name);
+            return Some((ty, value));
+        }
+        self.zig_value(file, declared(u32::MAX)?, fuel)
+    }
+
+    /// The type of a value or field file `file` declares.
+    fn zig_value(
+        &self,
+        file: FileId,
+        v: &cgg_core::ZigValue,
+        fuel: &std::cell::Cell<u32>,
+    ) -> Option<(ZigTy, bool)> {
+        if v.expr.is_empty() || v.expr == v.name {
+            return None;
+        }
+        // Inside its container, whose names it is written with.
+        let site = v.container.checked_add(1).unwrap_or(0);
+        self.zig_eval(file, &v.expr, site, fuel)
+    }
+
+    /// The member `seg` of a type or value: a field, a declaration, or what
+    /// a call of one gives. `from` is where the expression is written.
+    fn zig_next(
+        &self,
+        (ty, value): (ZigTy, bool),
+        seg: ZigSeg,
+        from: (FileId, u32),
+        fuel: &std::cell::Cell<u32>,
+    ) -> Option<(ZigTy, bool)> {
+        fuel.set(fuel.get().checked_sub(1)?);
+        let g = match ty {
+            ZigTy::External(m) => {
+                let Some(args) = seg.args else {
+                    // A field of a value of a package's type may hold
+                    // anything.
+                    return (!value).then_some((ZigTy::External(m), false));
+                };
+                // `gpa.create(App)`, `gpa.alloc(App, n)`.
+                if matches!(m.as_str(), "std") && ZIG_ALLOCATES.contains(&seg.name) {
+                    let ty = args.split(',').next().filter(|a| *a != "_" && !a.is_empty())?;
+                    let (ty, _) = self.zig_eval(from.0, &ty.replace('/', "."), from.1, fuel)?;
+                    return Some((ty, true));
+                }
+                let kept = if value {
+                    ZIG_SAME_LIBRARY.contains(&seg.name)
+                } else {
+                    seg.name.starts_with("init") || zig_type_name(seg.name)
+                };
+                return kept.then(|| (ZigTy::External(m), !zig_type_name(seg.name)));
+            }
+            ZigTy::File(g) => (g, u32::MAX, u32::MAX),
+            ZigTy::Container(g, s, e) => (g, s, e),
+        };
+        let (g, s, e) = g;
+        let file = s == u32::MAX;
+        if let Some(args) = seg.args {
+            let fns = if file {
+                self.zig_top.get(&g).and_then(|t| t.get(seg.name))
+            } else {
+                self.zig_members.get(&(g, s, e)).and_then(|t| t.get(seg.name))
+            };
+            if let Some(fns) = fns {
+                return self.zig_call(fns, args, from, fuel);
+            }
+            // `pub const init = other.init;`
+            let alias = if file {
+                self.zig_follow(g, seg.name.to_string())?
+            } else {
+                let v = self.zig_decls.get(&(g, s, e))?.get(seg.name)?;
+                self.zig_alias_call(g, (s, e), v, 1)?
+            };
+            return match alias {
+                Scoped::Bound { cids, certain: true } => {
+                    self.zig_call(&cids, args, from, fuel)
+                }
+                _ => None,
+            };
+        }
+        if let Some(v) = self.zig_values.get(&(g, s)).and_then(|v| v.get(seg.name)) {
+            return self.zig_value(g, v, fuel);
+        }
+        let name = [seg.name.to_string()];
+        let nested = if file {
+            self.zig_type(g, &name, None, None, 0)
+        } else {
+            self.zig_nested(ZigTy::Container(g, s, e), &name, 0)
+        };
+        nested.map(|ty| (ty, !zig_type_name(seg.name)))
+    }
+
+    /// What a call of the one function `fns` holds gives: a type function's
+    /// container, the declared return type, or the type it is handed.
+    fn zig_call(
+        &self,
+        fns: &[CallableId],
+        args: &str,
+        from: (FileId, u32),
+        fuel: &std::cell::Cell<u32>,
+    ) -> Option<(ZigTy, bool)> {
+        let [f] = fns else {
+            return None;
+        };
+        if let Some(&(i, params)) = self.zig_param_returns.get(f) {
+            let args: Vec<&str> = args.split(',').collect();
+            // A method call writes no receiver.
+            let skipped = params.checked_sub(args.len() as u32).filter(|n| *n <= 1)?;
+            let ty = args.get(i.checked_sub(skipped)? as usize)?;
+            if *ty == "_" || ty.is_empty() {
+                return None;
+            }
+            let (ty, _) = self.zig_eval(from.0, &ty.replace('/', "."), from.1, fuel)?;
+            return Some((ty, true));
+        }
+        Some((self.zig_result(fns, 0)?, !self.zig_type_fns.contains(f)))
+    }
+
     /// `name` in Zig file `g`: its one top-level declaration there, or,
     /// when `g` binds `name` to an alias or an imported member, what that
     /// names, followed.
@@ -3616,7 +3878,17 @@ impl<'a> LibIndex<'a> {
                     _ => None,
                 };
             }
-            let path: Vec<String> = match self.zig_binds.get(&g)?.get(&name)? {
+            let Some(bind) = self.zig_binds.get(&g).and_then(|b| b.get(&name)) else {
+                // `pub const run = start;`: another name for a declaration
+                // of the file.
+                let v = self.zig_values.get(&(g, u32::MAX))?.get(name.as_str())?;
+                if v.field || v.expr.is_empty() || v.expr.contains(['.', '(', '!', '@']) {
+                    return None;
+                }
+                name = v.expr.clone();
+                continue;
+            };
+            let path: Vec<String> = match bind {
                 ZigBind::Alias(p) => p.split('.').map(str::to_string).collect(),
                 ZigBind::ImportMember(spec, members) => {
                     // Resolved from `g`: the import spec, then the members.
@@ -4875,6 +5147,48 @@ fn scala_import(imp: &ImportRecord, im: &mut ScalaImports) {
     if let Some((_, last)) = path.rsplit_once('.') {
         im.exact.insert(last.to_string(), path.to_string());
     }
+}
+
+/// How many names one Zig receiver may be followed through.
+const ZIG_FUEL: u32 = 200;
+
+/// `std.mem.Allocator`'s functions that return the type they are handed.
+const ZIG_ALLOCATES: &[&str] =
+    &["create", "alloc", "alignedAlloc", "allocSentinel", "allocWithOptions"];
+
+/// Methods of a standard library value that give another one of its own.
+const ZIG_SAME_LIBRARY: &[&str] =
+    &["allocator", "iterator", "keyIterator", "valueIterator", "reader", "writer"];
+
+/// Zig names types, and functions returning one, in capitals.
+fn zig_type_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_uppercase())
+}
+
+/// One step of a [`cgg_core::ZigSite`]: `name`, `name(args)`, `name!`.
+#[derive(Clone, Copy)]
+struct ZigSeg<'e> {
+    name: &'e str,
+    args: Option<&'e str>,
+    instance: bool,
+}
+
+fn zig_segments(expr: &str) -> impl Iterator<Item = ZigSeg<'_>> {
+    expr.split('.').filter(|s| !s.is_empty()).map(|s| {
+        let (s, instance) = match s.strip_suffix('!') {
+            Some(s) => (s, true),
+            None => (s, false),
+        };
+        let (name, args) = match s.split_once('(') {
+            Some((n, a)) => (n, Some(a.trim_end_matches(')'))),
+            None => (s, None),
+        };
+        ZigSeg {
+            name,
+            args,
+            instance,
+        }
+    })
 }
 
 /// `List(u8).init(x)` → `List().init()`: the calls of a type expression

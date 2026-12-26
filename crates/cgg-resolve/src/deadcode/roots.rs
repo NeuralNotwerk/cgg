@@ -1169,6 +1169,8 @@ pub(crate) fn discover_with(
     // The functions a behaviour asks of an Erlang module declaring it.
     behaviour_callbacks(graph, facts, &mut set, &mut seen);
 
+    let zig = ZigRoots::build(facts);
+
     // --- Remaining per-node rules ---------------------------------------
     for (id, node) in &graph.callables {
         if node.synthetic {
@@ -1233,6 +1235,13 @@ pub(crate) fn discover_with(
                 format!("entry point `{}`", node.simple_name),
                 &mut seen,
             );
+            continue;
+        }
+
+        if lang == "zig"
+            && let Some((kind, rule, why)) = zig.root(node)
+        {
+            set.push(graph, *id, kind, rule, why, &mut seen);
             continue;
         }
 
@@ -2288,6 +2297,131 @@ fn minted_toplevel_closures(
             seen,
         );
     }
+}
+
+/// What tells the Zig functions the build system, the standard library or
+/// the linker call.
+#[derive(Default)]
+struct ZigRoots {
+    /// Files named `build.zig`.
+    build: HashSet<FileId>,
+    /// Files that declare the program's entry.
+    program: HashSet<FileId>,
+    /// Files that are a struct with fields.
+    structs: HashSet<FileId>,
+    /// The file-level functions, by file and start.
+    top: HashSet<(FileId, u32)>,
+}
+
+impl ZigRoots {
+    fn build(facts: &[FileFacts]) -> Self {
+        let mut out = Self::default();
+        let entries = LANG_ENTRY
+            .iter()
+            .find(|(l, _)| *l == "zig")
+            .map_or(&[][..], |(_, n)| *n);
+        for f in facts.iter().filter(|f| f.language == "zig") {
+            if f.path.file_name().is_some_and(|n| n == "build.zig") {
+                out.build.insert(f.file);
+            }
+            if f.zig_values
+                .iter()
+                .any(|v| v.field && v.container == u32::MAX)
+            {
+                out.structs.insert(f.file);
+            }
+            for d in &f.definitions {
+                if d.variant != cgg_core::DefVariant::FreeFunction {
+                    continue;
+                }
+                out.top.insert((f.file, d.start_byte));
+                let name = d.simple_name.as_str();
+                if UNIVERSAL_ENTRY.contains(&name) || entries.contains(&name) {
+                    out.program.insert(f.file);
+                }
+            }
+        }
+        out
+    }
+
+    fn root(
+        &self,
+        node: &cgg_core::graph::CallableNode,
+    ) -> Option<(RootKind, &'static str, String)> {
+        let sig = node.signature_hint.trim_start();
+        let words = sig.split('(').next().unwrap_or("");
+        let has = |w: &str| words.split_whitespace().any(|x| x == w);
+        let name = node.simple_name.as_str();
+        // `export fn f()`: the linker's, or the host's.
+        if has("export") {
+            return Some((
+                RootKind::FfiExport,
+                "ffi:export",
+                format!("`export fn {name}`"),
+            ));
+        }
+        if !has("pub") {
+            return None;
+        }
+        let top = self.top.contains(&(node.file, node.start_byte));
+        if top && name == "build" && self.build.contains(&node.file) {
+            return Some((
+                RootKind::ProgramEntry,
+                "zig:build",
+                "`zig build` runs the `build` of build.zig".into(),
+            ));
+        }
+        // The panic handler of a program before `std.debug.FullPanic`.
+        if top
+            && name == "panic"
+            && self.program.contains(&node.file)
+            && sig.contains("noreturn")
+        {
+            return Some((
+                RootKind::LifecycleCallback,
+                "zig:panic",
+                "`panic` of the file declaring the program's entry".into(),
+            ));
+        }
+        let (_, params) = cgg_core::stdlib::ZIG_STD_HOOKS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .filter(|_| !top || self.structs.contains(&node.file))?;
+        params.contains(&zig_param_count(sig)?).then(|| {
+            (
+                RootKind::LifecycleCallback,
+                "zig:std-hook",
+                format!("`{name}`, called by the standard library on the value's type"),
+            )
+        })
+    }
+}
+
+/// The number of parameters a Zig signature declares.
+fn zig_param_count(sig: &str) -> Option<usize> {
+    let mut depth = 0u32;
+    let mut count = 0usize;
+    let mut text = false;
+    for c in sig[sig.find('(')?..].chars() {
+        match c {
+            '(' | '[' | '{' => {
+                text |= depth > 0;
+                depth += 1;
+            }
+            ')' | ']' | '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(count + usize::from(text));
+                }
+            }
+            ',' if depth == 1 => {
+                count += usize::from(text);
+                text = false;
+            }
+            c => text |= !c.is_whitespace(),
+        }
+    }
+    None
 }
 
 fn zig_qualified_toplevel(

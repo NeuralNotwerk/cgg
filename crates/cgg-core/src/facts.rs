@@ -1957,6 +1957,17 @@ pub struct FileFacts {
     /// several.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub zig_type_results: Vec<(u32, String)>,
+    /// Zig: the receivers of its calls, by `site_byte`. In-memory only.
+    #[serde(skip)]
+    pub zig_sites: Vec<ZigSite>,
+    /// Zig: the fields and values its containers declare.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zig_values: Vec<ZigValue>,
+    /// Zig: the functions whose declared return type is a type parameter,
+    /// as `(start byte, parameter)`: its position, and the number of
+    /// parameters; `None` when a function around it takes the type.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zig_param_returns: Vec<(u32, Option<(u32, u32)>)>,
     /// The behaviour an Erlang module declares (see [`ErlangFacts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub erlang: Option<Box<ErlangFacts>>,
@@ -2527,6 +2538,39 @@ pub struct GoReceiver {
     pub site_byte: u32,
     pub len: u32,
     pub value: GoExpr,
+}
+
+/// What the receiver of a Zig call is, read off the declarations in scope
+/// there: a path of names and calls from a name the file declares, with
+/// every pointer, optional, error union, slice and array dropped, which
+/// leaves the type a method call is made on. `Pool!.free.next()` is what
+/// `next` returns, called on the field `free` of an instance (`!`) of `Pool`;
+/// `gpa.create(App)` keeps an argument that names a type (`a/B` for `a.B`);
+/// `@This` is the container around the site and `@at:N` the one that starts
+/// at byte `N`. Empty when the receiver starts at a local whose type is not
+/// known.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ZigSite {
+    /// The call's `RefRecord::site_byte` and name.
+    pub site_byte: u32,
+    pub name: String,
+    /// Length of its receiver as written: the calls of a chain start at one
+    /// byte.
+    pub written: u32,
+    pub recv: String,
+}
+
+/// A field or value a Zig container declares.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZigValue {
+    /// Where the container's body starts; `u32::MAX` for the file.
+    pub container: u32,
+    pub name: String,
+    /// A field, which only an instance has, not a declaration in scope by
+    /// its bare name.
+    pub field: bool,
+    /// Its type expression (see [`ZigSite`]); empty when it cannot be read.
+    pub expr: String,
 }
 
 /// A container type's name and body span (see [`FileFacts::type_spans`]).
@@ -3336,6 +3380,22 @@ impl FileFacts {
         });
     }
 
+    /// The receiver of the Zig call `r` as a type expression.
+    pub fn zig_receiver(&self, r: &RefRecord) -> Option<&str> {
+        let from = self.zig_sites.partition_point(|z| z.site_byte < r.site_byte);
+        let same = || {
+            self.zig_sites[from..]
+                .iter()
+                .take_while(|z| z.site_byte == r.site_byte)
+                .filter(|z| z.name == r.name)
+        };
+        // A receiver typed since is a plain local: the shortest.
+        same()
+            .find(|z| z.written == r.receiver_hint.len() as u32)
+            .or_else(|| same().min_by_key(|z| z.written))
+            .map(|z| z.recv.as_str())
+    }
+
     pub fn new(file: FileId, path: PathBuf, language: impl Into<String>) -> Self {
         Self {
             file,
@@ -3424,6 +3484,9 @@ impl FileFacts {
             php_contracts: Vec::new(),
             php_built_fields: Vec::new(),
             zig_type_results: Vec::new(),
+            zig_sites: Vec::new(),
+            zig_values: Vec::new(),
+            zig_param_returns: Vec::new(),
             erlang: None,
             haskell: None,
             vhdl: None,

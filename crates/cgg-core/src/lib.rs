@@ -84,7 +84,7 @@ pub use facts::{
     QUALIFIER_SLOT, REASSIGNED_LOCAL, RPackage, RUST_FN_BASE, RUST_UNIT_BASE, RefRecord,
     RubyFacts, RubyIvar, RubyLevel, RubyMethod, RubyMixin, RubyType, SQL_TRIGGER_ATTR,
     STRING_REF_HINT, ScopedType, TestRole, TsHiding, TsMemberKind, TsScope,
-    TsScopeMember, TypeSpan, UnifiedDecl, UnreachableRegion, VALUE_REF_HINT,
+    TsScopeMember, TypeSpan, UnifiedDecl, UnreachableRegion, VALUE_REF_HINT, ZigSite, ZigValue,
     VHDL_ARCHITECTURE_ATTR, VHDL_PROCESS_ATTR, ValueCopy, VhdlFacts, VhdlSite, VhdlUse,
     ViewRef, Vis, VuexCall, VuexFacts, VuexOn, first_template_arg, is_declaration_file,
     last_scope_segment, looks_like_type_name, template_pointee,
