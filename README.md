@@ -162,7 +162,7 @@ cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
 | `--rollup` | (off) | Fold the graph to a coarser granularity if rendering it would exceed this token budget (`100k`, `120000`, `1.5m`). A graph already under budget is left byte-identical. The count is an **estimate**: no tokenizer ships in the binary, so the text is split the way `o200k_base` pre-tokenizes it and charged from a fitted cost table that errs high (see [Rolling up](#rolling-up)). Every rollup is announced on stderr, in the graph, and in the audit |
 | `--rollup-by` | (off) | Granularity to fold to: `callable`, `type`, `module`, `file`, `package`, `dir:N`, `language`. Applied exactly on its own; with `--rollup` it is a floor the budget may coarsen past |
 | `--from-graph` | (none) | Re-query a graph saved by an earlier `-t json` run instead of analyzing source. `--filter`, `-n`, `--exclude-*` and `--rollup` all apply to it |
-| `--fanout-cap` | 5 | Max same-named candidates for a duck-typed method call before the fan-out is dropped. Drops are recorded as `fanout-cap-exceeded` with the candidate count — never silently. A single candidate is still a guess (the receiver may be a third-party object); `0` means never guess: no duck-typed edge without type evidence, every suppressed guess audited. Prefer it for reachability audits, where a false edge costs more than a missing one |
+| `--fanout-cap` | 5 | Max same-named candidates for a duck-typed method call before the fan-out is dropped. Drops are recorded as `fanout-cap-exceeded` with the candidate count — never silently. A single candidate is still a guess (the receiver may be a third-party object); `0` means never guess: no duck-typed edge without type evidence, every suppressed guess audited. A C symbol looked up by its exact name may reach 16 definitions, or N if that is more (`0`: none). Prefer it for reachability audits, where a false edge costs more than a missing one |
 | `--include-tests` | off | Show dead-code findings that live in test scope. Test code is always analyzed and always counts as a caller. A file is test code by its language's naming convention (`*_test.go`, `test_*.py`, `*.test.ts`, `*_spec.rb`, `*.Tests.ps1`, `*_spec.lua`, `t/*.t`, `test-*.R`, `*_test.sh`/`*_tests.sh`/`test_*.sh`/`*.bats`, …) or a test directory (`test/`, `tests/`, `spec/`, …) |
 | `--ignore-file` | (none) | Path to an additional ignore file (gitignore syntax). Its patterns are anchored at the file's own directory when that directory holds the analysis root, otherwise at the root, and it wins over an in-tree `!whitelist`. **0.18.1 and earlier matched a file kept outside the tree against each path as the root was typed, so what it hid depended on how the root was spelled.** |
 | `--skip-minified` | off | Skip minified JS/CSS: `name.min.{js,mjs,cjs,css}`, or any file with one of those extensions averaging over 2,000 B/line on the first 8 KB. Bundled output has no callable structure worth graphing and dominates wall time on a mixed-language tree — but it is real source that parses, so the default walk analyzes it and dropping it is your call, not cgg's. Skips are audited as `skip_reason: minified` and counted in the run summary |
@@ -1688,8 +1688,10 @@ function each call site actually targets:
    index — including through import aliases (`use a::b::Engine as Motor`)
 4. **FFI linking** — detect `#[pyfunction]`, `#[wasm_bindgen]`,
    `#[napi]`, `@JNI`, `[DllImport]`, `extern "C"` and link across
-   language boundaries; a symbol Rust looks up by name in a loaded library
-   (`lib.get(b"f")`, `dlsym`) reaches every C-linkage definition of it
+   language boundaries. A Rust `extern` item, a .NET `[DllImport]` stub and
+   a cgo `C.f()` reach the C-linkage definition; so does a name looked up in
+   a loaded library (Rust `lib.get(b"f")`, Python `ctypes` and cffi, `dlsym`,
+   `GetProcAddress`, koffi), at `medium`, in every library that defines it
 5. **Descriptor linking** — `$ref` and shape-member edges for the
    interface languages (Smithy, Protobuf, GraphQL, OpenAPI, AsyncAPI)
 6. **Framework entry points** — recognise where control enters from

@@ -2359,6 +2359,15 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             *refs_at.entry((f.file, r.site_byte)).or_default() += 1;
         }
     }
+    // A symbol a macro looks up (`sym!(lib, "f")`) is recorded where the
+    // macro is called: that call's edge does not answer for the symbol.
+    let looked_up: HashSet<(FileId, u32, &str)> = all_facts
+        .iter()
+        .flat_map(|f| {
+            let lookups = f.symbol_lookups.iter();
+            lookups.map(move |l| (f.file, l.site_byte, l.name.as_str()))
+        })
+        .collect();
     let direct_sites: HashSet<(FileId, u32)> = graph
         .edges
         .iter()
@@ -2383,7 +2392,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             names.contains(leaf_of(&key)) || names.contains(key.as_ref())
         }) || paren_less_sites.contains(&(file, byte, name))
             || (refs_at.get(&(file, byte)) == Some(&1)
-                && direct_sites.contains(&(file, byte)))
+                && direct_sites.contains(&(file, byte))
+                && !looked_up.contains(&(file, byte, name)))
     };
 
     let mut removed_per_lang_unresolved: HashMap<String, u64> = HashMap::new();

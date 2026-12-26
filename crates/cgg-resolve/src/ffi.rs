@@ -333,6 +333,8 @@ struct SymbolUse<'a> {
     rust_abi: bool,
     /// A call through what a lookup returned.
     through: bool,
+    /// Looked up in a library, not among the program's own symbols.
+    elsewhere: bool,
     family: &'static str,
 }
 
@@ -366,6 +368,7 @@ fn link_symbols(
         cap => cap.max(SYMBOL_FANOUT_CAP),
     };
     let mut drawn: HashSet<(CallableId, CallableId)> = HashSet::new();
+    let mut dropped: HashSet<(Option<CallableId>, &str)> = HashSet::new();
     for u in &uses {
         let Some(functions) = targets.get(u.symbol) else {
             continue;
@@ -382,6 +385,9 @@ fn link_symbols(
             .iter()
             .copied()
             .filter(|id| Some(*id) != u.src)
+            // A library is loaded for what the program does not hold: a
+            // proxy exports the names it forwards to the real one.
+            .filter(|id| !u.elsewhere || path(id) != Some(u.file.path.as_path()))
             .filter(|id| {
                 !u.rust_abi
                     || graph
@@ -399,7 +405,7 @@ fn link_symbols(
             .collect();
         if !of_library.is_empty() {
             found = of_library;
-        } else if is_c_library_name(u.symbol) {
+        } else if cgg_core::stdlib::is_c_library_symbol(u.symbol) {
             // `malloc` is the C library's, whatever else defines one.
             continue;
         } else if u.declared {
@@ -426,7 +432,9 @@ fn link_symbols(
             && found.iter().all(|&id| same_parameters(graph, u, id));
         let mut used = functions.declared.clone();
         let too_many = found.len() > bound && !certain;
-        if too_many {
+        // A call through what a lookup just listed returned is no other gap.
+        let listed = too_many && !dropped.insert((u.src, u.symbol));
+        if too_many && !(listed && u.through) {
             out.unresolved.push(AuditUnresolvedCall::new(
                 u.src,
                 u.file.file,
@@ -516,6 +524,7 @@ fn symbol_uses<'a>(
                     declared: true,
                     rust_abi: d.rust_abi,
                     through: false,
+                    elsewhere: false,
                     family: if d.loaded { "pinvoke" } else { "c-abi" },
                 });
             }
@@ -532,6 +541,7 @@ fn symbol_uses<'a>(
                 declared: l.linked,
                 rust_abi: false,
                 through: l.through,
+                elsewhere: !l.linked && l.library != "<self>",
                 family: if l.linked { "cgo" } else { "dynamic-symbol" },
             });
         }
@@ -557,13 +567,6 @@ fn names_library(path: &std::path::Path, stem: &str) -> bool {
             let c = c.as_os_str().to_string_lossy();
             cgg_core::stdlib::library_stem(&c) == stem
         })
-}
-
-/// Whether the C library or the operating system provides a function of
-/// this name.
-fn is_c_library_name(name: &str) -> bool {
-    cgg_core::stdlib::SYSTEM_APIS.contains(&name)
-        || cgg_core::stdlib::stdlib_names("c").is_some_and(|s| s.contains(name))
 }
 
 /// Whether a declaration and the definition take as many parameters. A

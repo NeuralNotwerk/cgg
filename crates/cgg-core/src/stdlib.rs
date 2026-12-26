@@ -6254,6 +6254,21 @@ pub fn library_stem(library: &str) -> String {
     stem.strip_prefix("lib").unwrap_or(stem).to_string()
 }
 
+/// Whether the C library or the operating system provides a function of this
+/// name: the names glibc and its libm export, and [`SYSTEM_APIS`]. Wider than
+/// [`stdlib_names`], which decides what a C call is.
+pub fn is_c_library_symbol(name: &str) -> bool {
+    static NAMES: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    NAMES
+        .get_or_init(|| {
+            let mut names = parse(include_str!("stdlib/c_library_symbols.txt"));
+            names.extend(parse(C));
+            names.extend(SYSTEM_APIS);
+            names
+        })
+        .contains(name)
+}
+
 /// Whether the operating system or the toolchain provides a library.
 pub fn is_system_library(library: &str) -> bool {
     let stem = library_stem(library);

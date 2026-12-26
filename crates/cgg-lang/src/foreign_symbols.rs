@@ -11,8 +11,7 @@ use crate::externals::{ffi, library_symbols, memmem};
 
 /// A file spelling none of its language's words uses no such symbol.
 const WORDS: &[(&str, &[&str])] = &[
-    ("csharp", &["DllImport", "LibraryImport"]),
-    ("fsharp", &["DllImport"]),
+    ("csharp", &["DllImport", "LibraryImport", "GetExport"]),
     ("go", &["import \"C\"", "purego", "GetProcAddress", "DLL("]),
     ("python", &["ctypes", "CDLL", "dlopen"]),
     ("c", &["dlsym", "GetProcAddress"]),
@@ -33,18 +32,12 @@ pub fn applies(language: &str, src: &[u8]) -> bool {
 
 /// Record them.
 pub fn collect(tree: &Tree, src: &[u8], facts: &mut FileFacts) {
+    let found = library_symbols(&facts.language, tree, src);
+    facts.symbol_lookups.extend(found);
     match facts.language.as_str() {
-        "csharp" | "fsharp" => stubs(src, facts),
-        "go" => {
-            facts
-                .symbol_lookups
-                .extend(library_symbols("go", tree, src));
-            cgo_calls(src, facts);
-        }
-        language => {
-            let found = library_symbols(language, tree, src);
-            facts.symbol_lookups.extend(found);
-        }
+        "csharp" => stubs(src, facts),
+        "go" => cgo_calls(src, facts),
+        _ => {}
     }
 }
 
