@@ -879,7 +879,11 @@ impl<'a> CppWalker<'a> {
         if !names_lower_case(raw) {
             return;
         }
-        let Some(name) = variable_name(declarator, self.source) else {
+        let vexing = || match place {
+            cgg_core::CppPlace::Local(_) => self.vexing_variable(node, declarator),
+            _ => None,
+        };
+        let Some(name) = variable_name(declarator, self.source).or_else(vexing) else {
             return;
         };
         let typed = cgg_core::CppTyped {
@@ -1028,16 +1032,7 @@ impl<'a> CppWalker<'a> {
             return;
         }
         for declarator in declarator_fields(node) {
-            // `Part p(a, b);` reads as a function declaration. In a
-            // function's body it is taken for the variable: a function
-            // declared there is never a receiver.
-            let vexing = || {
-                (declarator.kind() == "function_declarator" && in_function_body(node))
-                    .then(|| declarator.child_by_field_name("declarator"))
-                    .flatten()
-                    .filter(|name| name.kind() == "identifier")
-                    .map(|name| self.text(name).to_string())
-            };
+            let vexing = || self.vexing_variable(node, declarator);
             let Some(var_name) = variable_name(declarator, self.source).or_else(vexing)
             else {
                 continue;
@@ -1062,6 +1057,17 @@ impl<'a> CppWalker<'a> {
                 });
             }
         }
+    }
+
+    /// The variable of `Part p(a, b);`, which reads as a function
+    /// declaration. In a function's body it is taken for the variable: a
+    /// function declared there is never a receiver.
+    fn vexing_variable(&self, node: Node, declarator: Node) -> Option<String> {
+        (declarator.kind() == "function_declarator" && in_function_body(node))
+            .then(|| declarator.child_by_field_name("declarator"))
+            .flatten()
+            .filter(|name| name.kind() == "identifier")
+            .map(|name| self.text(name).to_string())
     }
 
     /// `[](Part x) { x.m(); }`: a lambda is no definition, so its typed
@@ -1129,10 +1135,15 @@ impl<'a> CppWalker<'a> {
         let mut c = list.walk();
         for p in list.named_children(&mut c) {
             let name = declared_type_param(p).map(|n| self.text(n).to_string());
-            if let Some(name) = name
-                && !self.facts.cpp_type_params.contains(&name)
-            {
-                self.facts.cpp_type_params.push(name);
+            if let Some(name) = name {
+                self.facts.cpp_type_param_spans.push((
+                    name.clone(),
+                    node.start_byte() as u32,
+                    node.end_byte() as u32,
+                ));
+                if !self.facts.cpp_type_params.contains(&name) {
+                    self.facts.cpp_type_params.push(name);
+                }
             }
         }
     }

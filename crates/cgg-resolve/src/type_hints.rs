@@ -928,7 +928,17 @@ fn alias_index_of(all_facts: &[FileFacts], language: &str) -> HashMap<String, St
             }
             // `typedef Checking checking;` in a template says no more than
             // the parameter does.
-            if let Some(stem) = alias_stem(&a.replacement)
+            let lower = || {
+                let (path, name) = lower_case_target(&a.replacement)?;
+                // `using Dev = dev;`: a class only where the tree declares
+                // one there.
+                let declared = class_scopes.get(name)?.iter().any(|s| {
+                    s.strip_suffix(path)
+                        .is_some_and(|s| path.is_empty() || s.is_empty() || s.ends_with("::"))
+                });
+                declared.then(|| name.to_string())
+            };
+            if let Some(stem) = alias_stem(&a.replacement).or_else(lower)
                 && !facts.cpp_type_params.contains(&stem)
             {
                 raw.entry(a.name.clone()).or_insert(stem);
@@ -977,6 +987,24 @@ fn cpp_alias_target<'a>(
                 .get(ty)
                 .map(|target| (target.as_str(), target == ty))
         })
+}
+
+/// The scope and the lower-case name of the type an alias names
+/// (`const ns::dev*` → `ns`, `dev`).
+fn lower_case_target(target: &str) -> Option<(&str, &str)> {
+    let t = target.split('<').next().unwrap_or(target);
+    let t = t.split_whitespace().rfind(|w| {
+        !matches!(
+            w.trim_matches(['*', '&']),
+            "" | "const" | "volatile" | "typename" | "struct" | "class" | "enum"
+        )
+    })?;
+    let t = t.trim_end_matches(['*', '&']).trim_start_matches("::");
+    let (path, name) = t.rsplit_once("::").unwrap_or(("", t));
+    let named = name.starts_with(|c: char| c.is_lowercase() || c == '_')
+        && name.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let std = path == "std" || path.starts_with("std::");
+    (named && !std && !is_primitive(name)).then_some((path, name))
 }
 
 fn alias_stem(target: &str) -> Option<String> {
@@ -3817,6 +3845,17 @@ fn propagate_file_types(
     let renames: HashMap<String, String> =
         facts.renamed_classes.iter().cloned().collect();
     for (i, ty) in rewrites {
+        // C++ `template <class T> void f(T t) { t.run(); }` beside a class
+        // `T`: whatever `T` stands for there, not that class.
+        if cpp && {
+            let at = facts.references[i].site_byte;
+            facts
+                .cpp_type_param_spans
+                .iter()
+                .any(|(name, from, to)| *name == ty && *from <= at && at < *to)
+        } {
+            continue;
+        }
         // `import a.b.Foo as Bar`: a parameter typed `Bar` is an `a.b.Foo`.
         let ty = crate::renames::renamed_type(&renames, &ty).unwrap_or(ty);
         // A local typed `Rect` is a `TRect` when `Rect` is an alias (C++

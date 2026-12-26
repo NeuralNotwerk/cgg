@@ -784,6 +784,7 @@ struct CopyScope<'a> {
     direct_imports: &'a HashMap<String, Vec<String>>,
     unqualified_prefixes: &'a [String],
     fanout_cap: usize,
+    cpp_view: crate::cpp_visible::CppView<'a>,
 }
 
 impl CopyScope<'_> {
@@ -912,7 +913,11 @@ fn qn_copies_near(
         return Some(vec![cid]);
     };
     if !multi_file_qns.contains(&(n.language.clone(), n.qualified_name.clone())) {
-        return Some(vec![cid]);
+        let class = owner_from_qn(&n.qualified_name).unwrap_or("");
+        return scope
+            .cpp_view
+            .admits(cid, n.file, class)
+            .then(|| vec![cid]);
     }
     let Some(owner) = crate::names::full_owner_from_qn(&n.qualified_name) else {
         return Some(vec![cid]);
@@ -933,6 +938,14 @@ fn qn_copies_near(
         .unwrap_or_default();
     if all.len() < 2 {
         return Some(vec![cid]);
+    }
+    if n.language == "cpp" {
+        all = scope.cpp_view.reachable(graph, all, owner);
+        all = scope.cpp_view.of_seen_classes(all).0;
+        all = scope.cpp_view.without_unseen_copies(graph, all);
+        if all.len() < 2 {
+            return (!all.is_empty()).then_some(all);
+        }
     }
     let php = n.language == "php";
     let pkg_of = |c: &CallableId| {
@@ -981,10 +994,11 @@ fn qn_copies_near(
         (decls.len() == 1).then_some(decls)
     };
     let Some(near) = nearest_class_copies(graph, &all, scope.caller_file) else {
-        // One class's member with a body per platform, one of them in an
-        // `.mm` file (`loop.cc`, `darwin/loop.mm`): either may be built.
-        let platform =
-            all.len() <= scope.fanout_cap && all.iter().any(|c| objcpp_member(graph, *c));
+        // One class's member with a body per platform (`loop.cc`,
+        // `darwin/loop.cc`, or an `.mm` file): either may be built.
+        let platform = all.len() <= scope.fanout_cap
+            && (all.iter().any(|c| objcpp_member(graph, *c))
+                || n.language == "cpp" && scope.cpp_view.one_member(graph, &all));
         return declaration().or_else(|| platform.then_some(all));
     };
     if near.len() <= scope.fanout_cap || one_method(graph, &near, scope.fanout_cap) {
@@ -3131,6 +3145,30 @@ pub fn resolve(
     }
     include_by_last.shell_dirs = shell_dirs(facts);
     include_by_last.cmake = crate::cmake_files::CmakeFiles::build(facts);
+    // C family: what each file sees of the others' definitions.
+    let cpp_visible = {
+        let _s = cgg_core::profile::span("xfile::cpp-visible");
+        crate::cpp_visible::CppVisibility::build(
+            facts,
+            |f, i| {
+                let d = &f.definitions[i];
+                callables_by_span
+                    .get(&(f.file, d.start_byte, d.end_byte))
+                    .copied()
+            },
+            |wanted| {
+                use rayon::prelude::*;
+                facts
+                    .par_iter()
+                    .filter(|f| wanted.contains(&f.file))
+                    .map(|f| {
+                        let c = c_include_closure(f, &include_by_exact, &include_by_last);
+                        (f.file, c)
+                    })
+                    .collect()
+            },
+        )
+    };
     let ql_scope = QlScope::build(facts, &include_by_last);
     // Rust: the crates each file's code can call into.
     let rust_crates = crate::crate_scope::RustCrateScope::build(facts);
@@ -4270,6 +4308,7 @@ pub fn resolve(
             }
 
             drop(_sp_imports);
+            let cpp_view = cpp_visible.from(facts, &file_mods);
             // C++: the `using`s written here or in the include closure.
             let mut cpp_using: Vec<&cgg_core::CppUsing> = Vec::new();
             if lang == "cpp" && !using_by_file.is_empty() {
@@ -5084,6 +5123,7 @@ pub fn resolve(
                             &include_by_last.cmake,
                             &mut instance_guess,
                             &mut zig_certain,
+                            cpp_view,
                         )
                     })
                     .or_else(|| {
@@ -5796,6 +5836,7 @@ pub fn resolve(
                                     &include_by_last.cmake,
                                     &mut false,
                                     &mut false,
+                                    cpp_view,
                                 )
                             })
                             .and_then(|mut cids: Vec<CallableId>| {
@@ -9280,39 +9321,51 @@ pub(crate) fn c_include_closures(
         include_by_last.add(f);
     }
     let mut out = HashMap::new();
-    let mut scratch: HashMap<String, Vec<String>> = HashMap::new();
     for f in facts {
         if !matches!(f.language.as_str(), "c" | "cpp" | "objc") || !want(f) {
             continue;
         }
-        let mut closure = IncludeClosure {
-            files_only: true,
-            ..Default::default()
-        };
-        for imp in &f.imports {
-            if imp.kind == "include"
-                || (imp.kind == "system-include" && !is_platform_header(imp.path.trim()))
-            {
-                collect_include_defs(
-                    imp.path.trim(),
-                    f,
-                    &include_by_exact,
-                    &include_by_last,
-                    &mut scratch,
-                    8,
-                    &mut closure,
-                );
-            }
-        }
-        let mut files: Vec<FileId> = closure
-            .visited
-            .into_keys()
-            .filter(|id| *id != f.file)
-            .collect();
-        files.sort_unstable_by_key(|id| id.as_u32());
+        let (files, _) = c_include_closure(f, &include_by_exact, &include_by_last);
         out.insert(f.file, files);
     }
     out
+}
+
+/// The closure of one file, by file id, and those of its files reached
+/// through a guessed include only.
+fn c_include_closure(
+    f: &FileFacts,
+    include_by_exact: &HashMap<&std::path::Path, &FileFacts>,
+    include_by_last: &IncludeByLast<'_>,
+) -> crate::cpp_visible::Closure {
+    let mut closure = IncludeClosure {
+        files_only: true,
+        ..Default::default()
+    };
+    let mut scratch: HashMap<String, Vec<String>> = HashMap::new();
+    for imp in &f.imports {
+        if imp.kind == "include"
+            || (imp.kind == "system-include" && !is_platform_header(imp.path.trim()))
+        {
+            collect_include_defs(
+                imp.path.trim(),
+                f,
+                include_by_exact,
+                include_by_last,
+                &mut scratch,
+                8,
+                &mut closure,
+            );
+        }
+    }
+    let guessed = closure.take_uncertain();
+    let mut files: Vec<FileId> = closure
+        .visited
+        .into_keys()
+        .filter(|id| *id != f.file)
+        .collect();
+    files.sort_unstable_by_key(|id| id.as_u32());
+    (files, guessed)
 }
 
 /// [`collect_include_defs`] for one file the include resolved to.
@@ -14277,6 +14330,8 @@ fn try_resolve_ref(
     // Set when a Zig call bound where its imports and types lead
     // (`LibIndex::resolve_zig`).
     zig_certain: &mut bool,
+    // C family: what the calling file sees of the others' definitions.
+    cpp_view: crate::cpp_visible::CppView<'_>,
 ) -> Option<Vec<CallableId>> {
     if heads.never_bound(r) {
         return None;
@@ -14288,6 +14343,7 @@ fn try_resolve_ref(
         direct_imports,
         unqualified_prefixes,
         fanout_cap,
+        cpp_view,
     };
     let cert = CertainCtx {
         graph,
@@ -15884,6 +15940,7 @@ fn try_resolve_ref(
                         by_simple,
                         qn_collisions,
                         file_mods,
+                        cpp_view,
                     )
                 {
                     for c in scoped {
@@ -16499,6 +16556,7 @@ fn try_resolve_ref(
                         file_mods,
                         cids,
                     );
+                    let cids = cpp_view.reachable(graph, cids, "");
                     c_by_name_copies(graph, caller_file, file_mods, cids, components)
                 } else {
                     cids
@@ -17262,6 +17320,7 @@ fn try_resolve_ref(
                         } else {
                             cids
                         };
+                        let (cids, _) = cpp_view.of_seen_classes(cids);
                         let cids = nearest_class_copies(graph, &cids, caller_file)
                             .unwrap_or(cids);
                         // The receiver's type and the base the chain found
@@ -17423,6 +17482,12 @@ fn try_resolve_ref(
                             return found;
                         }
                         let cids = narrow_owner_paths(graph, lang, cids, rh, caller_qn);
+                        let cids = cpp_view.reachable(graph, cids, rh);
+                        let (cids, seen_class) = cpp_view.of_seen_classes(cids);
+                        let cids = cpp_view.without_unseen_copies(graph, cids);
+                        if lang == "cpp" && cids.is_empty() {
+                            continue;
+                        }
                         // Go (WS23): a type written without a package is the
                         // caller's package's — its directory. A same-named
                         // type of another package is never it; only when the
@@ -17540,6 +17605,9 @@ fn try_resolve_ref(
                         *module_certain = found.as_deref().is_some_and(|f| {
                             cert.owner(f) && cert.anchored(rh, f)
                                 || go_same_pkg && f.len() == 1 && cert.path(f)
+                                || seen_class
+                                    && !cert.weak_receiver
+                                    && (f.len() == 1 || one_method(graph, f, fanout_cap))
                         });
                         return found;
                     }
@@ -18113,6 +18181,11 @@ fn try_resolve_ref(
                     *capped = cids.len() as u32;
                     return None;
                 }
+                // Nor a definition of a C++ file that no other can name, or
+                // the unseen copy of a class or function seen here.
+                let cids = cpp_view.reachable(graph, cids, rh);
+                let (cids, _) = cpp_view.of_seen_classes(cids);
+                let cids = cpp_view.without_unseen_copies(graph, cids);
                 // Drop a Rust candidate this fan-out cannot actually
                 // reach: a private item outside the caller's module tree,
                 // or a `mod tests` helper the caller does not share.
@@ -18522,6 +18595,7 @@ fn c_include_copies(
     by_simple: &HashMap<(String, String), Vec<CallableId>>,
     qn_collisions: &std::collections::HashSet<(String, String)>,
     file_mods: &crate::modules::FileModules,
+    cpp_view: crate::cpp_visible::CppView<'_>,
 ) -> Option<Vec<CallableId>> {
     let family = cgg_core::language_family(lang);
     let langs: Vec<&str> = if family.is_empty() {
@@ -18554,6 +18628,7 @@ fn c_include_copies(
                 n.file == caller_file || file_mods.includes.contains_key(&n.file)
             })
         });
+    let outside = cpp_view.reachable(graph, outside, "");
     // A prototype the closure declares (`int f(int);`, its text ending at
     // the `;`) is defined in some translation unit of its own: the one
     // body elsewhere that carries the name, when there is exactly one.

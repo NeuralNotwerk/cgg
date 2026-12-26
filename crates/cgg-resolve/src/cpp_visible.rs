@@ -1,0 +1,351 @@
+//! What one C-family translation unit can see of another's definitions.
+//!
+//! A definition written in a source file (`x.cpp`, `k.cu`) that no file of
+//! the tree includes is seen outside that file only through its linker
+//! symbol. A `static` function, anything in an unnamed namespace and a class
+//! written there have none: no other file can name them, however alike the
+//! names are. And of several files that each declare a class of one path
+//! (`struct dev` per backend, a header copied per sample), a unit sees the
+//! one its includes reach.
+
+use std::collections::{HashMap, HashSet};
+
+use cgg_core::{CallableId, DefVariant, FileFacts, FileId};
+
+use crate::cpp_scope::{last_segment, named_scopes, scope_of};
+use crate::modules::FileModules;
+
+/// A definition no other file can name.
+struct Private {
+    /// The class it is a member of, when that has a base: an object of it
+    /// can reach another file as an object of the base.
+    derived: Option<String>,
+}
+
+/// Where the class of a member is declared.
+struct Home {
+    /// Its class, an index into [`CppVisibility::declared`].
+    class: usize,
+    /// The files that declare it, as the member's own file sees them;
+    /// none when its includes lead to no declaration.
+    files: Vec<FileId>,
+    /// Every one of them was reached by an include that names one file.
+    certain: bool,
+}
+
+/// Built once per run; see the module's text.
+#[derive(Default)]
+pub(crate) struct CppVisibility {
+    private: HashMap<CallableId, Private>,
+    /// The files declaring each class path that several files declare, and
+    /// whether no other class path of the tree ends in its name.
+    declared: Vec<(Vec<FileId>, bool)>,
+    homes: HashMap<CallableId, Home>,
+    /// Every class path some file declares.
+    classes: HashSet<String>,
+    /// The source files nothing includes.
+    units: HashSet<FileId>,
+}
+
+/// Files an include closure reaches, and those of them it only guesses.
+pub(crate) type Closure = (Vec<FileId>, HashSet<FileId>);
+
+fn is_c_family(f: &FileFacts) -> bool {
+    matches!(f.language.as_str(), "c" | "cpp" | "objc")
+}
+
+/// A file compiled by itself, by its extension.
+fn is_source_file(path: &std::path::Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        matches!(
+            e.to_ascii_lowercase().as_str(),
+            "c" | "cc" | "cpp" | "cxx" | "c++" | "cu" | "hip" | "m" | "mm"
+        )
+    })
+}
+
+/// Whether the head of a function's signature says `static`.
+fn says_static(signature: &str) -> bool {
+    let head = signature.split('(').next().unwrap_or(signature);
+    head.split_whitespace().any(|w| w == "static")
+}
+
+impl CppVisibility {
+    /// `id` gives the callable of a definition; `closures` the include
+    /// closure of each file asked for.
+    pub(crate) fn build(
+        facts: &[FileFacts],
+        id: impl Fn(&FileFacts, usize) -> Option<CallableId>,
+        closures: impl Fn(&HashSet<FileId>) -> HashMap<FileId, Closure>,
+    ) -> Self {
+        let mut out = Self::default();
+        let family = || facts.iter().filter(|f| is_c_family(f));
+        // An include of a source file, by its last segment: that file is
+        // part of whatever includes it.
+        let included: HashSet<&str> = family()
+            .flat_map(|f| &f.imports)
+            .filter(|i| matches!(i.kind.as_str(), "include" | "system-include"))
+            .filter_map(|i| i.path.trim().rsplit(['/', '\\']).next())
+            .collect();
+        let is_unit = |f: &FileFacts| {
+            is_source_file(&f.path)
+                && f.path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| !included.contains(n))
+        };
+        out.units = family().filter(|f| is_unit(f)).map(|f| f.file).collect();
+
+        // The class paths each file declares, with whether one has a base.
+        let mut by_path: HashMap<String, Vec<FileId>> = HashMap::new();
+        let mut in_file: HashMap<FileId, HashMap<String, bool>> = HashMap::new();
+        for f in facts.iter().filter(|f| f.language == "cpp") {
+            for c in &f.classes {
+                let path = named_scopes(&c.class_qn);
+                let files = by_path.entry(path.clone()).or_default();
+                if files.last() != Some(&f.file) {
+                    files.push(f.file);
+                }
+                *in_file.entry(f.file).or_default().entry(path).or_default() |=
+                    !c.base_types.is_empty();
+            }
+        }
+        let mut paths_of_name: HashMap<&str, u32> = HashMap::new();
+        for path in by_path.keys() {
+            *paths_of_name.entry(last_segment(path)).or_default() += 1;
+        }
+        let mut index: HashMap<&str, usize> = HashMap::new();
+        let mut contested: HashSet<&str> = HashSet::new();
+        for (path, files) in by_path.iter().filter(|(_, files)| files.len() > 1) {
+            let name = last_segment(path);
+            index.insert(path, out.declared.len());
+            contested.insert(name);
+            out.declared.push((files.clone(), paths_of_name[name] == 1));
+        }
+
+        // Members written outside their class, in a file that does not
+        // declare it: `(callable, class, file)`.
+        let mut apart: Vec<(CallableId, usize, FileId)> = Vec::new();
+        for f in family() {
+            let unit = out.units.contains(&f.file);
+            let own = in_file.get(&f.file);
+            for (i, d) in f.definitions.iter().enumerate() {
+                let cpp = d.cpp_member || f.language == "cpp";
+                if d.is_minted_closure() || d.attributes.iter().any(|a| a == "macro") {
+                    continue;
+                }
+                let scope = scope_of(&d.qualified_name).filter(|_| cpp);
+                let class = scope.and_then(|s| {
+                    let last = crate::cross_file::cpp_class_name(s);
+                    (unit && own.is_some() || contested.contains(last))
+                        .then(|| named_scopes(s))
+                });
+                let declared_here = class.as_ref().and_then(|c| own?.get(c));
+                if unit {
+                    let unnamed = scope.is_some_and(|s| s.contains("(anonymous)"));
+                    let internal = !d.class_member
+                        && d.variant != DefVariant::Constructor
+                        && says_static(&d.signature_hint);
+                    if declared_here.is_some() || unnamed || internal {
+                        let derived = declared_here
+                            .filter(|has_base| **has_base)
+                            .and(class.as_deref())
+                            .map(|c| last_segment(c).to_string());
+                        if let Some(c) = id(f, i) {
+                            out.private.insert(c, Private { derived });
+                        }
+                    }
+                }
+                let Some(&at) = class.as_deref().and_then(|c| index.get(c)) else {
+                    continue;
+                };
+                let Some(c) = id(f, i) else { continue };
+                if declared_here.is_some() {
+                    let home = Home {
+                        class: at,
+                        files: vec![f.file],
+                        certain: true,
+                    };
+                    out.homes.insert(c, home);
+                } else {
+                    apart.push((c, at, f.file));
+                }
+            }
+        }
+        if !apart.is_empty() {
+            let seen = closures(&apart.iter().map(|(_, _, f)| *f).collect());
+            for (c, class, file) in apart {
+                let Some((reached, guessed)) = seen.get(&file) else {
+                    continue;
+                };
+                let files: Vec<FileId> = out.declared[class]
+                    .0
+                    .iter()
+                    .copied()
+                    .filter(|f| reached.binary_search_by_key(&f.as_u32(), |r| r.as_u32()).is_ok())
+                    .collect();
+                let certain = files.iter().all(|f| !guessed.contains(f));
+                let home = Home {
+                    class,
+                    files,
+                    certain,
+                };
+                out.homes.insert(c, home);
+            }
+        }
+        out.classes = by_path.into_keys().collect();
+        out
+    }
+
+    /// This table as the file `caller` reads it.
+    pub(crate) fn from<'a>(
+        &'a self,
+        caller: &'a FileFacts,
+        mods: &'a FileModules,
+    ) -> CppView<'a> {
+        CppView {
+            table: self,
+            caller: caller.file,
+            mods,
+            active: is_c_family(caller),
+            // A template of a header is compiled where it is used, with the
+            // classes of the file using it.
+            instantiated: !caller.cpp_type_params.is_empty()
+                && !self.units.contains(&caller.file),
+        }
+    }
+}
+
+/// [`CppVisibility`] from one calling file.
+#[derive(Clone, Copy)]
+pub(crate) struct CppView<'a> {
+    table: &'a CppVisibility,
+    caller: FileId,
+    mods: &'a FileModules,
+    active: bool,
+    instantiated: bool,
+}
+
+impl CppView<'_> {
+    fn sees(&self, f: FileId) -> bool {
+        f == self.caller || self.mods.includes.contains_key(&f)
+    }
+
+    /// Whether a call through `receiver` (a type's name, a variable or
+    /// nothing) can reach `c` from here.
+    pub(crate) fn admits(&self, c: CallableId, file: FileId, receiver: &str) -> bool {
+        let Some(p) = self.table.private.get(&c).filter(|_| self.active) else {
+            return true;
+        };
+        self.sees(file)
+            || p.derived.as_deref().is_some_and(|class| {
+                crate::cross_file::cpp_class_name(receiver) != class
+            })
+            || self.instantiated
+    }
+
+    /// Of `cids`, those [`Self::admits`] lets through.
+    pub(crate) fn reachable(
+        &self,
+        graph: &cgg_core::Graph,
+        mut cids: Vec<CallableId>,
+        receiver: &str,
+    ) -> Vec<CallableId> {
+        if self.active && !self.table.private.is_empty() {
+            cids.retain(|c| {
+                let file = graph.callables.get(c).map(|n| n.file);
+                file.is_none_or(|f| self.admits(*c, f, receiver))
+            });
+        }
+        cids
+    }
+
+    /// Of `cids`, without the members of a class whose declaration is not
+    /// the one this file sees; all of them when that would leave none. The
+    /// flag says the class was settled: this file certainly includes its one
+    /// declaration, and no other class has the name.
+    pub(crate) fn of_seen_classes(
+        &self,
+        cids: Vec<CallableId>,
+    ) -> (Vec<CallableId>, bool) {
+        if !self.active || self.table.homes.is_empty() {
+            return (cids, false);
+        }
+        let seen = |c: &CallableId| {
+            let home = self.table.homes.get(c)?;
+            if home.files.is_empty() {
+                return None;
+            }
+            let (files, only) = &self.table.declared[home.class];
+            let mut visible = files.iter().filter(|f| self.sees(**f)).peekable();
+            visible.peek()?;
+            let certain = *only
+                && home.certain
+                && visible.all(|f| !self.mods.uncertain_includes.contains(f));
+            Some((home.files.iter().any(|f| self.sees(*f)), certain))
+        };
+        let read: Vec<Option<(bool, bool)>> = cids.iter().map(seen).collect();
+        let hidden = |s: &Option<(bool, bool)>| matches!(s, Some((false, _)));
+        if read.iter().all(hidden) {
+            return (cids, false);
+        }
+        let settled = read
+            .iter()
+            .filter(|s| !hidden(s))
+            .all(|s| matches!(s, Some((true, true))));
+        let kept = cids
+            .into_iter()
+            .zip(&read)
+            .filter(|(_, s)| !hidden(s))
+            .map(|(c, _)| c)
+            .collect();
+        (kept, settled)
+    }
+
+    /// Whether `cids`, bodies of one qualified name, are the bodies of one
+    /// class's member: a class one file declares, or the declaration this
+    /// file sees. One of them is built (`loop.cc`, `darwin/loop.cc`).
+    pub(crate) fn one_member(&self, graph: &cgg_core::Graph, cids: &[CallableId]) -> bool {
+        self.active
+            && cids.iter().all(|c| match self.table.homes.get(c) {
+                Some(home) => home.files.iter().any(|f| self.sees(*f)),
+                None => graph
+                    .callables
+                    .get(c)
+                    .and_then(|n| scope_of(&n.qualified_name))
+                    .is_some_and(|s| self.table.classes.contains(&named_scopes(s))),
+            })
+    }
+
+    /// Of `cids`, without the copies of a function this file sees the body
+    /// of (`st::parse()` in a header kept in two directories). A body that
+    /// a declaration seen here was merged into stays: it is an overload.
+    pub(crate) fn without_unseen_copies(
+        &self,
+        graph: &cgg_core::Graph,
+        cids: Vec<CallableId>,
+    ) -> Vec<CallableId> {
+        if !self.active || cids.len() < 2 {
+            return cids;
+        }
+        let node = |c: &CallableId| graph.callables.get(c);
+        let bodied: HashSet<&str> = cids
+            .iter()
+            .filter_map(node)
+            .filter(|n| self.sees(n.file) && !n.signature_hint.trim_end().ends_with(';'))
+            .map(|n| n.qualified_name.as_str())
+            .collect();
+        let kept = |c: &CallableId| {
+            node(c).is_none_or(|n| {
+                self.sees(n.file)
+                    || !bodied.contains(n.qualified_name.as_str())
+                    || self
+                        .mods
+                        .declared
+                        .get(&n.qualified_name)
+                        .is_some_and(|ds| ds.iter().any(|d| d.bodies.contains(c)))
+            })
+        };
+        cids.iter().copied().filter(kept).collect()
+    }
+}
