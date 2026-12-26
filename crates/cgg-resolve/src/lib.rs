@@ -15,6 +15,7 @@
 mod c_macro_uses;
 pub mod case_fold;
 mod class_scope;
+mod clojure_ns;
 pub mod components;
 mod cpp_construct;
 pub mod cpp_scope;

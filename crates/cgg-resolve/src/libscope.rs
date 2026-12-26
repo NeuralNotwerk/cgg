@@ -489,6 +489,7 @@ const PERL_DERIVED_CAP: usize = 8;
 /// Whole-tree index, built once per run.
 #[derive(Debug, Default)]
 pub(crate) struct LibIndex<'a> {
+    pub(crate) clojure: crate::clojure_ns::ClojureVars,
     dart_by_path: HashMap<PathBuf, FileId>,
     dart_files: HashMap<FileId, DartFile>,
     /// Package name → its root directories (several pubspecs may share a
@@ -638,6 +639,7 @@ impl<'a> LibIndex<'a> {
         ix.build_dart(facts);
         ix.build_groovy(graph, facts);
         ix.haskell = crate::haskell_modules::HaskellModules::build(graph, facts);
+        ix.clojure = crate::clojure_ns::ClojureVars::build(graph, facts);
         ix
     }
 

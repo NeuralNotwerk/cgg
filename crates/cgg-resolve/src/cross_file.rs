@@ -3714,6 +3714,15 @@ pub fn resolve(
                             slot.push(qn);
                         }
                     }
+                    // `:refer [f] :rename {f g}`: `g` is `a.b/f`.
+                    cgg_core::CLOJURE_REFER_AS_KIND if lang == "clojure" => {
+                        direct_imports
+                            .entry(imp.alias.clone())
+                            .or_default()
+                            .push(imp.path.trim().to_string());
+                    }
+                    // Read by `ClojureVars`.
+                    cgg_core::CLOJURE_EXCLUDE_KIND if lang == "clojure" => {}
                     // Clojure `:refer :all`: every var of the namespace.
                     "refer-all" if lang == "clojure" => {
                         unqualified_prefixes.push(imp.path.trim().to_string());
@@ -15141,18 +15150,65 @@ fn try_resolve_ref(
     // Clojure `alias/f` / `a.b.ns/f`: the function `f` of the namespace
     // the file's `(:require [a.b.ns :as alias])` names — its exact
     // qualified name, `a.b.ns/f` — never a same-named function of another
-    // namespace. A namespace the tree does not define is left as it was.
-    if lang == "clojure"
-        && let Some((ns, f)) = r.name.split_once('/')
-        && !ns.is_empty()
-        && !f.is_empty()
-    {
-        let ns = module_aliases.get(ns).map_or(ns, String::as_str);
-        if let Some(cid) = by_qn.get(&(lang.to_string(), format!("{ns}/{f}"))) {
-            *module_certain = true;
-            return Some(vec![*cid]);
+    // namespace. A bare symbol is a var of the caller's namespace (here
+    // one of another file of it), one the file `:refer`s, or one of a
+    // namespace it refers or `:use`s whole — otherwise `clojure.core`'s or
+    // a local's, never another namespace's same-named var.
+    if lang == "clojure" {
+        let vars = &libix.clojure;
+        let named = |qn: &str| -> Option<Vec<CallableId>> {
+            let cids = vars.named(qn, caller_file)?;
+            if cids.len() < 2 {
+                return Some(cids);
+            }
+            // Per platform, the copy nearest the caller.
+            let mut out: Vec<CallableId> = Vec::new();
+            for group in vars.per_platform(&cids, graph, caller_file) {
+                for c in nearest_module_copy(graph, group, caller_file) {
+                    if !out.contains(&c) {
+                        out.push(c);
+                    }
+                }
+            }
+            Some(out)
+        };
+        let certain = |qn: &str| vars.count(qn, caller_file) == 1;
+        if let Some((ns, f)) = r.name.split_once('/')
+            && !ns.is_empty()
+            && !f.is_empty()
+        {
+            let ns = module_aliases.get(ns).map_or(ns, String::as_str);
+            let qn = format!("{ns}/{f}");
+            let cids = named(&qn)?;
+            *module_certain = certain(&qn);
+            return Some(cids);
         }
-        return None;
+        let own = caller_qn
+            .map(crate::clojure_ns::namespace)
+            .map(|ns| crate::clojure_ns::var(ns, &r.name));
+        let referred = direct_imports.get(&r.name).into_iter().flatten().cloned();
+        for qn in own.into_iter().chain(referred) {
+            if let Some(cids) = named(&qn) {
+                *module_certain = certain(&qn);
+                return Some(cids);
+            }
+        }
+        let mut found: Vec<CallableId> = Vec::new();
+        let mut one = true;
+        for ns in unqualified_prefixes {
+            if libix.clojure.excluded(caller_file, ns, &r.name) {
+                continue;
+            }
+            let qn = crate::clojure_ns::var(ns, &r.name);
+            for c in named(&qn).unwrap_or_default() {
+                if !found.contains(&c) {
+                    found.push(c);
+                }
+            }
+            one &= vars.count(&qn, caller_file) <= 1;
+        }
+        *module_certain = one && found.len() == 1;
+        return (!found.is_empty()).then_some(found);
     }
     // Haskell: what the name means in the calling module, bare or through
     // the module or alias it is written with (`U.helper`); never another
@@ -16213,12 +16269,7 @@ fn try_resolve_ref(
         // Step 1b: bare-name lookup via unqualified-import prefixes
         // (Haskell `import Data.Map` + `lookup`, OCaml `open Foo` + `bar`,
         // Elixir `import Foo` + `bar`, F# `open System.IO` + `File`, …).
-        // Clojure joins a namespace and a var with `/`.
-        let joiners: &[&str] = if lang == "clojure" {
-            &["/"]
-        } else {
-            &[".", "::"]
-        };
+        let joiners: &[&str] = &[".", "::"];
         for prefix in unqualified_prefixes {
             for &joiner in joiners {
                 let qn = format!("{prefix}{joiner}{}", r.name);
@@ -16244,13 +16295,6 @@ fn try_resolve_ref(
                     return Some(with_overloads(cid));
                 }
             }
-        }
-        // Clojure: a bare symbol is a var of the caller's namespace (the
-        // intra-file pass), one it `:refer`s (step 1) or one of a namespace
-        // it refers or `:use`s whole (step 1b) — otherwise `clojure.core`'s
-        // or a local's, never another namespace's same-named var.
-        if lang == "clojure" {
-            return None;
         }
         // Nix: a bare name is a binding of its own file (the intra-file
         // pass) or an attribute a `with` or an `inherit` of an imported

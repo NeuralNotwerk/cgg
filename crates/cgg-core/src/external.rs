@@ -773,6 +773,10 @@ pub fn build_known_names(facts: &[crate::FileFacts]) -> HashSet<String> {
                 continue;
             }
             names.insert(d.simple_name.clone());
+            if f.language == "clojure" && d.is_clojure_type() {
+                names.insert(format!("->{}", d.simple_name));
+                names.insert(format!("map->{}", d.simple_name));
+            }
             // Also extract the type/struct name from qualified names
             // so receiver_hint matching works.
             for seg in d.qualified_name.split("::") {

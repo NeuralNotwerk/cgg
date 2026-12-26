@@ -12201,7 +12201,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for clojure.test. `(deftest name ...)` forms are the test entry points, and the Clojure plugin does not treat `deftest` as a definition at all -- it recognises only defn/defn-/def/defmacro/defmacro-/defonce/defprotocol/definterface/deftype/defrecord/defstruct/defmulti/defmethod -- so a test body belongs to no callable, the functions it exercises get no incoming edge, and the tests are invisible as roots. `(testing \"...\" ...)` blocks and `defspec` are equally invisible. Grep for `deftest` and `defspec` to enumerate test roots by hand.",
+        gap: "cgg has no entry rules for clojure.test, so no entry node leads to a test. Each `(deftest name ...)` and `(defspec name ...)` is a callable marked `test` that owns the calls in its body, and the dead-code report counts it as a test root. A fixture named in `(use-fixtures :each fx)` is a value reference. Grep for `deftest` and `defspec` to enumerate the tests.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },

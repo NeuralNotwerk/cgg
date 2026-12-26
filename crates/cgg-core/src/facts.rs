@@ -77,6 +77,26 @@ pub const HELD_OBJECT_ATTR: &str = "held-object";
 /// it.
 pub const SQL_TRIGGER_ATTR: &str = "trigger";
 
+/// `ImportRecord::kind` of a var a Clojure file refers under another name
+/// (`:refer [f] :rename {f g}`): `path` is the var (`a.b/f`), `alias` `g`.
+pub const CLOJURE_REFER_AS_KIND: &str = "refer-as";
+
+/// `ImportRecord::kind` of a name (`alias`) that a Clojure `:use` or
+/// `:refer :all` of the namespace `path` leaves out.
+pub const CLOJURE_EXCLUDE_KIND: &str = "refer-exclude";
+
+/// The branch index ([`DefRecord::preproc_branches`]) of what a Clojure
+/// reader conditional defines for the JVM, and for JavaScript.
+pub const CLOJURE_CLJ_BRANCH: u32 = 0;
+pub const CLOJURE_CLJS_BRANCH: u32 = 1;
+
+/// The attribute of a function that is a method of the class a Clojure
+/// `:gen-class` generates, called through the class only.
+pub const CLOJURE_GEN_CLASS_ATTR: &str = "gen-class";
+
+/// The same of the class's `main`.
+pub const CLOJURE_GEN_CLASS_MAIN_ATTR: &str = "gen-class:main";
+
 /// The attribute of a Clojure `letfn` spec's callable (WS37): a function
 /// local to its `letfn` form, nested in the definition holding it, reached
 /// by a bare call in the form's scope and never from another file.
@@ -501,6 +521,9 @@ pub struct DefRecord {
     /// Two definitions are alternatives — never both compiled — when they
     /// sit in different branches of one chain. Not copied onto the graph.
     ///
+    /// Clojure: a reader conditional's platform, as chain 0 and one index
+    /// per platform (`#?(:clj (defn f …) :cljs (defn f …))`).
+    ///
     /// Bash: the `if`, `case`, `&&`/`||`, loop, subshell and function
     /// around the definition, each as its start byte and the arm (`u32::MAX`
     /// for a function's body). Empty for one that always runs.
@@ -595,6 +618,13 @@ impl DefRecord {
     pub fn is_object_initializer(&self) -> bool {
         self.variant == DefVariant::Constructor
             && self.simple_name == crate::STATIC_INITIALIZER_NAME
+    }
+
+    /// Whether this is a Clojure `deftype` or `defrecord`, which `->Name`
+    /// (and a record's `map->Name`) constructs.
+    pub fn is_clojure_type(&self) -> bool {
+        self.signature_hint.starts_with("(deftype ")
+            || self.signature_hint.starts_with("(defrecord ")
     }
 
     /// Whether `self` and `other` sit in different branches of one

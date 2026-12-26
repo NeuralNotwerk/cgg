@@ -62,12 +62,15 @@ impl LanguagePlugin for ClojurePlugin {
                 HashMap::new()
             },
             letfn_bound: HashMap::new(),
-            in_quote: 0,
+            branch: None,
+            classes: Vec::new(),
+            gen_classes: Vec::new(),
             referred: Vec::new(),
             refer_all: false,
             aliases: Vec::new(),
         };
         w.walk(tree.root_node());
+        w.mark_gen_class_methods();
         if ctx.reference_sites {
             let (referred, refer_all) = (std::mem::take(&mut w.referred), w.refer_all);
             keep_reachable_values(&mut facts, &referred, refer_all);
@@ -94,13 +97,17 @@ fn scope_to_namespaces(facts: &mut FileFacts, tree: &Tree, source: &[u8]) {
         .filter_map(|n| {
             let f = forms(n);
             f.first()
-                .is_some_and(|h| h.utf8_text(source).is_ok_and(|t| t == "ns"))
+                .is_some_and(|h| {
+                    h.utf8_text(source)
+                        .is_ok_and(|t| matches!(t, "ns" | "in-ns"))
+                })
                 .then(|| {
                     (
                         n.start_byte() as u32,
                         f.get(1)
                             .and_then(|x| x.utf8_text(source).ok())
-                            .unwrap_or(""),
+                            .unwrap_or("")
+                            .trim_start_matches('\''),
                     )
                 })
         })
@@ -136,8 +143,12 @@ struct ClojureWalker<'a> {
     /// local function the form defines, so a value naming it is that
     /// function, not a value it shadows.
     letfn_bound: HashMap<String, Vec<u32>>,
-    /// Depth of quoted data (`'(a b)`), where a symbol is not a value.
-    in_quote: u32,
+    /// The platform whose reader-conditional branch the walk is in.
+    branch: Option<u32>,
+    /// `(:import [java.util Date])`: `(Date, java.util.Date)`.
+    classes: Vec<(String, String)>,
+    /// The classes the file generates (`:gen-class`).
+    gen_classes: Vec<GenClass>,
     /// Names the `ns` form `:refer`s, and whether it refers or `:use`s a
     /// whole namespace (then any bare name may come from it).
     referred: Vec<String>,
@@ -221,12 +232,41 @@ impl<'a> ClojureWalker<'a> {
             "list_lit" | "anon_fn_lit" => {
                 if self.is_ns_form(node) {
                     self.extract_namespace(node);
-                } else if let Some(m) = self.method_spec(node) {
+                    return;
+                }
+                let core = self
+                    .core_head(node)
+                    .and_then(|h| SPECIAL_FORMS.iter().find(|f| **f == h))
+                    .map_or("", |f| *f);
+                match core {
+                    "quote" => {
+                        self.walk_quoted(node);
+                        return;
+                    }
+                    "in-ns" => self.enter_namespace(node),
+                    "require" | "use" | "import" | "require-macros" | "alias" => {
+                        self.record_loaded(node, core);
+                    }
+                    "gen-class" => {
+                        let options = forms(node);
+                        self.note_gen_class(&options[1..]);
+                    }
+                    _ => {}
+                }
+                if let Some(m) = self.method_spec(node) {
                     self.record_method(node, m);
                 } else if self.is_letfn_spec(node) {
                     self.record_letfn(node);
                 } else if self.is_defn_form(node) {
                     self.record_callable(node);
+                    self.record_var_calls(node);
+                } else if self.is_test_form(node) {
+                    let at = self.facts.definitions.len();
+                    self.record_callable(node);
+                    if let Some(d) = self.facts.definitions.get_mut(at) {
+                        d.attributes.push(TEST_ATTR.to_string());
+                    }
+                    self.record_call(node);
                 } else if self.head_name(node).is_some_and(|h| {
                     cgg_core::frameworks::rules::CLOJURE_REEXPORT_FORMS.contains(&h)
                 }) {
@@ -245,24 +285,24 @@ impl<'a> ClojureWalker<'a> {
                 } else {
                     self.record_call(node);
                 }
+                for f in self.called_args(node) {
+                    self.push_call(f, f);
+                }
                 if self.ctx.reference_sites {
                     if self.head_name(node) == Some("letfn") {
                         self.note_letfn(node);
                     }
-                    let quoted = self.head_name(node) == Some("quote");
-                    self.in_quote += u32::from(quoted);
                     self.enter_form(node);
-                    self.walk_children(node);
-                    self.in_quote -= u32::from(quoted);
-                } else {
-                    self.walk_children(node);
+                }
+                match core {
+                    "case" => self.walk_case(node),
+                    "." | ".." => self.walk_members(node),
+                    _ => self.walk_children(node),
                 }
             }
-            "quoting_lit" if self.ctx.reference_sites => {
-                self.in_quote += 1;
-                self.walk_children(node);
-                self.in_quote -= 1;
-            }
+            // `'(f x)` is data, no call.
+            "quoting_lit" => self.walk_quoted(node),
+            "read_cond_lit" | "splicing_read_cond_lit" => self.walk_branches(node),
             // `#'f`, `#'ns/f`: the var itself, never a local.
             "var_quoting_lit" if self.ctx.reference_sites => {
                 if let Some(sym) = forms(node).into_iter().find(|n| n.kind() == "sym_lit")
@@ -286,8 +326,370 @@ impl<'a> ClojureWalker<'a> {
         }
     }
 
+    /// Quoted data: nothing in it runs but what a macro unquotes in it
+    /// (`'~(f x)`). The operator of a quoted list (`(eval '(f 1))`) is
+    /// named there, which the dead-code report reads.
+    fn walk_quoted(&mut self, node: Node) {
+        let mut c = node.walk();
+        let kids: Vec<Node> = node.named_children(&mut c).collect();
+        for k in kids {
+            match k.kind() {
+                "dis_expr" => {}
+                "unquoting_lit" | "unquote_splicing_lit" => self.walk(k),
+                _ => {
+                    if k.kind() == "list_lit"
+                        && let Some(h) =
+                            forms(k).first().filter(|h| h.kind() == "sym_lit")
+                    {
+                        self.facts.name_mentions.push(cgg_core::NameMention {
+                            name: self.sym_parts(*h).1.to_string(),
+                            via: "quoted".to_string(),
+                            site_line: (h.start_position().row as u32) + 1,
+                            site_byte: h.start_byte() as u32,
+                        });
+                    }
+                    self.walk_quoted(k);
+                }
+            }
+        }
+    }
+
+    /// `(case x (a b) (f) :c 1 (g))`: the test constants are data.
+    fn walk_case(&mut self, node: Node) {
+        let items = forms(node);
+        // `(-> x (case :a (f) (g)))`: the value is threaded in.
+        let first = 2 - usize::from(self.threaded_first(node));
+        for (i, n) in items.iter().enumerate() {
+            let constant = i >= first && (i - first) % 2 == 0 && i + 1 < items.len();
+            if !constant {
+                self.walk(*n);
+            }
+        }
+    }
+
+    /// `(.. x (getFoo 1) bar)`, `(. x (getFoo 1))`: a list after the
+    /// object names a member of it, not a function; its arguments run.
+    fn walk_members(&mut self, node: Node) {
+        let first = 2 - usize::from(self.threaded_first(node));
+        for (i, n) in forms(node).into_iter().enumerate() {
+            if i < first || n.kind() != "list_lit" {
+                self.walk(n);
+                continue;
+            }
+            let args: Vec<Node> = forms(n).into_iter().skip(1).collect();
+            if self.ctx.reference_sites {
+                self.value_forms(&args);
+            }
+            for a in args {
+                self.walk(a);
+            }
+        }
+    }
+
+    /// `#?(:clj a :cljs b)`: what a branch defines carries its platform,
+    /// so that two definitions of one name in different branches are
+    /// alternatives (`DefRecord::preproc_branches`).
+    fn walk_branches(&mut self, node: Node) {
+        let outer = self.branch;
+        for n in forms(node) {
+            if n.kind() == "kwd_lit" {
+                self.branch = Some(match self.text(n) {
+                    ":clj" => cgg_core::CLOJURE_CLJ_BRANCH,
+                    ":cljs" => cgg_core::CLOJURE_CLJS_BRANCH,
+                    ":cljr" => 2,
+                    ":bb" => 3,
+                    _ => 4,
+                });
+                continue;
+            }
+            let from = self.facts.definitions.len();
+            self.walk(n);
+            if let Some(b) = self.branch {
+                for d in &mut self.facts.definitions[from..] {
+                    if d.preproc_branches.is_empty() {
+                        d.preproc_branches.push((0, b));
+                    }
+                }
+            }
+        }
+        self.branch = outer;
+    }
+
+    fn core_head(&self, list: Node) -> Option<&str> {
+        core_head(list, self.source)
+    }
+
+    fn threaded_first(&self, list: Node) -> bool {
+        threaded_first(list, self.source)
+    }
+
+    /// The symbols among a form's arguments that the form itself calls: a
+    /// bare step of a threading macro (`(-> x f)` is `(f x)`), and the
+    /// function of `(apply f xs)`, `(trampoline f)` and `(condp f x …)`.
+    fn called_args<'n>(&self, list: Node<'n>) -> Vec<Node<'n>> {
+        let mut out = Vec::new();
+        let Some(h) = self.core_head(list) else {
+            // `((partial f 1) x)`, `(#'f x)`: the operator is an
+            // expression naming the function.
+            if let Some(head) = first_form(list).filter(|h| h.kind() != "sym_lit") {
+                self.fn_expr(head, &mut out);
+            }
+            return out;
+        };
+        let (first, every) = match h {
+            "->" | "->>" | "some->" | "some->>" | "doto" => (2, 1),
+            "cond->" | "cond->>" => (3, 2),
+            "apply" | "trampoline" | "condp" => (1, 0),
+            _ => return out,
+        };
+        let items = forms(list);
+        let threaded = self.threaded_first(list);
+        if every == 0 {
+            if !threaded && let Some(f) = items.get(1) {
+                self.fn_expr(*f, &mut out);
+            }
+            return out;
+        }
+        // Itself a step: its first argument is the value threaded in.
+        let first = first - usize::from(threaded);
+        out.extend(
+            items
+                .into_iter()
+                .skip(first)
+                .step_by(every)
+                .filter(|n| n.kind() == "sym_lit" && !self.text(*n).starts_with('.')),
+        );
+        out
+    }
+
+    /// The functions a function-valued expression calls when it is called:
+    /// `f`, `#'f`, `(var f)`, `@#'f`, `(partial f 1)`, `(comp f g)`.
+    fn fn_expr<'n>(&self, n: Node<'n>, out: &mut Vec<Node<'n>>) {
+        match n.kind() {
+            "sym_lit" => out.push(n),
+            "var_quoting_lit" => {
+                out.extend(forms(n).into_iter().filter(|s| s.kind() == "sym_lit"));
+            }
+            "derefing_lit" => {
+                if let Some(v) =
+                    forms(n).first().filter(|v| v.kind() == "var_quoting_lit")
+                {
+                    self.fn_expr(*v, out);
+                }
+            }
+            "list_lit" => {
+                let items = forms(n);
+                match self.core_head(n) {
+                    Some("var" | "partial" | "memoize" | "fnil" | "complement") => {
+                        if let Some(f) = items.get(1) {
+                            self.fn_expr(*f, out);
+                        }
+                    }
+                    // `((requiring-resolve 'a.b/f) x)`.
+                    Some("requiring-resolve" | "resolve") => {
+                        out.extend(items.get(1).and_then(|q| self.quoted_var(*q)));
+                    }
+                    Some("comp" | "juxt" | "some-fn" | "every-pred") => {
+                        for f in &items[1..] {
+                            self.fn_expr(*f, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The symbol of `'a.b/f`, which names one var wherever it is written;
+    /// `'f` and `'x/f` are data.
+    fn quoted_var<'n>(&self, q: Node<'n>) -> Option<Node<'n>> {
+        if q.kind() != "quoting_lit" {
+            return None;
+        }
+        forms(q)
+            .into_iter()
+            .next()
+            .filter(|s| s.kind() == "sym_lit" && self.sym_parts(*s).0.contains('.'))
+    }
+
+    /// What calling a var calls when its value is an expression naming a
+    /// function: `(def g (partial f 1))`, `(def h (comp f g))`, the
+    /// dispatch function of `(defmulti m f)`, and `(def g f)` where `f`
+    /// turns out to be a function (`settle_forms`).
+    fn record_var_calls(&mut self, node: Node) {
+        let items = forms(node);
+        let mut found = Vec::new();
+        let mut alias = false;
+        match self.head_name(node) {
+            Some("def" | "defonce") if items.len() >= 3 => {
+                let value = items[items.len() - 1];
+                alias = value.kind() != "list_lit";
+                self.fn_expr(value, &mut found);
+            }
+            Some("defmulti") => {
+                if let Some(d) = items
+                    .iter()
+                    .skip(2)
+                    .find(|n| !matches!(n.kind(), "str_lit" | "map_lit"))
+                {
+                    self.fn_expr(*d, &mut found);
+                }
+            }
+            _ => {}
+        }
+        for f in found {
+            let at = self.facts.references.len();
+            self.push_call(f, f);
+            if alias && let Some(r) = self.facts.references.get_mut(at) {
+                r.slot = ALIAS_SLOT.to_string();
+            }
+        }
+    }
+
+    /// `(deftest name …)`, `(t/deftest name …)`, `(defspec name …)`.
+    fn is_test_form(&self, node: Node) -> bool {
+        let items = forms(node);
+        items.get(1).is_some_and(|n| n.kind() == "sym_lit")
+            && self
+                .head_name(node)
+                .is_some_and(|h| cgg_core::stdlib::CLOJURE_TEST_FORMS.contains(&h))
+    }
+
+    /// `(in-ns 'a.b)` at the file's level: what follows is defined there.
+    fn enter_namespace(&mut self, node: Node) {
+        if node.parent().is_none_or(|p| p.kind() != "source") {
+            return;
+        }
+        if let Some(name) = forms(node)
+            .get(1)
+            .filter(|q| q.kind() == "quoting_lit")
+            .and_then(|q| forms(*q).first().copied())
+            .filter(|n| n.kind() == "sym_lit")
+        {
+            self.namespace = self.sym_text(name);
+        }
+    }
+
+    /// `(require '[a.b :as x])` and its kin outside an `ns` form.
+    fn record_loaded(&mut self, node: Node, form: &str) {
+        let items: Vec<Node> = forms(node)
+            .into_iter()
+            .skip(1)
+            .filter(|q| q.kind() == "quoting_lit")
+            .filter_map(|q| forms(q).first().copied())
+            .collect();
+        if form == "alias" {
+            if let [alias, ns] = items[..] {
+                let (alias, path) = (self.sym_text(alias), self.sym_text(ns));
+                self.aliases.push((alias.clone(), path.clone()));
+                self.push_import("require", path, alias, node);
+            }
+            return;
+        }
+        for i in items {
+            self.record_require_entry(i, &format!(":{form}"), "");
+        }
+    }
+
+    fn push_import(&mut self, kind: &str, path: String, alias: String, at: Node) {
+        self.facts.imports.push(ImportRecord {
+            scope: None,
+            kind: kind.into(),
+            path,
+            alias,
+            site_line: (at.start_position().row as u32) + 1,
+            site_byte: at.start_byte() as u32,
+        });
+    }
+
+    /// `(:import [java.util Date Map] java.net.URL)`: the class each bare
+    /// name is.
+    fn note_imports(&mut self, entry: Node) {
+        if entry.kind() == "sym_lit" {
+            let full = self.sym_text(entry);
+            if let Some((_, class)) = full.rsplit_once('.') {
+                self.classes.push((class.to_string(), full.clone()));
+            }
+            return;
+        }
+        let items = forms(entry);
+        let Some(package) = items.first().filter(|n| n.kind() == "sym_lit") else {
+            return;
+        };
+        let package = self.sym_text(*package);
+        for c in items.iter().skip(1).filter(|n| n.kind() == "sym_lit") {
+            let class = self.sym_text(*c);
+            self.classes
+                .push((class.clone(), format!("{package}.{class}")));
+        }
+    }
+
+    /// The options of a `(:gen-class …)` or `(gen-class …)`: which
+    /// `prefix`ed functions of the namespace are methods of the class.
+    fn note_gen_class(&mut self, options: &[Node]) {
+        let mut g = GenClass {
+            namespace: self.namespace.clone(),
+            prefix: "-".to_string(),
+            main: true,
+            inherits: false,
+            methods: Vec::new(),
+        };
+        for pair in options.chunks(2) {
+            let [key, value] = pair else { continue };
+            match self.text(*key) {
+                ":prefix" => {
+                    g.prefix = match value.kind() {
+                        "str_lit" => super::registrar::unquote(self.text(*value)),
+                        _ => self.sym_text(*value),
+                    };
+                }
+                ":main" => g.main = !matches!(self.text(*value), "false" | "nil"),
+                ":extends" | ":implements" => g.inherits = true,
+                ":init" | ":post-init" => g.methods.push(self.sym_text(*value)),
+                ":methods" => {
+                    for m in forms(*value) {
+                        if let Some(n) = forms(m).first() {
+                            g.methods.push(self.sym_text(*n));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.gen_classes.push(g);
+    }
+
+    /// Mark the functions a generated class calls: its declared methods,
+    /// `init`, `main`, `java.lang.Object`'s, and any prefixed function of a
+    /// class with a superclass or interfaces, whose methods cgg cannot see.
+    fn mark_gen_class_methods(&mut self) {
+        for g in std::mem::take(&mut self.gen_classes) {
+            let start = if g.namespace.is_empty() {
+                g.prefix.clone()
+            } else {
+                format!("{}/{}", g.namespace, g.prefix)
+            };
+            for d in &mut self.facts.definitions {
+                let Some(m) = d.qualified_name.strip_prefix(&start) else {
+                    continue;
+                };
+                if m == "main" && g.main {
+                    d.attributes
+                        .push(cgg_core::CLOJURE_GEN_CLASS_MAIN_ATTR.to_string());
+                } else if g.inherits && !m.is_empty()
+                    || g.methods.iter().any(|n| n == m)
+                    || cgg_core::stdlib::JAVA_OBJECT_METHODS.contains(&m)
+                {
+                    d.attributes
+                        .push(cgg_core::CLOJURE_GEN_CLASS_ATTR.to_string());
+                }
+            }
+        }
+    }
+
     fn is_ns_form(&self, node: Node) -> bool {
-        if let Some(first) = forms(node).first().copied() {
+        if let Some(first) = first_form(node) {
             self.text(first) == "ns"
         } else {
             false
@@ -295,7 +697,7 @@ impl<'a> ClojureWalker<'a> {
     }
 
     fn is_defn_form(&self, node: Node) -> bool {
-        if let Some(first) = forms(node).first().copied() {
+        if let Some(first) = first_form(node) {
             let text = self.text(first);
             matches!(
                 text,
@@ -324,6 +726,10 @@ impl<'a> ClojureWalker<'a> {
             // `(ns ^{:added "1.0"} a.b …)`: the metadata is not part of
             // the namespace's name.
             let name_node = name_node.child_by_field_name("name").unwrap_or(name_node);
+            // "`(ns ~name)" is a template.
+            if name_node.kind() == "unquoting_lit" {
+                return;
+            }
             self.namespace = self.text(name_node).to_string();
             // Each top-level form after the namespace name is its own
             // `list_lit` like `(:require ...)`. Walk siblings, look for
@@ -350,78 +756,100 @@ impl<'a> ClojureWalker<'a> {
 
     /// `(:require …)` / `(:use …)` / `(:import …)` inside `ns`.
     fn record_ns_directive(&mut self, n: Node) {
+        if n.kind() == "kwd_lit" && self.text(n) == ":gen-class" {
+            self.note_gen_class(&[]);
+        }
         if n.kind() != "list_lit" {
             return;
         }
+        let items = forms(n);
         // First inner child after `(` is the keyword.
-        let kw = n
-            .named_child(0)
-            .map(|k| self.text(k).to_string())
+        let kw = items
+            .first()
+            .map(|k| self.text(*k).to_string())
             .unwrap_or_default();
-        if kw == ":require" || kw == ":use" || kw == ":import" {
-            // The rest of the form is a sequence of vec_lits / sym_lits,
-            // some inside reader conditionals (`#?@(:clj ([a :as x]))`).
-            for i in 1..n.named_child_count() {
-                if let Some(entry) = n.named_child(i as u32) {
+        match kw.as_str() {
+            ":require" | ":use" | ":import" | ":require-macros" | ":use-macros" => {
+                // The rest of the form is a sequence of vec_lits / sym_lits,
+                // some inside reader conditionals (`#?@(:clj ([a :as x]))`).
+                for entry in items.into_iter().skip(1) {
                     for e in reader_branches(entry) {
-                        self.record_require_entry(e, &kw);
+                        self.record_require_entry(e, &kw, "");
                     }
                 }
             }
+            ":gen-class" => self.note_gen_class(&items[1..]),
+            _ => {}
         }
     }
 
-    fn record_require_entry(&mut self, node: Node, kw: &str) {
-        // Entry is either `sym_lit "foo.bar"` or `vec_lit "[foo.bar :as fb]"`.
-        let kind = match kw {
-            ":use" => "use",
+    /// `foo.bar`, `[foo.bar :as fb :refer [f]]`, or a prefix list
+    /// (`[foo [bar :as fb] baz]`), whose names follow `prefix`.
+    fn record_require_entry(&mut self, node: Node, kw: &str, prefix: &str) {
+        let mut kind = match kw {
+            ":use" | ":use-macros" => "use",
             ":import" => "import",
             _ => "require",
         };
-        let (path, alias) = match node.kind() {
-            "sym_lit" => (self.text(node).to_string(), String::new()),
-            "vec_lit" => {
-                let mut path = String::new();
-                let mut alias = String::new();
-                let mut seen_as = false;
+        if kind == "import" {
+            self.note_imports(node);
+        }
+        let mut alias = String::new();
+        let path = match node.kind() {
+            "sym_lit" => format!("{prefix}{}", self.sym_text(node)),
+            "vec_lit" | "list_lit" => {
+                let items = forms(node);
+                // `["react" :as react]` names no namespace.
+                let path = items
+                    .first()
+                    .filter(|n| n.kind() == "sym_lit")
+                    .map(|n| format!("{prefix}{}", self.sym_text(*n)))
+                    .unwrap_or_default();
+                if kind == "import" {
+                    if node.kind() == "list_lit" {
+                        return;
+                    }
+                } else if items.get(1).is_some_and(|n| n.kind() != "kwd_lit") {
+                    for e in items.into_iter().skip(1) {
+                        for e in reader_branches(e) {
+                            self.record_require_entry(e, kw, &format!("{path}."));
+                        }
+                    }
+                    return;
+                }
                 let mut refers_all = false;
                 let mut refer_names: Vec<String> = Vec::new();
-                let mut c = node.walk();
-                if c.goto_first_child() {
-                    loop {
-                        let ch = c.node();
-                        if ch.kind() == "sym_lit" {
-                            let t = self.text(ch).to_string();
-                            if seen_as {
-                                alias = t;
-                                seen_as = false;
-                            } else if path.is_empty() {
-                                path = t;
+                let mut renames: Vec<(String, String)> = Vec::new();
+                for pair in items[items.len().min(1)..].chunks(2) {
+                    let [key, value] = pair else { continue };
+                    match self.text(*key) {
+                        ":as" | ":as-alias" => alias = self.sym_text(*value),
+                        // `:refer [a b]` / `:refer (a b)` / `:refer :all`:
+                        // the names the file may use bare (a value
+                        // reference's scope).
+                        ":refer" | ":refer-macros" | ":only" => match value.kind() {
+                            "vec_lit" | "list_lit" => {
+                                if self.text(*key) == ":only" {
+                                    kind = "require";
+                                }
+                                refer_names.extend(self.symbols_of(*value));
                             }
-                        } else if ch.kind() == "kwd_lit" && self.text(ch) == ":as" {
-                            seen_as = true;
-                        } else if ch.kind() == "kwd_lit" && self.text(ch) == ":refer" {
-                            // `:refer [a b]` / `:refer :all`: the names the
-                            // file may use bare (a value reference's scope).
-                            if let Some(next) = ch.next_named_sibling() {
-                                match next.kind() {
-                                    "vec_lit" => {
-                                        for n in forms(next) {
-                                            if n.kind() == "sym_lit" {
-                                                let name =
-                                                    self.sym_parts(n).1.to_string();
-                                                refer_names.push(name.clone());
-                                                self.referred.push(name);
-                                            }
-                                        }
-                                    }
-                                    _ => refers_all = true,
+                            _ => refers_all = true,
+                        },
+                        ":exclude" => {
+                            for name in self.symbols_of(*value) {
+                                self.push_import(EXCLUDE, path.clone(), name, node);
+                            }
+                        }
+                        ":rename" => {
+                            for kv in forms(*value).chunks(2) {
+                                if let [from, to] = kv {
+                                    renames
+                                        .push((self.sym_text(*from), self.sym_text(*to)));
                                 }
                             }
                         }
-                        if !c.goto_next_sibling() {
-                            break;
-                        }
+                        _ => {}
                     }
                 }
                 if refers_all {
@@ -429,31 +857,25 @@ impl<'a> ClojureWalker<'a> {
                 }
                 // `:refer [f]` / `:refer :all`: the bare names the file
                 // reaches in that namespace (`refer` / `refer-all`).
-                let site = node.start_byte() as u32;
-                let line = (node.start_position().row as u32) + 1;
-                if !path.is_empty() {
-                    for name in refer_names {
-                        self.facts.imports.push(ImportRecord {
-                            scope: None,
-                            kind: "refer".into(),
-                            path: path.clone(),
-                            alias: name,
-                            site_line: line,
-                            site_byte: site,
-                        });
-                    }
-                    if refers_all {
-                        self.facts.imports.push(ImportRecord {
-                            scope: None,
-                            kind: "refer-all".into(),
-                            path: path.clone(),
-                            alias: String::new(),
-                            site_line: line,
-                            site_byte: site,
-                        });
+                for (from, to) in &renames {
+                    self.referred.push(to.clone());
+                    if !path.is_empty() {
+                        let var = format!("{path}/{from}");
+                        self.push_import(REFER_AS, var, to.clone(), node);
+                        self.push_import(EXCLUDE, path.clone(), from.clone(), node);
                     }
                 }
-                (path, alias)
+                refer_names.retain(|n| !renames.iter().any(|(from, _)| from == n));
+                for name in refer_names {
+                    if !path.is_empty() {
+                        self.push_import("refer", path.clone(), name.clone(), node);
+                    }
+                    self.referred.push(name);
+                }
+                if refers_all && !path.is_empty() {
+                    self.push_import("refer-all", path.clone(), String::new(), node);
+                }
+                path
             }
             _ => return,
         };
@@ -466,14 +888,16 @@ impl<'a> ClojureWalker<'a> {
         if !alias.is_empty() {
             self.aliases.push((alias.clone(), path.clone()));
         }
-        self.facts.imports.push(ImportRecord {
-            scope: None,
-            kind: kind.into(),
-            path,
-            alias,
-            site_line: (node.start_position().row as u32) + 1,
-            site_byte: node.start_byte() as u32,
-        });
+        self.push_import(kind, path, alias, node);
+    }
+
+    /// The symbols directly in a vector or list, without their metadata.
+    fn symbols_of(&self, n: Node) -> Vec<String> {
+        forms(n)
+            .into_iter()
+            .filter(|n| n.kind() == "sym_lit")
+            .map(|n| self.sym_parts(n).1.to_string())
+            .collect()
     }
 
     fn record_callable(&mut self, node: Node) {
@@ -608,6 +1032,12 @@ impl<'a> ClojureWalker<'a> {
     fn method_spec(&self, list: Node) -> Option<MethodSpec> {
         use cgg_core::stdlib as std_t;
         let parent = list.parent().filter(|p| p.kind() == "list_lit")?;
+        let h = self.head_name(parent)?;
+        if !std_t::CLOJURE_PROTOCOL_DECL_FORMS.contains(&h)
+            && !std_t::CLOJURE_METHOD_IMPL_FORMS.contains(&h)
+        {
+            return None;
+        }
         let items = forms(list);
         let name = *items.first().filter(|n| n.kind() == "sym_lit")?;
         let shape = items.get(1).is_some_and(|n| {
@@ -619,7 +1049,6 @@ impl<'a> ClojureWalker<'a> {
             return None;
         }
         let siblings = forms(parent);
-        let h = self.head_name(parent)?;
         let pos = siblings.iter().position(|n| n.id() == list.id())?;
         let sym = |i: usize| {
             siblings
@@ -798,11 +1227,11 @@ impl<'a> ClojureWalker<'a> {
         // (func_name ...)
         // `^String (f x)`: the type hint is the form's metadata, not its
         // operator.
-        if let Some(func_node) = forms(node).first().copied()
+        if let Some(func_node) = first_form(node)
             && func_node.kind() == "sym_lit"
         {
-            let name = self.sym_text(func_node);
-            if name.is_empty() || name.starts_with(':') {
+            let name = self.push_call(func_node, node);
+            if name.is_empty() {
                 return;
             }
 
@@ -812,22 +1241,51 @@ impl<'a> ClojureWalker<'a> {
             // `compojure.core/GET` has to be reduced to `GET` here
             // or no rule could ever see it.
             let verb = super::registrar::last_segment(&name).to_string();
-            let registrar = self.ctx.is_registrar_verb(&verb)
-                && self.operator_admits(&name, &verb, node);
-
-            self.facts.references.push(RefRecord {
-                property_read: false,
-                name,
-                receiver_hint: String::new(),
-                site_line: (node.start_position().row as u32) + 1,
-                site_byte: node.start_byte() as u32,
-                ..Default::default()
-            });
-
-            if registrar {
+            if self.ctx.is_registrar_verb(&verb)
+                && self.operator_admits(&name, &verb, node)
+            {
                 self.record_registrar(node, &verb);
             }
         }
+    }
+
+    /// Record a call of the function `sym` names, at `site`; the name as
+    /// written, empty when nothing is recorded.
+    fn push_call(&mut self, sym: Node, site: Node) -> String {
+        let name = self.sym_text(sym);
+        if name.is_empty() || name.starts_with(':') {
+            return String::new();
+        }
+        // `(Foo. x)`, `(new Foo x)`: the class, which may be a type of the
+        // tree (`settle_forms`).
+        let class = match name.strip_suffix('.') {
+            Some(c) if !c.is_empty() && !c.starts_with('.') => Some(c.to_string()),
+            _ if name == "new" => forms(site)
+                .get(1)
+                .filter(|c| c.kind() == "sym_lit")
+                .map(|c| self.sym_text(*c)),
+            _ => None,
+        };
+        let slot = class.map_or(String::new(), |c| {
+            let full = if c.contains('.') {
+                c
+            } else if let Some((_, full)) = self.classes.iter().find(|(n, _)| *n == c) {
+                full.clone()
+            } else {
+                class_name(&self.namespace, &c)
+            };
+            format!("{CLASS_SLOT}{full}")
+        });
+        self.facts.references.push(RefRecord {
+            property_read: false,
+            name: name.clone(),
+            receiver_hint: String::new(),
+            site_line: (site.start_position().row as u32) + 1,
+            site_byte: site.start_byte() as u32,
+            slot,
+            ..Default::default()
+        });
+        name
     }
 
     /// Whether the operator as written (`GET`, `c/GET`, `http/get`) can be
@@ -1128,6 +1586,53 @@ impl<'a> ClojureWalker<'a> {
     }
 }
 
+/// The forms `ClojureWalker::walk` reads in their own way.
+const SPECIAL_FORMS: &[&str] = &[
+    "quote",
+    "in-ns",
+    "require",
+    "use",
+    "import",
+    "require-macros",
+    "alias",
+    "gen-class",
+    "case",
+    ".",
+    "..",
+];
+/// Marks a test's callable.
+const TEST_ATTR: &str = "test";
+/// `ImportRecord::kind` of a renamed refer: `path` is the var (`a.b/f`),
+/// `alias` its name in this file.
+const REFER_AS: &str = cgg_core::CLOJURE_REFER_AS_KIND;
+/// `ImportRecord::kind` of a name (`alias`) a `:use` or `:refer :all` of
+/// `path` leaves out.
+const EXCLUDE: &str = cgg_core::CLOJURE_EXCLUDE_KIND;
+/// `RefRecord::slot` of `(def g f)`'s reference to `f`, and the start of
+/// that of a construction (`new:a_b.Foo`), until `settle_forms` reads it.
+const ALIAS_SLOT: &str = "alias";
+const CLASS_SLOT: &str = "new:";
+
+/// A class `:gen-class` generates from a namespace's functions.
+struct GenClass {
+    namespace: String,
+    prefix: String,
+    main: bool,
+    /// It has a superclass or interfaces.
+    inherits: bool,
+    methods: Vec<String>,
+}
+
+/// The Java name of the type `name` of namespace `ns` (`a-b.c` makes
+/// `a_b.c.Name`).
+fn class_name(ns: &str, name: &str) -> String {
+    if ns.is_empty() {
+        name.to_string()
+    } else {
+        format!("{}.{name}", ns.replace('-', "_"))
+    }
+}
+
 /// Marks a definition made by a qualified `x/defn`-style head, with the
 /// macro it names (`a.b/defn`), until `settle_defn_macros` decides it.
 const DEFN_VIA: &str = "defn-via:";
@@ -1148,6 +1653,91 @@ struct MethodSpec {
     owner: Option<String>,
     protocol: String,
     decl: bool,
+}
+
+/// What takes every file to know: a construction (`(Foo. x)`, `(new Foo
+/// x)`) of a type the tree defines is a call of its `->Foo`, and `(def g
+/// f)` a call of `f` when `f` is a function; else the record goes. Runs
+/// after [`settle_defn_macros`].
+pub fn settle_forms(facts: &mut [&mut FileFacts]) {
+    let mut types: HashMap<String, String> = HashMap::new();
+    let mut functions: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    let aliased = facts
+        .iter()
+        .any(|f| f.references.iter().any(|r| r.slot == ALIAS_SLOT));
+    for d in facts.iter().flat_map(|f| f.definitions.iter()) {
+        let (ns, name) = d
+            .qualified_name
+            .split_once('/')
+            .unwrap_or(("", &d.simple_name));
+        if d.is_clojure_type() {
+            let slash = if ns.is_empty() { "" } else { "/" };
+            types.insert(class_name(ns, name), format!("{ns}{slash}->{name}"));
+        } else if aliased && is_function(d) {
+            functions.insert(d.qualified_name.clone());
+        }
+    }
+    for f in facts.iter_mut() {
+        let f = &mut **f;
+        let mut dropped = false;
+        for r in f.references.iter_mut().filter(|r| !r.slot.is_empty()) {
+            if let Some(class) = r.slot.strip_prefix(CLASS_SLOT) {
+                if let Some(ctor) = types.get(class) {
+                    r.name = ctor.clone();
+                }
+                r.slot.clear();
+            } else if r.slot == ALIAS_SLOT {
+                let own = f
+                    .definitions
+                    .iter()
+                    .filter(|d| d.start_byte <= r.site_byte && r.site_byte < d.end_byte)
+                    .find_map(|d| d.qualified_name.split_once('/'))
+                    .map_or("", |(ns, _)| ns);
+                let named = |n: &str| functions.contains(n);
+                let function = match r.name.split_once('/') {
+                    Some((q, v)) => f
+                        .imports
+                        .iter()
+                        .filter(|i| i.kind == "require" && i.alias == q)
+                        .map(|i| i.path.as_str())
+                        .chain([q])
+                        .any(|ns| named(&format!("{ns}/{v}"))),
+                    None => {
+                        named(&format!("{own}/{}", r.name))
+                            || named(&r.name)
+                            || f.imports.iter().any(|i| match i.kind.as_str() {
+                                "refer" if i.alias == r.name => {
+                                    named(&format!("{}/{}", i.path, r.name))
+                                }
+                                REFER_AS if i.alias == r.name => named(&i.path),
+                                "use" | "refer-all" => {
+                                    named(&format!("{}/{}", i.path, r.name))
+                                }
+                                _ => false,
+                            })
+                    }
+                };
+                if function {
+                    r.slot.clear();
+                } else {
+                    dropped = true;
+                }
+            }
+        }
+        if dropped {
+            f.references.retain(|r| r.slot != ALIAS_SLOT);
+        }
+    }
+}
+
+/// Whether a definition is certainly a function: a `defn` of any macro, a
+/// multimethod or a protocol's method.
+fn is_function(d: &DefRecord) -> bool {
+    let head = d.signature_hint.trim_start_matches('(');
+    let head = head.split_whitespace().next().unwrap_or("");
+    matches!(head.rsplit('/').next(), Some("defn" | "defn-" | "defmulti"))
+        || d.attributes.iter().any(|a| a == "abstract")
 }
 
 /// Keep a qualified `x/defn`-style definition only when its macro is a
@@ -1251,6 +1841,50 @@ fn forms(node: Node) -> Vec<Node> {
         .collect()
 }
 
+/// The operator, when it can be `clojure.core`'s: written bare or through
+/// that namespace.
+fn core_head<'s>(list: Node, src: &'s [u8]) -> Option<&'s str> {
+    let head = first_form(list)?;
+    if head.kind() != "sym_lit" {
+        return None;
+    }
+    let text = |n: Node| n.utf8_text(src).unwrap_or("");
+    match head.child_by_field_name("namespace").map(text) {
+        None | Some("clojure.core" | "cljs.core") => {
+            Some(text(head.child_by_field_name("name").unwrap_or(head)))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `list` is a step of a thread-first form around it, which puts
+/// the threaded value before its written arguments.
+fn threaded_first(list: Node, src: &[u8]) -> bool {
+    let Some(p) = list
+        .parent()
+        .filter(|p| matches!(p.kind(), "list_lit" | "anon_fn_lit"))
+    else {
+        return false;
+    };
+    let at = || forms(p).iter().position(|n| n.id() == list.id());
+    match core_head(p, src) {
+        Some("->" | "some->" | "doto") => at().is_some_and(|i| i >= 2),
+        Some("cond->") => at().is_some_and(|i| i >= 3 && i % 2 == 1),
+        _ => false,
+    }
+}
+
+/// The first of [`forms`], without collecting the others.
+fn first_form(node: Node) -> Option<Node> {
+    let mut c = node.walk();
+    node.named_children(&mut c).find(|n| {
+        !matches!(
+            n.kind(),
+            "meta_lit" | "old_meta_lit" | "comment" | "dis_expr"
+        )
+    })
+}
+
 /// A bare symbol names a var of its own namespace or one the `ns` form
 /// refers (`:refer [f]`, `:refer :all`, `:use`); it never reaches
 /// another namespace's function by name, so a bare value reference to
@@ -1265,6 +1899,11 @@ fn keep_reachable_values(facts: &mut FileFacts, referred: &[String], refer_all: 
         .iter()
         .map(|d| d.simple_name.as_str())
         .collect();
+    let constructs = |name: &str| {
+        name.strip_prefix("map->")
+            .or_else(|| name.strip_prefix("->"))
+            .is_some_and(|t| own.contains(t))
+    };
     let keep: Vec<bool> = facts
         .references
         .iter()
@@ -1272,6 +1911,7 @@ fn keep_reachable_values(facts: &mut FileFacts, referred: &[String], refer_all: 
             !r.value_ref
                 || r.name.contains('/') && r.name.len() > 1
                 || own.contains(r.name.as_str())
+                || constructs(&r.name)
                 || referred.contains(&r.name)
         })
         .collect();
@@ -1306,7 +1946,7 @@ impl ClojureWalker<'_> {
 
     /// `(comment …)` or `(clojure.core/comment …)`.
     fn is_comment_form(&self, list: Node) -> bool {
-        let Some(&head) = forms(list).first() else {
+        let Some(head) = first_form(list) else {
             return false;
         };
         if head.kind() != "sym_lit" {
@@ -1317,16 +1957,13 @@ impl ClojureWalker<'_> {
 
     /// The operator's name, without namespace (`clojure.core/let` is `let`).
     fn head_name(&self, list: Node) -> Option<&str> {
-        let head = *forms(list).first()?;
+        let head = first_form(list)?;
         (head.kind() == "sym_lit").then(|| self.sym_parts(head).1)
     }
 
     /// A symbol in value position: a reference to the function it names,
     /// unless a local binds the name (`check_locals`).
     fn push_value(&mut self, sym: Node, check_locals: bool) {
-        if self.in_quote > 0 {
-            return;
-        }
         let (ns, name) = self.sym_parts(sym);
         // A Java class or a namespace (`java.util.Date`, `clojure.string`)
         // is not a function; nor are `&`, `_` or a reader literal.
@@ -1379,6 +2016,17 @@ impl ClojureWalker<'_> {
     fn value_form(&mut self, n: Node) {
         match n.kind() {
             "sym_lit" => self.push_value(n, true),
+            "quoting_lit" => {
+                if let Some(s) = self.quoted_var(n) {
+                    self.push_value(s, false);
+                }
+            }
+            // "`f": the var's full name.
+            "syn_quoting_lit" => {
+                for s in forms(n).into_iter().filter(|s| s.kind() == "sym_lit") {
+                    self.push_value(s, false);
+                }
+            }
             "vec_lit" => {
                 for e in forms(n) {
                     self.value_form(e);
@@ -1481,14 +2129,22 @@ impl ClojureWalker<'_> {
                 self.bind_pairs(v);
                 self.value_forms(&items[2..]);
             }
-        } else if h == "letfn"
-            || std_t::CLOJURE_TYPE_FIELD_FORMS.contains(&h)
-            || (first_vec.is_some()
-                && std_t::CLOJURE_BINDING_FORM_PREFIXES
+        } else if std_t::CLOJURE_TYPE_FIELD_FORMS.contains(&h) {
+            // The methods are walked on their own.
+        } else if first_vec.is_some()
+            && (h == "letfn"
+                || std_t::CLOJURE_BINDING_FORM_PREFIXES
                     .iter()
                     .any(|p| h.starts_with(p)))
         {
-            // Bindings only; the methods and specs are walked on their own.
+            // The specs are walked on their own; the body's forms are
+            // values, as in `let`.
+            self.value_forms(&items[2..]);
+        } else if h == "letfn" {
+        } else if std_t::CLOJURE_TEST_FORMS.contains(&h) {
+            if items.len() > 2 {
+                self.value_forms(&items[2..]);
+            }
         } else if std_t::CLOJURE_DEF_FORMS.contains(&h) {
             if items.len() >= 3
                 && let Some(last) = items.last()
@@ -1499,9 +2155,14 @@ impl ClojureWalker<'_> {
             || std_t::CLOJURE_METHOD_BODY_FORMS.contains(&h)
             || head.kind() == "kwd_lit")
         {
-            // A call, or a threading step (`(-> x f)`): every argument
-            // in value position.
-            self.value_forms(&items[1..]);
+            // A call: every argument in value position, but what the form
+            // calls (`(-> x f)`, `(apply f xs)`), which has its call.
+            let called = self.called_args(list);
+            for n in &items[1..] {
+                if !called.iter().any(|c| c.id() == n.id()) {
+                    self.value_form(*n);
+                }
+            }
         }
     }
 }
@@ -1693,6 +2354,11 @@ impl<'s> SpanWalk<'s> {
             }
         } else if std_t::CLOJURE_BINDING_FORMS.contains(&h) {
             if let Some(v) = first_vec {
+                // `(if-let [x …] then else)`: not in `else`.
+                let end = match (h, items.get(2)) {
+                    ("if-let" | "if-some", Some(then)) => then.end_byte(),
+                    _ => end,
+                };
                 self.pairs(v, end, start);
             }
         } else if var_rebinding(h) {
@@ -1711,6 +2377,13 @@ impl<'s> SpanWalk<'s> {
             if let Some(fields) = items.get(2).filter(|v| v.kind() == "vec_lit") {
                 let syms = pattern_syms(*fields, self.src);
                 self.bind(&syms, fields.end_byte(), end, start, false);
+            }
+        } else if h == "as->" {
+            // `(as-> x name form …)`; `(-> x (as-> name form …))`.
+            let at = 2 - usize::from(threaded_first(list, self.src));
+            if let Some(pat) = items.get(at) {
+                let syms = pattern_syms(*pat, self.src);
+                self.bind(&syms, pat.end_byte(), end, start, false);
             }
         } else if h == "catch" {
             if let Some(e) = items.get(2).filter(|n| n.kind() == "sym_lit") {
@@ -1808,11 +2481,10 @@ pub(crate) fn pattern_syms<'n>(p: Node<'n>, src: &[u8]) -> Vec<Node<'n>> {
                     match kw {
                         "keys" | "strs" | "syms" => {
                             if let Some(v) = v.filter(|v| v.kind() == "vec_lit") {
-                                out.extend(
-                                    forms(v)
-                                        .into_iter()
-                                        .filter(|s| s.kind() == "sym_lit"),
-                                );
+                                // `{:keys [a :b ::c]}` binds all three.
+                                out.extend(forms(v).into_iter().filter(|s| {
+                                    matches!(s.kind(), "sym_lit" | "kwd_lit")
+                                }));
                             }
                         }
                         "as" => {
@@ -1851,7 +2523,7 @@ fn fn_spec_owner<'n>(list: Node<'n>, src: &[u8]) -> Option<Node<'n>> {
         "list_lit" => p,
         _ => return None,
     };
-    let head = *forms(owner).first()?;
+    let head = first_form(owner)?;
     if head.kind() != "sym_lit" {
         return None;
     }
@@ -2292,7 +2964,6 @@ mod tests {
             "f1",
             "f2",
             "xs",
-            "norm",
             "key-fn",
             "handler",
             "u/hook",
@@ -2304,6 +2975,12 @@ mod tests {
         want.retain(|n| *n != "xs");
         want.sort_unstable();
         assert_eq!(got, want);
+        // A bare threading step is a call.
+        assert!(
+            f.references
+                .iter()
+                .any(|r| r.name == "norm" && !r.value_ref)
+        );
     }
 
     /// Locals bound by `let`, `fn`/`defn` parameters, `loop`, `doseq`,

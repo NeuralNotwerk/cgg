@@ -68,6 +68,7 @@ const LANG_ENTRY: &[(&str, &[&str])] = &[
 const ENTRY_ATTR: &[(&str, &str)] = &[
     ("fortran", cgg_core::FORTRAN_PROGRAM_ATTR),
     ("fsharp", "EntryPoint"),
+    ("clojure", cgg_core::CLOJURE_GEN_CLASS_MAIN_ATTR),
 ];
 
 /// Rust traits whose methods are invoked by syntax, an operator, or a
@@ -1407,6 +1408,24 @@ pub(crate) fn discover_with(
                 RootKind::LifecycleCallback,
                 "r:run-from-outside",
                 why.clone(),
+                &mut seen,
+            );
+            continue;
+        }
+        // `(defn -run [this] …)` in a `:gen-class` namespace: Java calls
+        // it through the class.
+        if lang == "clojure"
+            && node
+                .attributes
+                .iter()
+                .any(|a| a == cgg_core::CLOJURE_GEN_CLASS_ATTR)
+        {
+            set.push(
+                graph,
+                *id,
+                RootKind::LifecycleCallback,
+                "clojure:gen-class",
+                "a method of the class `:gen-class` generates".to_string(),
                 &mut seen,
             );
             continue;
