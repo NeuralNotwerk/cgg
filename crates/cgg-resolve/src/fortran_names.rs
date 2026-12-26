@@ -27,6 +27,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use cgg_core::fortran::{FortranResult, intrinsic_result};
 use cgg_core::ids::FileId;
 use cgg_core::{
     FileFacts, FortranArg, FortranEntity, FortranFacts, FortranIndex, FortranScope,
@@ -116,6 +117,10 @@ struct Tree<'a> {
     globals: HashMap<&'a str, Vec<At>>,
     /// Names of the procedures of the tree.
     names: HashSet<&'a str>,
+    /// The `entry` statements of each name that no procedure has.
+    entries: HashMap<&'a str, u32>,
+    /// Operators an interface or a type of the tree defines.
+    operators: HashSet<&'a str>,
     /// Types by the name of the type each extends.
     extended: HashMap<&'a str, Vec<(usize, u32)>>,
 }
@@ -135,6 +140,8 @@ struct Answers {
     added: Vec<(RefRecord, NsCall)>,
     /// References that read a variable.
     data: Vec<LocalBinding>,
+    /// See [`FortranFacts::missed_entries`].
+    missed: HashMap<u32, u32>,
 }
 
 /// Settles the calls of every Fortran file. A no-op without one.
@@ -152,6 +159,12 @@ pub fn settle(facts: &mut [FileFacts]) {
     };
     for (fi, found) in answers {
         let f = &mut facts[fi];
+        f.fortran = (!found.missed.is_empty()).then(|| {
+            Box::new(FortranFacts {
+                missed_entries: found.missed,
+                ..Default::default()
+            })
+        });
         f.ns_calls.extend(found.calls);
         for (r, call) in found.added {
             f.ns_calls.insert(f.references.len(), call);
@@ -161,9 +174,6 @@ pub fn settle(facts: &mut [FileFacts]) {
             f.locals.extend(found.data);
             f.locals.sort_by_key(|b| (b.start_byte, b.end_byte));
         }
-    }
-    for f in facts {
-        f.fortran = None;
     }
 }
 
@@ -185,6 +195,8 @@ impl<'a> Tree<'a> {
             submodules: HashMap::new(),
             globals: HashMap::new(),
             names: HashSet::new(),
+            entries: HashMap::new(),
+            operators: HashSet::new(),
             extended: HashMap::new(),
         };
         for (fi, f) in facts.iter().enumerate() {
@@ -210,13 +222,39 @@ impl<'a> Tree<'a> {
                     }
                     _ => {}
                 }
+                for (name, of) in &s.names {
+                    for e in of {
+                        match e {
+                            FortranEntity::Entry(p) => {
+                                *t.entries.entry(name).or_default() += 1;
+                                if si == 0 {
+                                    t.globals.entry(name).or_default().push((fi, *p));
+                                }
+                            }
+                            FortranEntity::Generic(_)
+                                if name.starts_with("operator(") =>
+                            {
+                                t.operators.insert(name);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
             }
             for (ti, ty) in x.types.iter().enumerate() {
                 if let Some(base) = &ty.extends {
                     t.extended.entry(base).or_default().push((fi, ti as u32));
                 }
+                t.operators.extend(
+                    ty.generics
+                        .keys()
+                        .filter(|g| g.starts_with("operator("))
+                        .map(String::as_str),
+                );
             }
         }
+        let names = &t.names;
+        t.entries.retain(|e, _| !names.contains(e));
         t
     }
 
@@ -225,6 +263,11 @@ impl<'a> Tree<'a> {
             .fortran
             .as_deref()
             .expect("only Fortran files are asked about")
+    }
+
+    /// Whether a procedure or an `entry` of the tree has the name.
+    fn has(&self, name: &str) -> bool {
+        self.names.contains(name) || self.entries.contains_key(name)
     }
 
     fn scope(&self, at: At) -> &'a FortranScope {
@@ -257,6 +300,29 @@ impl<'a> Tree<'a> {
             true,
         )
     }
+}
+
+/// The numeric types, each wider than the one before.
+const WIDTHS: [&str; 3] = ["integer", "real", "complex"];
+
+fn width(ty: &str) -> Option<usize> {
+    WIDTHS.iter().position(|w| *w == ty)
+}
+
+/// The rank of what is computed element by element of values of these ranks:
+/// scalars go with an array of any.
+fn conform(ranks: impl IntoIterator<Item = Option<u8>>) -> Option<u8> {
+    let mut scalars = true;
+    let mut array = None;
+    for r in ranks {
+        match r {
+            Some(0) => {}
+            None => scalars = false,
+            Some(_) if array.is_some() && array != r => return None,
+            Some(_) => array = r,
+        }
+    }
+    array.or(scalars.then_some(0))
 }
 
 /// Whether the language, or most compilers, have a procedure of the name.
@@ -646,11 +712,18 @@ impl<'a, 't> Asker<'a, 't> {
             _ => None,
         });
         let (mut ty, mut rank) = match var {
-            Some((v_at, v)) if v.data || first.index == FortranIndex::None => {
+            // A range is of a variable: a section, or a substring.
+            Some((v_at, v))
+                if v.data
+                    || matches!(
+                        first.index,
+                        FortranIndex::None | FortranIndex::Section(_)
+                    ) =>
+            {
                 self.variable(v_at, v, depth)?
             }
             // A function's result, or a value a constructor builds.
-            _ if first.index != FortranIndex::None => {
+            _ if first.index != FortranIndex::None && !found.extended => {
                 let c = self.callees(&found, &first.name, false, 0);
                 let mut results = c.of.iter().map(|a| {
                     let s = self.tree.scope(*a);
@@ -677,6 +750,9 @@ impl<'a, 't> Asker<'a, 't> {
                     }
                 };
                 return self.members(one, rest, depth);
+            }
+            None if rest.is_empty() && found.of.is_empty() => {
+                return self.implicit(at, &found, &first.name);
             }
             _ => return None,
         };
@@ -949,10 +1025,150 @@ impl<'a, 't> Asker<'a, 't> {
         match value {
             FortranValue::Unknown => None,
             FortranValue::Literal(t) => Some((Type::Intrinsic(t.clone()), Some(0))),
-            FortranValue::Typed(t) => Some((Type::Intrinsic(t.clone()), None)),
+            FortranValue::Operation(o, of) => self.operation(at, o, of),
+            FortranValue::Intrinsic(path, args) => self.intrinsic(at, path, args),
             FortranValue::Array(first) => Some((self.value_type(at, first)?.0, Some(1))),
             FortranValue::Name(path) => self.typed(at, path, 0),
         }
+    }
+
+    /// The type an undeclared variable has by its first letter, where no
+    /// `implicit` statement is in force and the name can be nothing else.
+    fn implicit(
+        &self,
+        at: At,
+        found: &Found<'a>,
+        name: &str,
+    ) -> Option<(Type, Option<u8>)> {
+        if found.open
+            || found.outside.is_some()
+            || self.tree.has(name)
+            || intrinsic(name)
+            || self.broken(at)
+        {
+            return None;
+        }
+        let mut at = at;
+        loop {
+            let s = self.tree.scope(at);
+            match s.kind {
+                FortranScopeKind::File => break,
+                FortranScopeKind::Submodule
+                | FortranScopeKind::ModuleProcedure
+                | FortranScopeKind::InterfaceBody => return None,
+                _ if s.implicit => return None,
+                _ => at.1 = s.parent,
+            }
+        }
+        let integer = matches!(name.as_bytes().first(), Some(b'i'..=b'n'));
+        let base = if integer { "integer" } else { "real" };
+        Some((Type::Intrinsic(base.into()), Some(0)))
+    }
+
+    /// The value of one of the language's operators; `None` where a
+    /// procedure of the program or of another project may define it.
+    fn operation(
+        &self,
+        at: At,
+        operator: &str,
+        operands: &'a [FortranValue],
+    ) -> Option<(Type, Option<u8>)> {
+        let mut types = Vec::new();
+        let mut ranks = Vec::new();
+        for o in operands {
+            match self.value_type(at, o) {
+                Some((Type::Intrinsic(t), r)) => {
+                    types.push(t);
+                    ranks.push(r);
+                }
+                Some(_) => return None,
+                None => ranks.push(None),
+            }
+        }
+        let known = types.len() == operands.len();
+        let all = |of: &str| types.iter().all(|t| t == of);
+        let numeric = types.iter().map(|t| width(t)).collect::<Option<Vec<_>>>();
+        let ty = match operator {
+            "operator(+)" | "operator(-)" | "operator(*)" | "operator(/)"
+            | "operator(**)" => {
+                if !known {
+                    return None;
+                }
+                WIDTHS[numeric?.into_iter().max()?]
+            }
+            // An operand of unknown type may bring its own operator.
+            _ if !known && self.tree.operators.contains(operator) => return None,
+            "operator(//)" if !types.is_empty() && all("character") => "character",
+            "operator(//)" => return None,
+            "operator(.and.)" | "operator(.or.)" | "operator(.not.)"
+            | "operator(.eqv.)" | "operator(.neqv.)"
+                if all("logical") =>
+            {
+                "logical"
+            }
+            o if o.starts_with("operator(.") => return None,
+            _ if numeric.is_some() || all("character") => "logical",
+            _ => return None,
+        };
+        Some((Type::Intrinsic(ty.into()), conform(ranks)))
+    }
+
+    /// The result of an intrinsic function, unless a declaration hides it or
+    /// an argument may belong to an overload of it.
+    fn intrinsic(
+        &self,
+        at: At,
+        path: &'a [FortranSeg],
+        args: &'a [FortranArg],
+    ) -> Option<(Type, Option<u8>)> {
+        let name = path.first()?.name.as_str();
+        let found = self.lookup(at, name);
+        let generic = |(_, e): &Entity<'a>| matches!(e, FortranEntity::Generic(_));
+        if !found.of.is_empty() {
+            // A generic of the tree extends the intrinsic.
+            let of = self.callees(&found, name, false, 0).of;
+            let can = |sure| of.iter().any(|p| self.takes(*p, None, at, args, sure));
+            if !found.of.iter().all(generic) || can(true) {
+                return self.typed(at, path, 0);
+            }
+            if can(false) {
+                return None;
+            }
+        }
+        if found.outside.is_some() {
+            return None;
+        }
+        let given: Vec<_> = args.iter().map(|a| self.value_type(at, &a.value)).collect();
+        let foreign = |g: &Option<(Type, Option<u8>)>| match g {
+            Some((Type::Intrinsic(_), _)) => false,
+            Some(_) => true,
+            None => found.open,
+        };
+        if given.iter().any(foreign) {
+            return None;
+        }
+        let first = || match given.first() {
+            Some(Some((Type::Intrinsic(t), _))) => Some(t.clone()),
+            _ => None,
+        };
+        let ranks = || conform(given.iter().map(|g| g.as_ref().and_then(|g| g.1)));
+        // `sum(z, 1)` and `sum(z, dim=1)` give an array of any rank less one.
+        let reduced = args.len() == 1
+            || args[1..]
+                .iter()
+                .all(|a| a.keyword.as_deref() == Some("mask"))
+            || name == "size";
+        let (ty, rank) = match intrinsic_result(name)? {
+            FortranResult::Elemental(t) => (t.to_string(), ranks()),
+            FortranResult::Scalar(t) => (t.to_string(), Some(0)),
+            FortranResult::AsArgument => match first()? {
+                t if name == "abs" && t == "complex" => ("real".into(), ranks()),
+                t => (t, ranks()),
+            },
+            FortranResult::Reduction => (first()?, reduced.then_some(0)),
+            FortranResult::ReductionTo(t) => (t.to_string(), reduced.then_some(0)),
+        };
+        Some((Type::Intrinsic(ty), rank))
     }
 
     /// Of the procedures of one generic name, those that can take the
@@ -1020,6 +1236,13 @@ impl<'a, 't> Asker<'a, 't> {
         out
     }
 
+    /// Records a call that reaches none of the `entry` statements of its name.
+    fn missed(&self, s: &FortranSite, name: &str, out: &mut Answers) {
+        if let Some(n) = self.tree.entries.get(name) {
+            out.missed.insert(s.byte, *n);
+        }
+    }
+
     /// `call f(…)`, `f(…)`.
     fn bare(
         &self,
@@ -1034,7 +1257,7 @@ impl<'a, 't> Asker<'a, 't> {
         let found = self.lookup(at, n);
         if let Some(m) = found.outside.as_ref().filter(|_| found.of.is_empty()) {
             // Another project's.
-            if self.tree.names.contains(n) {
+            if self.tree.has(n) {
                 out.calls
                     .push((ri, NsCall::new(format!("{m}.{n}"), Vec::new())));
             }
@@ -1092,14 +1315,20 @@ impl<'a, 't> Asker<'a, 't> {
             // A compiler's own `flush` or `exit`, unless declared.
             c.doubt |= elsewhere && (found.open || broken || intrinsic(n));
             if c.of.is_empty() {
-                if !found.open && !broken && self.tree.names.contains(n) {
+                if (!found.open && !broken && self.tree.has(n))
+                    || self.tree.entries.contains_key(n)
+                {
+                    self.missed(s, n, out);
                     out.calls.push((ri, NsCall::new(n.to_string(), Vec::new())));
                 }
                 return;
             }
         }
-        if c.of.is_empty() && !self.tree.names.contains(n) {
-            return;
+        if c.of.is_empty() {
+            if !self.tree.has(n) {
+                return;
+            }
+            self.missed(s, n, out);
         }
         out.calls.push((
             ri,
@@ -1185,7 +1414,7 @@ impl<'a, 't> Asker<'a, 't> {
     fn value(&self, s: &'a FortranSite, name: &'a FortranSeg, out: &mut Answers) {
         let at = (self.file, s.scope);
         let n = name.name.as_str();
-        if !self.tree.names.contains(n) {
+        if !self.tree.has(n) {
             return;
         }
         let found = self.lookup(at, n);

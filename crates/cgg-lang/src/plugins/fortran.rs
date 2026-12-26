@@ -237,6 +237,7 @@ impl<'a> FortranWalker<'a> {
             "common_statement" => self.names.common(node),
             "private_statement" | "public_statement" => self.names.access(node),
             "include_statement" | "preproc_include" => self.names.includes(),
+            "implicit_statement" => self.names.implicit(),
             "entry_statement" => self.names.entry(node),
             "pointer_association_statement" => {
                 self.names.pointer_assignment(node);

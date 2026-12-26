@@ -1410,3 +1410,427 @@ end module
         &[],
     );
 }
+
+/// In fixed form, in the file.
+#[test]
+fn an_entry_of_an_external_procedure_is_found() {
+    edges(
+        &[(
+            "a.f",
+            r#"      SUBROUTINE D(N)
+      INTEGER N
+      CALL ALT(1.0)
+      IF (N .GT. 1) CALL ALT(1.0)
+      IF (N .GT. 1) CALL S2(1)
+      END
+      SUBROUTINE SOLVE(X)
+      Y = X
+      ENTRY ALT(X)
+      Y = X
+      END
+      SUBROUTINE S2(N)
+      END
+"#,
+        )],
+        &[
+            "a.f:3 -> a.f:7 SOLVE high",
+            "a.f:4 -> a.f:7 SOLVE high",
+            "a.f:5 -> a.f:12 S2 high",
+        ],
+    );
+}
+
+/// Free form.
+#[test]
+fn an_entry_is_found_in_another_file() {
+    edges(
+        &[
+            (
+                "a.f90",
+                r#"subroutine d(n)
+  integer :: n
+  call alt(1.0)
+  if (n > 1) call alt(1.0)
+end subroutine
+"#,
+            ),
+            (
+                "b.f90",
+                r#"subroutine solve(x)
+  y = x
+  entry alt(x)
+  y = x
+end subroutine
+"#,
+            ),
+        ],
+        &[
+            "a.f90:3 -> b.f90:1 solve high",
+            "a.f90:4 -> b.f90:1 solve high",
+        ],
+    );
+}
+
+/// Two programs of one tree, each with its own.
+#[test]
+fn copies_of_an_entry_go_to_the_nearest() {
+    edges(
+        &[
+            (
+                "p1/m.f",
+                r#"      SUBROUTINE S1
+      ENTRY ALT(X)
+      END
+"#,
+            ),
+            (
+                "p1/u.f",
+                r#"      SUBROUTINE U
+      CALL ALT(1.0)
+      END
+"#,
+            ),
+            (
+                "p2/m.f",
+                r#"      SUBROUTINE S2
+      ENTRY ALT(X)
+      END
+"#,
+            ),
+            (
+                "p2/u.f",
+                r#"      SUBROUTINE U
+      CALL ALT(1.0)
+      END
+"#,
+            ),
+        ],
+        &[
+            "p1/u.f:2 -> p1/m.f:1 S1 medium",
+            "p2/u.f:2 -> p2/m.f:1 S2 medium",
+        ],
+    );
+}
+
+/// A private one, and a function's that is `call`ed: no edge, and the
+/// calls are in the unresolved list. The function reference has its edge.
+#[test]
+fn a_call_that_reaches_no_entry_is_recorded() {
+    let files = [(
+        "a.f90",
+        r#"module m
+  private :: hid
+contains
+  subroutine s
+  entry hid(x)
+  end subroutine
+end module
+real function f(x)
+  real :: x, g
+  entry g(x)
+  g = x
+end function
+subroutine u
+  use m
+  real, external :: g
+  call hid(1.0)
+  y = g(1.0)
+end subroutine
+subroutine v
+  use nowhere
+  call g(1.0)
+  call hid(1.0)
+end subroutine
+subroutine w
+  external g
+  call apply(g)
+end subroutine
+subroutine apply(h)
+  external h
+end subroutine
+"#,
+    )];
+    edges(
+        &files,
+        &[
+            "a.f90:17 -> a.f90:7 f high",
+            "a.f90:26 -> a.f90:28 apply high",
+        ],
+    );
+    let doc = run(&files, &["-t", "json", "--no-entry-nodes"]);
+    let mut got: Vec<(u64, &str, &str)> = doc["unresolved"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| {
+            (
+                u["site_line"].as_u64().unwrap(),
+                u["name"].as_str().unwrap(),
+                u["reason"]["stage"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    got.sort_unstable();
+    let stage = "candidates-in-other-files";
+    assert_eq!(
+        got,
+        [(16, "hid", stage), (21, "g", stage), (22, "hid", stage)]
+    );
+}
+
+/// Arithmetic takes the wider type and the array's rank, a range of a
+/// character variable is a character, and the intrinsics follow their name
+/// or their argument.
+#[test]
+fn expressions_have_a_type_and_a_rank() {
+    edges(
+        &[
+            (
+                "m.f90",
+                r#"module gm
+  implicit none
+  type base
+    integer :: i
+    real :: w(4)
+    real, allocatable :: q(:,:)
+  end type
+  type, extends(base) :: kid
+  end type
+  interface p
+    module procedure p_int, p_real, p_char, p_log, p_vec, p_mat, p_base
+  end interface
+  interface e
+    module procedure e_scalar, e_text
+  end interface
+  interface o
+    module procedure o_one, o_two
+  end interface
+  interface s
+    module procedure s_star, s_int
+  end interface
+  interface assignment(=)
+    module procedure from_int
+  end interface
+  interface operator(.dot.)
+    module procedure dotv
+  end interface
+contains
+  subroutine p_int(x)
+    integer :: x
+  end subroutine
+  subroutine p_real(x)
+    real :: x
+  end subroutine
+  subroutine p_char(x)
+    character(*) :: x
+  end subroutine
+  subroutine p_log(x)
+    logical :: x
+  end subroutine
+  subroutine p_vec(x)
+    real, dimension(:) :: x
+  end subroutine
+  subroutine p_mat(x)
+    real :: x(:,:)
+  end subroutine
+  subroutine p_base(x)
+    class(base) :: x
+  end subroutine
+  elemental subroutine e_scalar(x)
+    real, intent(in) :: x
+  end subroutine
+  subroutine e_text(x)
+    character(*) :: x
+  end subroutine
+  subroutine o_one(x, flag)
+    real :: x
+    logical, optional :: flag
+  end subroutine
+  subroutine o_two(x, y, flag)
+    real :: x, y
+    logical, optional :: flag
+  end subroutine
+  subroutine s_star(x)
+    class(*) :: x
+  end subroutine
+  subroutine s_int(x)
+    integer :: x(:)
+  end subroutine
+  subroutine from_int(a, b)
+    type(base), intent(out) :: a
+    integer, intent(in) :: b
+  end subroutine
+  real function dotv(a, b)
+    real, intent(in) :: a(:), b(:)
+  end function
+end module
+"#,
+            ),
+            (
+                "u.f90",
+                r#"subroutine u(n, z, c, k)
+  use gm
+  implicit none
+  integer :: n
+  real :: z(n), m(3,3)
+  character(4) :: c
+  complex :: k
+  call p(-n + 2)
+  call p(z + 1.0)
+  call p(n * 1.0)
+  call p(n / 2)
+  call p((n))
+  call p(c(1:2))
+  call p(2 * m)
+  call p(real(n))
+  call p(real(z))
+  call p(int(z(1)))
+  call p(sum(z))
+  call p(sum(m, mask=m > 1))
+  call p(iand(n, 1))
+  call p(trim(c))
+  call p(max(n, 2))
+  call p(abs(k))
+  call p(size(m, 1))
+  call p(any(z > 1))
+end subroutine
+"#,
+            ),
+        ],
+        &[
+            "u.f90:10 -> m.f90:32 gm::p_real high",
+            "u.f90:11 -> m.f90:29 gm::p_int high",
+            "u.f90:12 -> m.f90:29 gm::p_int high",
+            "u.f90:13 -> m.f90:35 gm::p_char high",
+            "u.f90:14 -> m.f90:44 gm::p_mat high",
+            "u.f90:15 -> m.f90:32 gm::p_real high",
+            "u.f90:16 -> m.f90:41 gm::p_vec high",
+            "u.f90:17 -> m.f90:29 gm::p_int high",
+            "u.f90:18 -> m.f90:32 gm::p_real high",
+            "u.f90:19 -> m.f90:32 gm::p_real high",
+            "u.f90:20 -> m.f90:29 gm::p_int high",
+            "u.f90:21 -> m.f90:35 gm::p_char high",
+            "u.f90:22 -> m.f90:29 gm::p_int high",
+            "u.f90:23 -> m.f90:32 gm::p_real high",
+            "u.f90:24 -> m.f90:29 gm::p_int high",
+            "u.f90:25 -> m.f90:38 gm::p_log high",
+            "u.f90:8 -> m.f90:29 gm::p_int high",
+            "u.f90:9 -> m.f90:41 gm::p_vec high",
+        ],
+    );
+}
+
+/// Operators of a derived type, a function or array that hides an
+/// intrinsic, a name another module supplies, `implicit` statements, and a
+/// reduction along a dimension. `p` has more procedures than the cap.
+#[test]
+fn an_expression_the_program_may_define_has_no_type() {
+    edges(
+        &[(
+            "a.f90",
+            r#"module t
+  implicit none
+  type :: v
+  end type
+  interface operator(+)
+    module procedure add
+  end interface
+  interface operator(//)
+    module procedure cat
+  end interface
+  interface sum
+    module procedure sum_v
+  end interface
+  interface p
+    module procedure p_int, p_real, p_char, p_log, p_vec, p_v
+  end interface
+contains
+  type(v) function add(a, b)
+    type(v), intent(in) :: a
+    integer, intent(in) :: b
+  end function
+  type(v) function cat(a, b)
+    character(*), intent(in) :: a
+    type(v), intent(in) :: b
+  end function
+  type(v) function sum_v(a)
+    integer, intent(in) :: a
+  end function
+  subroutine p_int(x)
+    integer :: x
+  end subroutine
+  subroutine p_real(x)
+    real :: x
+  end subroutine
+  subroutine p_char(x)
+    character(*) :: x
+  end subroutine
+  subroutine p_log(x)
+    logical :: x
+  end subroutine
+  subroutine p_vec(x)
+    real :: x(:)
+  end subroutine
+  subroutine p_v(x)
+    type(v) :: x
+  end subroutine
+end module
+subroutine plain(a, z)
+  use t
+  implicit none
+  type(v) :: a
+  real :: z(3,3), real(4)
+  logical :: index
+  call p(a + 1)
+  call p('a' // a)
+  call p('a' // unknown(1))
+  call p(sum(1))
+  call p(real(2))
+  call p(undeclared)
+  call p(sum(z, 1))
+  call p(index)
+  call p(a + 1 + 2)
+end subroutine
+subroutine other(n)
+  use t
+  use elsewhere, only: trim
+  implicit integer (a-z)
+  character(3) :: n
+  call p(trim(n))
+  call p(zed)
+end subroutine
+subroutine deflt(q)
+  use t, only: p, p_int
+  real q(3)
+  call p(xi)
+  call p(ix)
+  call p(p_int)
+  call p(sin)
+  call p(q + ix)
+end subroutine
+subroutine more(q)
+  use t, only: p
+  use nowhere
+  call p(xi)
+  call p(iand(2, 1))
+  call p(real(xi))
+end subroutine
+"#,
+        )],
+        &[
+            "a.f90:54 -> a.f90:18 t::add high",
+            "a.f90:55 -> a.f90:22 t::cat high",
+            "a.f90:57 -> a.f90:26 t::sum_v high",
+            "a.f90:57 -> a.f90:44 t::p_v high",
+            "a.f90:58 -> a.f90:32 t::p_real high",
+            "a.f90:60 -> a.f90:32 t::p_real medium",
+            "a.f90:60 -> a.f90:41 t::p_vec medium",
+            "a.f90:61 -> a.f90:38 t::p_log high",
+            "a.f90:62 -> a.f90:18 t::add high",
+            "a.f90:75 -> a.f90:32 t::p_real high",
+            "a.f90:76 -> a.f90:29 t::p_int high",
+            "a.f90:79 -> a.f90:41 t::p_vec high",
+            "a.f90:85 -> a.f90:29 t::p_int high",
+        ],
+    );
+}

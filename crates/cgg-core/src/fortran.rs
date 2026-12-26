@@ -4,7 +4,7 @@
 //! lower-cased, and read by `cgg_resolve::fortran_names`.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// A scoping unit, or a construct with names of its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +54,9 @@ pub struct FortranScope {
     pub private_names: Vec<String>,
     /// A file is included, whose declarations are not seen.
     pub includes: bool,
+    /// An `implicit` statement: undeclared names have no type, or not the
+    /// default one.
+    pub implicit: bool,
     /// The parser could not read all of it.
     pub broken: bool,
     /// The module and, for a submodule of a submodule, the parent.
@@ -163,8 +166,12 @@ pub enum FortranValue {
     Unknown,
     /// A literal scalar of this type.
     Literal(String),
-    /// A value of this type, scalar or array.
-    Typed(String),
+    /// `a + b`, `.not. l`: a language operator, as a generic interface
+    /// names it (`operator(+)`), and its operands.
+    Operation(String, Vec<FortranValue>),
+    /// `sum(z)`: a name [`intrinsic_result`] knows, and its arguments. A
+    /// declaration of the tree may hide the intrinsic.
+    Intrinsic(Vec<FortranSeg>, Vec<FortranArg>),
     /// `[a, b]`, by its first element.
     Array(Box<FortranValue>),
     Name(Vec<FortranSeg>),
@@ -208,4 +215,48 @@ pub struct FortranFacts {
     pub scopes: Vec<FortranScope>,
     pub types: Vec<FortranType>,
     pub sites: Vec<FortranSite>,
+    /// Written by the resolver, which drops the rest: the start bytes of
+    /// the calls that reach no `entry` of the name they give, and how many
+    /// the tree has.
+    pub missed_entries: HashMap<u32, u32>,
+}
+
+/// What an intrinsic function returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FortranResult {
+    /// This type, element by element of the arguments.
+    Elemental(&'static str),
+    /// A scalar of this type.
+    Scalar(&'static str),
+    /// The type of the first argument, element by element.
+    AsArgument,
+    /// A scalar of the first argument's type, where `dim` is not given.
+    Reduction,
+    /// A scalar of this type, where `dim` is not given.
+    ReductionTo(&'static str),
+}
+
+/// The result of the intrinsic `name`, for those whose type follows from
+/// the name or the first argument.
+pub fn intrinsic_result(name: &str) -> Option<FortranResult> {
+    use FortranResult::*;
+    Some(match name {
+        "real" | "dble" | "aimag" => Elemental("real"),
+        "int" | "nint" | "floor" | "ceiling" | "ichar" | "iachar" | "len_trim"
+        | "index" | "scan" | "verify" => Elemental("integer"),
+        "cmplx" => Elemental("complex"),
+        "char" | "achar" => Elemental("character"),
+        "btest" => Elemental("logical"),
+        "trim" | "repeat" => Scalar("character"),
+        "len" => Scalar("integer"),
+        "present" | "allocated" | "associated" => Scalar("logical"),
+        "abs" | "sqrt" | "exp" | "log" | "log10" | "sin" | "cos" | "tan" | "asin"
+        | "acos" | "atan" | "atan2" | "sinh" | "cosh" | "tanh" | "min" | "max"
+        | "mod" | "modulo" | "sign" | "merge" | "iand" | "ior" | "ieor" | "not"
+        | "ishft" | "conjg" | "aint" | "anint" | "adjustl" | "adjustr" => AsArgument,
+        "sum" | "product" | "maxval" | "minval" => Reduction,
+        "any" | "all" => ReductionTo("logical"),
+        "count" | "size" => ReductionTo("integer"),
+        _ => return None,
+    })
 }

@@ -6761,6 +6761,21 @@ pub fn resolve(
                             candidates: elsewhere.len() as u32,
                         },
                     ));
+                } else if let Some(&candidates) = facts
+                    .fortran
+                    .as_ref()
+                    .and_then(|f| f.missed_entries.get(&r.site_byte))
+                {
+                    // A Fortran `entry` is in the tree, but no callable.
+                    out.unresolved.push(AuditUnresolvedCall::new(
+                        enclosing,
+                        facts.file,
+                        r.site_line,
+                        r.site_byte,
+                        r.name.clone(),
+                        r.receiver_hint.clone(),
+                        UnresolvedReason::CandidatesInOtherFiles { candidates },
+                    ));
                 }
             }
 

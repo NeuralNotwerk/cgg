@@ -503,6 +503,10 @@ impl<'a> Names<'a> {
         }
     }
 
+    pub(super) fn implicit(&mut self) {
+        self.scope().implicit = true;
+    }
+
     pub(super) fn includes(&mut self) {
         self.scope().includes = true;
     }
@@ -993,6 +997,13 @@ impl<'a> Names<'a> {
     }
 
     fn value(&self, n: Node) -> FortranValue {
+        self.value_in(n, 0)
+    }
+
+    fn value_in(&self, n: Node, depth: u8) -> FortranValue {
+        if depth > 12 {
+            return FortranValue::Unknown;
+        }
         let literal = |t: &str| FortranValue::Literal(t.to_string());
         match n.kind() {
             "number_literal" => {
@@ -1007,30 +1018,74 @@ impl<'a> Names<'a> {
             "string_literal" => literal("character"),
             "boolean_literal" => literal("logical"),
             "complex_literal" => literal("complex"),
-            "relational_expression" | "logical_expression" => {
-                FortranValue::Typed("logical".into())
-            }
-            "concatenation_expression" => FortranValue::Typed("character".into()),
+            "relational_expression"
+            | "logical_expression"
+            | "math_expression"
+            | "unary_expression"
+            | "concatenation_expression" => self.operation(n, depth),
+            "parenthesized_expression" => n
+                .named_child(0)
+                .map_or(FortranValue::Unknown, |k| self.value_in(k, depth + 1)),
             "array_literal" => match n.named_child(0) {
                 // `[character(len=8) :: "a", "b"]` names its type first.
                 Some(first)
                     if !matches!(first.kind(), "intrinsic_type" | "derived_type") =>
                 {
-                    FortranValue::Array(Box::new(self.value(first)))
+                    FortranValue::Array(Box::new(self.value_in(first, depth + 1)))
                 }
                 _ => FortranValue::Unknown,
             },
-            "unary_expression"
-                if n.child_by_field_name("argument")
-                    .is_some_and(|a| a.kind() == "number_literal") =>
-            {
-                n.child_by_field_name("argument")
-                    .map_or(FortranValue::Unknown, |a| self.value(a))
-            }
-            _ => self
-                .designator(n)
-                .map_or(FortranValue::Unknown, FortranValue::Name),
+            "call_expression" => match self.intrinsic(n, depth) {
+                Some(v) => v,
+                None => self.named_value(n),
+            },
+            _ => self.named_value(n),
         }
+    }
+
+    fn named_value(&self, n: Node) -> FortranValue {
+        self.designator(n)
+            .map_or(FortranValue::Unknown, FortranValue::Name)
+    }
+
+    fn operation(&self, n: Node, depth: u8) -> FortranValue {
+        let operator = match n.child_by_field_name("operator") {
+            Some(o) if o.kind() != "user_defined_operator" => {
+                operator_name(o.utf8_text(self.source).unwrap_or(""))
+            }
+            _ => return FortranValue::Unknown,
+        };
+        let operands = ["left", "right", "argument"]
+            .into_iter()
+            .filter_map(|f| n.child_by_field_name(f))
+            .map(|k| self.value_in(k, depth + 1))
+            .collect();
+        FortranValue::Operation(format!("operator({operator})"), operands)
+    }
+
+    /// `real(k)`, `sum(z, mask=l)`; `None` for any other name, and for a
+    /// section of an array called like an intrinsic.
+    fn intrinsic(&self, n: Node, depth: u8) -> Option<FortranValue> {
+        let name = n.named_child(0).filter(|k| k.kind() == "identifier")?;
+        cgg_core::fortran::intrinsic_result(&self.text(name))?;
+        let mut args = Vec::new();
+        for a in children(child_of_kind(n, "argument_list")?) {
+            match a.kind() {
+                "extent_specifier" | "assumed_shape" => return None,
+                "keyword_argument" => args.push(FortranArg {
+                    keyword: a.child_by_field_name("name").map(|k| self.text(k)),
+                    value: a
+                        .child_by_field_name("value")
+                        .map_or(FortranValue::Unknown, |v| self.value_in(v, depth + 1)),
+                }),
+                k if k.contains("comment") => {}
+                _ => args.push(FortranArg {
+                    keyword: None,
+                    value: self.value_in(a, depth + 1),
+                }),
+            }
+        }
+        Some(FortranValue::Intrinsic(self.designator(n)?, args))
     }
 
     /// The actual arguments, or `None` when a range among them shows that
