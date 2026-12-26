@@ -17,6 +17,7 @@
 #![warn(unreachable_pub)]
 
 pub mod annotation;
+pub mod apex;
 pub mod audit;
 pub mod cpu;
 pub mod deadcode;

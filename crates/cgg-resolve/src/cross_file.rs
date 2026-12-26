@@ -4801,7 +4801,7 @@ pub fn resolve(
                 // Nor a Julia one whose type is known (`m::Model`, `m(x)`).
                 let local_known = matches!(
                     lang.as_str(),
-                    "lua" | "julia" | "nix" | "solidity" | "starlark"
+                    "apex" | "lua" | "julia" | "nix" | "solidity" | "starlark"
                 ) && facts.ns_calls.contains_key(&ri);
                 if locals.shadows_bare_call(r) && !names_a_macro && !local_known {
                     // A local whose type is known is an instance: calling
@@ -5876,7 +5876,10 @@ pub fn resolve(
                     } else {
                         lang.as_str()
                     };
-                    let cids = if (r.arity.is_some()
+                    // An overload the declared types selected stands.
+                    let selected = lang == "apex" && facts.ns_calls.contains_key(&ri);
+                    let cids = if !selected
+                        && (r.arity.is_some()
                         || matches!(
                             lang.as_str(),
                             "swift"

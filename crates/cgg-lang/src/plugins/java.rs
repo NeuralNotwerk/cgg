@@ -182,7 +182,7 @@ impl<'a> JavaWalker<'a> {
                         .push(string_constants(node, self.source));
                     let first_def = self.facts.definitions.len();
                     self.walk_children(node);
-                    if self.facts.language == "java"
+                    if matches!(self.facts.language.as_str(), "java" | "apex")
                         && let Some(body) = node.child_by_field_name("body")
                     {
                         let breakers = super::initializer_breakers(
@@ -292,6 +292,13 @@ impl<'a> JavaWalker<'a> {
                 self.walk_children(node);
                 return;
             }
+            // Apex `Integer size { get { … } set { … } }`: code of its own.
+            // One without a body (`get;`) holds none.
+            "accessor_declaration" if node.child_by_field_name("body").is_some() => {
+                self.record_accessor(node);
+                self.walk_children(node);
+                return;
+            }
             // `this(…)` / `super(…)` as a constructor's first statement.
             "explicit_constructor_invocation" => {
                 self.record_constructor_delegation(node);
@@ -376,7 +383,7 @@ impl<'a> JavaWalker<'a> {
                 // anonymous class's field, whose initializer runs inside
                 // the method creating it.
                 if matches!(node.kind(), "field_declaration" | "constant_declaration")
-                    && self.facts.language == "java"
+                    && matches!(self.facts.language.as_str(), "java" | "apex")
                     && field_initializer_calls(node)
                     && node.parent().is_some_and(|p| {
                         matches!(
@@ -604,6 +611,39 @@ impl<'a> JavaWalker<'a> {
         );
     }
 
+    /// The accessor `get` or `set` of an Apex property, named after it
+    /// (`A.size.get`): no call by name reaches it. Its access is the
+    /// property's unless it has its own.
+    fn record_accessor(&mut self, node: Node) {
+        let property = node.parent().and_then(|list| list.parent());
+        let (Some(property), Some(kind)) =
+            (property, node.child_by_field_name("accessor"))
+        else {
+            return;
+        };
+        let Some(name) = property
+            .child_by_field_name("declarator")
+            .and_then(|d| d.child_by_field_name("name"))
+        else {
+            return;
+        };
+        let name = format!(
+            "{}.{}",
+            self.text(name),
+            self.text(kind).to_ascii_lowercase()
+        );
+        let at = self.facts.definitions.len();
+        self.record_def(node, &name, DefVariant::Property);
+        let own = node
+            .children(&mut node.walk())
+            .any(|c| c.kind() == "modifiers");
+        if let Some(d) = self.facts.definitions.get_mut(at)
+            && !own
+        {
+            d.vis = apex_vis(property);
+        }
+    }
+
     /// An initializer block, signed by its line so two blocks of one class
     /// stay two callables.
     fn record_initializer(&mut self, node: Node, name: &str) {
@@ -655,6 +695,10 @@ impl<'a> JavaWalker<'a> {
                     // context.
                     if has_modifier(node, "webservice") {
                         a.push("webservice".to_string());
+                    }
+                    // What `@IsTest` replaced.
+                    if has_modifier(node, "testMethod") {
+                        a.push("testMethod".to_string());
                     }
                     if let Some(s) = self.sharing.last() {
                         a.push(format!("sharing:{s}"));
@@ -1121,7 +1165,7 @@ fn field_initializer_calls(node: Node) -> bool {
 /// text, so an annotation such as `@NativeQuery`, or an annotation
 /// argument such as `@SuppressWarnings("unchecked")` standing in front
 /// of `public`, can neither fake a modifier nor hide one.
-fn has_modifier(node: Node, kw: &str) -> bool {
+pub(super) fn has_modifier(node: Node, kw: &str) -> bool {
     // Apex wraps each keyword in a `modifier` node (`modifier (static)`).
     node.children(&mut node.walk())
         .filter(|c| c.kind() == "modifiers")

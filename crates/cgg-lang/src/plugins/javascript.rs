@@ -3079,6 +3079,9 @@ impl<'a> JsWalker<'a> {
         let Some(obj) = paren.named_child(0).filter(|n| n.kind() == "object") else {
             return;
         };
+        if super::aura_self::is_helper(&self.facts.path) {
+            self.facts.aura_self_calls = super::aura_self::calls(obj, self.source);
+        }
         let mut oc = obj.walk();
         for pair in obj.named_children(&mut oc) {
             let (key, func) = match pair.kind() {

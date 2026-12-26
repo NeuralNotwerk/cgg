@@ -1,7 +1,9 @@
 pub mod apex;
+mod apex_facts;
 pub mod asm;
 pub mod asyncapi;
 pub(crate) mod attrs;
+mod aura_self;
 pub mod bash;
 pub mod c;
 pub(crate) mod c_family;

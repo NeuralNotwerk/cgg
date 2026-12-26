@@ -12,6 +12,8 @@
 // deliberate source-compatibility for future optional fields.
 #![allow(clippy::needless_update)]
 
+pub mod apex_types;
+pub mod aura_helpers;
 mod c_macro_uses;
 pub mod case_fold;
 mod class_scope;

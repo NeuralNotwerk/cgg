@@ -8322,7 +8322,8 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
-    // `@IsTest` methods and `@TestSetup` fixtures run by the test runner.
+    // `@IsTest` methods, those of the older `testMethod` modifier and
+    // `@TestSetup` fixtures, run by the test runner.
     RuleSpec {
         id: "apex-test",
         language: "apex",
@@ -8330,7 +8331,7 @@ pub const SPECS: &[RuleSpec] = &[
         detect: NONE,
         detect_paths: NONE,
         detect_calls: NONE,
-        attributes: &["IsTest", "TestSetup"],
+        attributes: &["IsTest", "TestSetup", "testMethod"],
         registrars: NONE,
         base_types: NONE,
         methods: NONE,

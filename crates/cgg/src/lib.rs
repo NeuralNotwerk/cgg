@@ -1620,6 +1620,26 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     cgg_resolve::r_packages::settle(&mut all_facts, opts.fanout_cap as usize);
     cgg_resolve::julia_modules::settle(&mut all_facts);
     cgg_resolve::ocaml_modules::settle(&mut all_facts);
+    // Salesforce markup (Visualforce pages, Aura bundles): entries, the
+    // Aura → Apex calls and what an Aura component extends. Read only when
+    // the run holds Apex or an LWC bundle.
+    let sf_markup = if all_facts
+        .iter()
+        .any(|f| f.language == "apex" && !f.definitions.is_empty())
+        || outcome.candidates.iter().any(|c| {
+            cgg_lang::salesforce::is_lwc_module(&stable_ids::root_relative(
+                &c.path, &id_roots,
+            ))
+        }) {
+        salesforce_markup(&outcome.candidates, &id_roots)
+    } else {
+        Vec::new()
+    };
+    {
+        let _s = cgg_core::profile::span("resolve::apex-types");
+        cgg_resolve::apex_types::settle(&mut all_facts, opts.fanout_cap as usize);
+        cgg_resolve::aura_helpers::settle(&mut all_facts, &sf_markup);
+    }
     {
         let _s = cgg_core::profile::span("resolve::solidity-types");
         cgg_resolve::solidity_types::settle(&mut all_facts);
@@ -1667,6 +1687,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         value_chains,
     );
     cgg_resolve::type_hints::settle_implicit_receivers(&mut all_facts);
+    cgg_resolve::apex_types::confirm(&mut all_facts);
     {
         let _s = cgg_core::profile::span("resolve::ts-namespaces");
         cgg_resolve::ts_namespaces::settle_typed(&mut all_facts);
@@ -2067,18 +2088,16 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     );
 
     // --- Phase 3d: FFI linker (cross-language edges) ----------------------
-    // Salesforce markup (Visualforce pages, Aura bundles): entries and
-    // the Aura → Apex calls. Read only when the run holds Apex.
-    let sf_markup = if graph.callables.values().any(|c| c.language == "apex")
-        || outcome.candidates.iter().any(|c| {
-            cgg_lang::salesforce::is_lwc_module(&stable_ids::root_relative(
-                &c.path, &id_roots,
-            ))
-        }) {
-        salesforce_markup(&outcome.candidates, &id_roots)
-    } else {
-        Vec::new()
-    };
+    // A property a Visualforce or Aura expression names has a use.
+    if let Some(f) = all_facts
+        .iter_mut()
+        .find(|f| f.language == "apex" && !f.property_uses.accessors.is_empty())
+    {
+        for d in &sf_markup {
+            f.property_uses.read.extend_from_slice(&d.markup.names);
+            f.property_uses.written.extend_from_slice(&d.markup.names);
+        }
+    }
     // AngularJS templates (`ng-click`, …): read only when some JavaScript
     // registers with an `angular.module`.
     let ng_templates = if all_facts

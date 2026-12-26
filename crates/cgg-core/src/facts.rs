@@ -1836,8 +1836,10 @@ pub struct FileFacts {
     /// function `M.f()` names (`julia_modules`). OCaml: what a bare or
     /// qualified name leads to (`ocaml_modules`). Ruby: the method of the
     /// class a receiver is built with (`ruby_types`). Lua: the function a
-    /// local, a field or a method name holds (`lua_tables`). Solidity: the
-    /// function the declared types select (`solidity_types`).
+    /// local, a field or a method name holds (`lua_tables`). Solidity and
+    /// Apex: the function the declared types select (`solidity_types`,
+    /// `apex_types`). An Aura bundle's script: the function of its helper
+    /// (`aura_helpers`).
     /// In-memory only.
     #[serde(skip)]
     pub ns_calls: HashMap<usize, NsCall>,
@@ -1854,6 +1856,14 @@ pub struct FileFacts {
     /// (`cgg_resolve::solidity_types`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solidity: Option<Box<crate::solidity::SolidityFacts>>,
+    /// Apex: the declarations, types and calls of the file
+    /// (`cgg_resolve::apex_types`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apex: Option<Box<crate::apex::ApexFacts>>,
+    /// An Aura bundle's helper: the calls it makes on itself, by the byte
+    /// each starts at and the function called (`cgg_resolve::aura_helpers`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aura_self_calls: Vec<(u32, String)>,
     /// OCaml: the values, modules, `open`s and `include`s of the file, in
     /// source order (`cgg_resolve::ocaml_modules`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3505,6 +3515,8 @@ impl FileFacts {
             module_level_defs: Vec::new(),
             julia_scopes: None,
             solidity: None,
+            apex: None,
+            aura_self_calls: Vec::new(),
             ocaml_bindings: Vec::new(),
             ocaml_slots: Vec::new(),
             ocaml_fills: Vec::new(),

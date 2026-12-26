@@ -30,10 +30,19 @@ pub struct SfMarkup {
     pub controller: Option<String>,
     /// Visualforce `extensions`, in order.
     pub extensions: Vec<String>,
+    /// Aura: the component of the tree it extends (`C` of `c:C`), whose
+    /// helper its own inherits.
+    pub extends: Option<String>,
     /// Names called from merge expressions: Visualforce `{!name}` and
     /// `{!name.x}` heads, Aura `{!c.name}` handlers, LWC template
     /// `on…={name}` handlers.
     pub expressions: Vec<String>,
+    /// Visualforce: the names of [`Self::expressions`] an input or an
+    /// `assignTo` writes back.
+    pub assigned: Vec<String>,
+    /// Every name in the merge expressions, in lower case
+    /// (`{!row.isOpen}` is `row` and `isopen`).
+    pub names: Vec<String>,
     /// Aura: `component.get("c.method")` sites of the bundle's JavaScript,
     /// as (JS path, byte, method).
     pub apex_calls: Vec<(std::path::PathBuf, u32, String)>,
@@ -104,7 +113,10 @@ pub fn read_lwc(module: &[u8], templates: &[Vec<u8>]) -> SfMarkup {
         kind: "lwc",
         controller: None,
         extensions: Vec::new(),
+        extends: None,
         expressions,
+        assigned: Vec::new(),
+        names: Vec::new(),
         apex_calls: Vec::new(),
         wires: lwc_wires(module),
     }
@@ -197,12 +209,22 @@ pub fn read(path: &Path, src: &[u8]) -> Option<SfMarkup> {
     let extensions = attr(tag, "extensions")
         .map(|e| e.split(',').map(last).filter(|s| !s.is_empty()).collect())
         .unwrap_or_default();
+    let extends = attr(tag, "extends")
+        .filter(|_| kind == "aura")
+        .and_then(|e| Some(e.split_once(':')?.1.to_string()));
     let mut expressions = Vec::new();
+    let mut assigned: Vec<String> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
     let mut rest = &text[..];
     while let Some(i) = rest.find("{!") {
         let body = &rest[i + 2..];
         let end = body.find('}').unwrap_or(body.len());
         let expr = body[..end].trim();
+        for n in expr.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            if !n.is_empty() {
+                names.push(n.to_ascii_lowercase());
+            }
+        }
         let name = if kind == "aura" {
             expr.strip_prefix("c.").map(|s| s.to_string())
         } else {
@@ -215,16 +237,46 @@ pub fn read(path: &Path, src: &[u8]) -> Option<SfMarkup> {
         {
             expressions.push(n);
         }
+        if kind == "visualforce"
+            && writes_back(&text[..text.len() - body.len() - 2])
+            && let Some(n) = expr.split(['.', '[', ' ', '(']).next()
+            && !assigned.iter().any(|a| a == n)
+        {
+            assigned.push(n.to_string());
+        }
         rest = &body[end.min(body.len())..];
     }
     Some(SfMarkup {
         kind,
         controller,
         extensions,
+        extends,
         expressions,
+        assigned,
+        names: {
+            names.sort_unstable();
+            names.dedup();
+            names
+        },
         apex_calls: Vec::new(),
         wires: Vec::new(),
     })
+}
+
+/// Whether the attribute value that opens where `before` ends is written
+/// back when the page is posted: an input's `value`, a parameter's
+/// `assignTo`.
+fn writes_back(before: &str) -> bool {
+    let Some(tag) = before
+        .rfind('<')
+        .map(|at| before[at..].to_ascii_lowercase())
+    else {
+        return false;
+    };
+    let attribute = tag.trim_end_matches(['"', '\'']).trim_end();
+    attribute.ends_with("assignto=")
+        || attribute.ends_with("value=")
+            && (tag.starts_with("<apex:input") || tag.starts_with("<apex:select"))
 }
 
 /// `component.get("c.method")` / `cmp.get('c.method')` sites in an Aura
@@ -323,6 +375,30 @@ export default class C extends LightningElement {\n\
         assert_eq!(m.controller.as_deref(), Some("STG_Ctrl"));
         assert_eq!(m.extensions, ["A", "B"]);
         assert_eq!(m.expressions, ["init", "save", "account"]);
+    }
+
+    #[test]
+    fn visualforce_names_and_what_a_page_writes_back() {
+        let m = read(
+            Path::new("pages/P.page"),
+            b"<apex:page controller=\"C\"><apex:inputText value=\"{!size}\"/>\
+              <apex:outputText value=\"{!label}\" rendered=\"{!row.isOpen}\"/>\
+              <apex:param assignTo=\"{!chosen}\" value=\"{!row.id}\"/></apex:page>",
+        )
+        .unwrap();
+        assert_eq!(m.assigned, ["size", "chosen"]);
+        assert_eq!(m.names, ["chosen", "id", "isopen", "label", "row", "size"]);
+        assert_eq!(m.extends, None);
+    }
+
+    #[test]
+    fn an_aura_component_names_the_one_it_extends() {
+        let read = |src: &[u8]| read(Path::new("aura/A/A.cmp"), src).unwrap().extends;
+        assert_eq!(
+            read(b"<aura:component extends=\"c:Base\"></aura:component>"),
+            Some("Base".to_string())
+        );
+        assert_eq!(read(b"<aura:component></aura:component>"), None);
     }
 
     #[test]
