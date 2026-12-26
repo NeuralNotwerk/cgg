@@ -4825,7 +4825,7 @@ pub fn resolve(
                     );
                 // What a Lua local holds may be known (`lua_tables`).
                 // Nor a Julia one whose type is known (`m::Model`, `m(x)`).
-                let local_known = matches!(lang.as_str(), "lua" | "julia")
+                let local_known = matches!(lang.as_str(), "lua" | "julia" | "solidity")
                     && facts.ns_calls.contains_key(&ri);
                 if locals.shadows_bare_call(r) && !names_a_macro && !local_known {
                     // A local whose type is known is an instance: calling
@@ -5904,8 +5904,9 @@ pub fn resolve(
                                 | "csharp"
                                 | "kotlin"
                                 | "typescript"
-                                | "solidity"
-                        ))
+                        )
+                        // Settled by the declared types already.
+                        || lang == "solidity" && !facts.ns_calls.contains_key(&ri))
                         && crate::type_hints::OVERLOAD_ARITY_LANGS.contains(&set_lang)
                     {
                         let mut all: Vec<CallableId> = Vec::new();
@@ -6035,7 +6036,10 @@ pub fn resolve(
                 // A bare call reaches one only from inside that library, and
                 // a contract's function or modifier only from a contract
                 // that inherits it (or, by dispatch, one it inherits).
-                let resolved = if lang == "solidity" && r.receiver_hint.is_empty() {
+                let resolved = if lang == "solidity"
+                    && r.receiver_hint.is_empty()
+                    && !facts.ns_calls.contains_key(&ri)
+                {
                     let own = caller_qn.and_then(owner_from_qn);
                     let above = |o: &str| {
                         with_ancestors("solidity", vec![o.to_string()], &bases_by_owner)

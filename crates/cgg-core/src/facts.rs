@@ -1830,7 +1830,8 @@ pub struct FileFacts {
     /// function `M.f()` names (`julia_modules`). OCaml: what a bare or
     /// qualified name leads to (`ocaml_modules`). Ruby: the method of the
     /// class a receiver is built with (`ruby_types`). Lua: the function a
-    /// local, a field or a method name holds (`lua_tables`).
+    /// local, a field or a method name holds (`lua_tables`). Solidity: the
+    /// function the declared types select (`solidity_types`).
     /// In-memory only.
     #[serde(skip)]
     pub ns_calls: HashMap<usize, NsCall>,
@@ -1843,6 +1844,10 @@ pub struct FileFacts {
     /// when it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub julia_scopes: Option<Box<JuliaScopes>>,
+    /// Solidity: the declarations, types and calls of the file
+    /// (`cgg_resolve::solidity_types`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solidity: Option<Box<crate::solidity::SolidityFacts>>,
     /// OCaml: the values, modules, `open`s and `include`s of the file, in
     /// source order (`cgg_resolve::ocaml_modules`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3423,6 +3428,7 @@ impl FileFacts {
             ns_calls: HashMap::new(),
             module_level_defs: Vec::new(),
             julia_scopes: None,
+            solidity: None,
             ocaml_bindings: Vec::new(),
             ocaml_slots: Vec::new(),
             ocaml_fills: Vec::new(),

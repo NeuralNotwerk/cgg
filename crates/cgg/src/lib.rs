@@ -1618,6 +1618,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     cgg_resolve::julia_modules::settle(&mut all_facts);
     cgg_resolve::ocaml_modules::settle(&mut all_facts);
     {
+        let _s = cgg_core::profile::span("resolve::solidity-types");
+        cgg_resolve::solidity_types::settle(&mut all_facts);
+    }
+    {
         let _s = cgg_core::profile::span("resolve::ruby-types");
         cgg_resolve::ruby_types::settle(&mut all_facts);
     }

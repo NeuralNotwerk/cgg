@@ -2142,7 +2142,20 @@ const MODULE_CDNS: &[&str] = &[
 /// and `https://esm.sh/hono@v3/mod.ts`. Deno's older standard-library URLs
 /// (`https://deno.land/std@0.200.0/http/server.ts`) are its JSR packages
 /// (`@std/http/server.ts`).
+///
+/// Also the package a Solidity import reaches by its place in the project:
+/// `forge-std/src/Test.sol` of `../lib/forge-std/src/Test.sol`, where
+/// Foundry and npm keep their dependencies.
 fn registry_package<'a>(language: &str, path: &'a str) -> Option<Cow<'a, str>> {
+    if language == "solidity" {
+        let kept = ["node_modules/", "lib/"].iter().find_map(|dir| {
+            path.match_indices(dir)
+                .filter(|(i, _)| *i == 0 || path.as_bytes()[i - 1] == b'/')
+                .last()
+                .map(|(i, _)| &path[i + dir.len()..])
+        })?;
+        return (!kept.is_empty()).then_some(Cow::Borrowed(kept));
+    }
     twin_language(language)?;
     if let Some(rest) = path
         .strip_prefix("npm:")
