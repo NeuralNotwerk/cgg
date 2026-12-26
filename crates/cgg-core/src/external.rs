@@ -275,7 +275,7 @@ fn cmake_builtin(
     std: &HashSet<&str>,
 ) -> bool {
     use crate::audit::UnresolvedReason;
-    if matches!(call.reason, UnresolvedReason::AmbiguousInFile { .. }) {
+    if matches!(call.reason, UnresolvedReason::AmbiguousInFile) {
         return false;
     }
     let lower = call.name.to_ascii_lowercase();
