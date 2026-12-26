@@ -576,7 +576,7 @@ impl<'a> VhdlUnits<'a> {
                     }
                     None => self.field(t, s),
                 },
-                VhdlPart::Args(a) => self.element(t, a.len()),
+                VhdlPart::Args(a) => self.indexed(at, t, a, depth),
                 VhdlPart::Slice => Some(self.target(t).unwrap_or(t)),
                 VhdlPart::Qualified => None,
                 VhdlPart::Attribute(a) => {
@@ -602,6 +602,29 @@ impl<'a> VhdlUnits<'a> {
             read = Read::value(value.map(|t| vec![t]));
         }
         read
+    }
+
+    /// The type of `v(args)` for a `v` of type `t`: an element, or a slice
+    /// when the one index is a discrete type (`v(low_byte)`). A name found
+    /// nowhere may be such a type.
+    fn indexed(&self, at: &Place<'_>, t: Ty, args: &[VhdlArg], depth: u32) -> Option<Ty> {
+        if let [
+            VhdlArg {
+                value: VhdlExpr::Name(parts),
+                ..
+            },
+        ] = args
+            && let Some(VhdlPart::Id(first)) = parts.first()
+        {
+            let index = self.name(at, parts, depth + 1);
+            if index.mark {
+                return Some(self.target(t).unwrap_or(t));
+            }
+            if index.types.is_none() && self.lookup(at, first).is_empty() {
+                return None;
+            }
+        }
+        self.element(t, args.len())
     }
 
     /// The type of what `name` alone (with `args`, when a function takes
@@ -657,10 +680,10 @@ impl<'a> VhdlUnits<'a> {
                     return Read::value(None);
                 };
                 // `f(3)` of a function without parameters.
-                let indexed = args.is_some_and(|a| {
+                let index = args.filter(|a| {
                     !a.is_empty() && self.subprograms[c.of as usize].params.is_empty()
                 });
-                match if indexed { self.element(t, 1) } else { Some(t) } {
+                match index.map_or(Some(t), |a| self.indexed(at, t, a, depth)) {
                     Some(t) => add(t),
                     None => return Read::value(None),
                 }

@@ -561,6 +561,7 @@ fn vhdl_overloads_are_chosen_by_argument_types() {
              architecture a of e is\n\
                signal r : rec;\n\
                signal z : ext_type;\n\
+               subtype low is natural range 0 to 3;\n\
                procedure lit is begin s(3); end;\n\
                procedure sig is begin s(r); end;\n\
                procedure field is begin s(r.b(3 downto 0)); end;\n\
@@ -568,7 +569,9 @@ fn vhdl_overloads_are_chosen_by_argument_types() {
                procedure result is begin s(mk(1)); end;\n\
                procedure qual is begin s(integer'(3)); end;\n\
                procedure named is begin s(x => r.n + 1); end;\n\
+               procedure slice is begin s(r.b(low)); end;\n\
                procedure unk is begin s(z); end;\n\
+               procedure unk_index is begin s(r.b(ext_range)); end;\n\
                procedure unk_call is begin s(ext_fn(3)); end;\n\
              begin\n\
              end architecture;\n",
@@ -582,11 +585,11 @@ fn vhdl_overloads_are_chosen_by_argument_types() {
             .collect()
     };
     let one = ["qk.s high @q"];
-    for f in ["lit", "sig", "field", "par", "qual", "named"] {
+    for f in ["lit", "sig", "field", "slice", "par", "qual", "named"] {
         assert_eq!(from(f), one, "{f}");
     }
     assert_eq!(from("result"), ["qk.mk high @q", "qk.s high @q"]);
-    for f in ["unk", "unk_call"] {
+    for f in ["unk", "unk_index", "unk_call"] {
         assert_eq!(from(f), ["qk.s medium @q"; 3], "{f}");
     }
 }
@@ -679,6 +682,45 @@ fn vhdl_bare_names_call_functions_nothing_hides() {
     );
 }
 
+/// VHDL: the names of units, labels, types and units of measure call no
+/// function that shares them.
+#[test]
+fn vhdl_names_of_units_and_labels_are_no_calls() {
+    let r = run(&[(
+        "p.vhd",
+        "package pk is\n\
+           function sub return integer;\n\
+           function rtl return integer;\n\
+           function u1 return integer;\n\
+           function us return integer;\n\
+           function lbl return integer;\n\
+         end package;\n\
+         package body pk is\n\
+           function sub return integer is begin return 1; end;\n\
+           function rtl return integer is begin return 1; end;\n\
+           function u1 return integer is begin return 1; end;\n\
+           function us return integer is begin return 1; end;\n\
+           function lbl return integer is begin return 1; end;\n\
+         end package body;\n\
+         use work.pk.all;\n\
+         entity sub is end entity;\n\
+         architecture rtl of sub is begin end architecture;\n\
+         configuration c of sub is for rtl end for; end configuration;\n\
+         entity e is end entity;\n\
+         architecture rtl of e is\n\
+           type ti is range 0 to 9 units us; ms2 = 1000 us; end units;\n\
+         begin\n\
+           u1 : entity work.sub(rtl);\n\
+           lbl : process begin wait for 3 us; end process lbl;\n\
+         end architecture;\n",
+    )]);
+    assert!(
+        !r.edges.iter().any(|e| e.contains("-> pk.")),
+        "{:?}",
+        r.edges
+    );
+}
+
 /// VHDL: a resolution function in a subtype indication, an alias of a
 /// function and of a package, and a method of an element or a field.
 #[test]
@@ -748,6 +790,8 @@ fn vhdl_foreign_subprograms_reach_c() {
                procedure d(x : integer);\n\
                attribute foreign of d : procedure is \"VHPI c_d\";\n\
                procedure c_e(x : integer);\n\
+               procedure f(x : integer);\n\
+               attribute foreign of f : procedure is \"VHPIDIRECT c_f\";\n\
              end package;\n\
              package body pk is\n\
                procedure a(x : integer) is begin null; end;\n\
@@ -755,6 +799,7 @@ fn vhdl_foreign_subprograms_reach_c() {
                procedure c(x : integer) is begin null; end;\n\
                procedure d(x : integer) is begin null; end;\n\
                procedure c_e(x : integer) is begin null; end;\n\
+               procedure f(x : integer) is begin null; end;\n\
              end package body;\n",
         ),
         (
@@ -762,6 +807,7 @@ fn vhdl_foreign_subprograms_reach_c() {
             "int c_a(int x) { return 0; }\nint c_b(void) { return 0; }\n\
              void c_c(int x) {}\nvoid c_d(int x) {}\nvoid c_e(int x) {}\n",
         ),
+        ("m.cpp", "struct S { int c_f(int x) { return x; } };\n"),
     ]);
     assert_eq!(
         r.edges,

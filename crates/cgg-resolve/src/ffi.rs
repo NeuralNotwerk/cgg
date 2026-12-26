@@ -218,7 +218,7 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
         facts,
         &by_name,
         &mut seen_ffi_edges,
-        &resolver,
+        fanout_cap,
         &mut out,
     );
 
@@ -325,9 +325,10 @@ fn link_vhdl_foreign(
     facts: &[FileFacts],
     by_name: &HashMap<&str, Vec<(CallableId, &str)>>,
     seen: &mut HashSet<(CallableId, CallableId, u32)>,
-    resolver: &ResolverId,
+    fanout_cap: usize,
     out: &mut FfiOutput,
 ) {
+    let resolver = ResolverId::new("ffi-linker");
     let mut foreign: HashMap<&str, Vec<(&cgg_core::ids::FileId, &str)>> = HashMap::new();
     for f in facts {
         let units = f.vhdl.as_deref().into_iter().flat_map(|v| &v.foreign);
@@ -358,16 +359,23 @@ fn link_vhdl_foreign(
             own.into_iter().collect()
         };
         for symbol in symbols {
-            for &(dst, lang) in by_name.get(symbol).into_iter().flatten() {
-                let exported = || {
-                    graph.callables.get(&dst).is_some_and(|d| {
-                        classify_ffi(&d.attributes)
-                            == Some(("c-abi", FfiDirection::Export))
+            let named = by_name.get(symbol).into_iter().flatten();
+            let targets: Vec<CallableId> = named
+                .filter(|(dst, lang)| {
+                    graph.callables.get(dst).is_some_and(|d| {
+                        // A C symbol is no class's or namespace's member.
+                        (cgg_core::same_family(lang, "c") && d.qualified_name == symbol)
+                            || classify_ffi(&d.attributes)
+                                == Some(("c-abi", FfiDirection::Export))
                     })
-                };
-                if (cgg_core::same_family(lang, "c") || exported())
-                    && seen.insert((c.id, dst, 0))
-                {
+                })
+                .map(|(dst, _)| *dst)
+                .collect();
+            if targets.len() > fanout_cap.max(1) {
+                continue;
+            }
+            for dst in targets {
+                if seen.insert((c.id, dst, 0)) {
                     out.edges.push(CallEdge {
                         src: c.id,
                         dst,

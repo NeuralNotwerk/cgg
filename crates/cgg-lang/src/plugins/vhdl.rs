@@ -601,10 +601,16 @@ impl<'a> VhdlWalker<'a> {
     }
 
     fn walk_children(&mut self, node: Node) {
+        let value = !NAMES_NO_VALUE.contains(&node.kind());
         let mut c = node.walk();
         if c.goto_first_child() {
             loop {
-                self.walk(c.node());
+                let n = c.node();
+                if !value && n.kind() == "name" {
+                    self.name(n, Use::Other);
+                } else {
+                    self.walk(n);
+                }
                 if !c.goto_next_sibling() {
                     break;
                 }
@@ -1512,6 +1518,39 @@ impl<'a> VhdlWalker<'a> {
         }
     }
 }
+
+/// Where a name is a design unit, a type, a label or a unit of measure,
+/// never the call of a function.
+const NAMES_NO_VALUE: &[&str] = &[
+    "allocator",
+    "architecture_definition",
+    "array_mode_view_indication",
+    "attribute_declaration",
+    "block_configuration",
+    "component_instantiation_statement",
+    "component_specification",
+    "configuration_declaration",
+    "element_array_mode_view_indication",
+    "element_record_mode_view_indication",
+    "entity_aspect",
+    "file_incomplete_type_definition",
+    "file_type_definition",
+    "function_specification",
+    "group_constituent_list",
+    "group_declaration",
+    "guarded_signal_specification",
+    "index_subtype_definition",
+    "instantiated_unit",
+    "interface_function_specification",
+    "interface_package_declaration",
+    "package_instantiation_declaration",
+    "record_mode_view_indication",
+    "secondary_unit_declaration",
+    "signal_list",
+    "signature",
+    "subtype_indication",
+    "verification_unit_list",
+];
 
 /// `a.b.c` of a name that is only identifiers.
 fn plain_path(parts: &[VhdlPart]) -> Option<String> {

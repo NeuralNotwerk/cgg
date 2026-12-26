@@ -131,6 +131,9 @@ pub(crate) struct Declared<'a> {
     literals: Vec<u32>,
 }
 
+/// A package a use clause names, and the one name it takes from it.
+type Used<'a> = (&'a str, Option<&'a str>);
+
 /// Where a name is declared.
 #[derive(Default)]
 struct Declarations<'a> {
@@ -177,7 +180,7 @@ pub(crate) struct VhdlUnits<'a> {
     pub(crate) operators: HashSet<&'a str>,
     /// File and design unit → the packages whose names are visible there,
     /// each with the one name used of it.
-    visible: HashMap<(FileId, &'a str), Vec<(&'a str, Option<&'a str>)>>,
+    visible: HashMap<(FileId, &'a str), Vec<Used<'a>>>,
     packages: HashSet<&'a str>,
     /// Packages whose declaration is in the tree, and what it lists.
     exports: HashMap<&'a str, HashSet<&'a str>>,
