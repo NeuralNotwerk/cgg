@@ -234,9 +234,7 @@ impl<'a> Names<'a> {
                 own.push((
                     scope.result.clone(),
                     FortranVar {
-                        ty: h
-                            .child_by_field_name("type")
-                            .and_then(|t| self.type_ref(t)),
+                        ty: h.child_by_field_name("type").and_then(|t| self.type_ref(t)),
                         rank: Some(0),
                         data: true,
                         ..Default::default()
@@ -267,12 +265,14 @@ impl<'a> Names<'a> {
 
     /// The generic name an `interface` statement gives.
     fn interface_name(&self, statement: Node) -> Option<String> {
-        children(statement).into_iter().find_map(|k| match k.kind() {
-            "name" | "operator" | "assignment" | "defined_io_procedure" => {
-                Some(generic_name(k.utf8_text(self.source).ok()?))
-            }
-            _ => None,
-        })
+        children(statement)
+            .into_iter()
+            .find_map(|k| match k.kind() {
+                "name" | "operator" | "assignment" | "defined_io_procedure" => {
+                    Some(generic_name(k.utf8_text(self.source).ok()?))
+                }
+                _ => None,
+            })
     }
 
     fn add_generic(&mut self, scope: u32, name: String, of: Vec<String>) {
@@ -457,7 +457,9 @@ impl<'a> Names<'a> {
                     for item in children(k) {
                         match item.kind() {
                             "use_alias" => u.renames.extend(rename(self, item)),
-                            "identifier" | "operator" | "assignment"
+                            "identifier"
+                            | "operator"
+                            | "assignment"
                             | "defined_io_procedure" => only.push(generic_name(
                                 item.utf8_text(self.source).unwrap_or(""),
                             )),
@@ -506,8 +508,12 @@ impl<'a> Names<'a> {
                     .collect();
                 Some(FortranTypeRef {
                     base: if word.starts_with("double") {
-                        if text.ends_with("complex") { "complex" } else { "real" }
-                            .to_string()
+                        if text.ends_with("complex") {
+                            "complex"
+                        } else {
+                            "real"
+                        }
+                        .to_string()
                     } else {
                         word
                     },
@@ -541,8 +547,9 @@ impl<'a> Names<'a> {
                             ..Default::default()
                         })
                     }
-                    None => child_of_kind(t, "intrinsic_type")
-                        .and_then(|i| self.type_ref(i)),
+                    None => {
+                        child_of_kind(t, "intrinsic_type").and_then(|i| self.type_ref(i))
+                    }
                 }
             }
             _ => None,
@@ -570,7 +577,9 @@ impl<'a> Names<'a> {
         }
         let attributes = || {
             let ty = node.child_by_field_name("type");
-            children(node).into_iter().chain(ty.into_iter().flat_map(children))
+            children(node)
+                .into_iter()
+                .chain(ty.into_iter().flat_map(children))
         };
         let access = attributes()
             .filter(|a| matches!(a.kind(), "type_qualifier" | "procedure_attribute"))
@@ -713,10 +722,9 @@ impl<'a> Names<'a> {
                 let (name, rank) = match v.kind() {
                     "identifier" => (v, Some(0)),
                     "sized_declarator" => match v.named_child(0) {
-                        Some(n) => (
-                            n,
-                            child_of_kind(v, "size").and_then(|s| self.rank_of(s)),
-                        ),
+                        Some(n) => {
+                            (n, child_of_kind(v, "size").and_then(|s| self.rank_of(s)))
+                        }
                         None => continue,
                     },
                     _ => continue,
@@ -833,7 +841,9 @@ impl<'a> Names<'a> {
         }
         self.facts.types.push(ty);
         let index = self.facts.types.len() as u32 - 1;
-        if let Some(a) = child_of_kind(statement, "access_specifier").map(|a| self.text(a)) {
+        if let Some(a) =
+            child_of_kind(statement, "access_specifier").map(|a| self.text(a))
+        {
             self.publish(&name, &a);
         }
         self.add(self.cur, name, FortranEntity::Type(index));
@@ -900,13 +910,8 @@ impl<'a> Names<'a> {
             "call_expression" => {
                 let mut path = self.designator(n.named_child(0)?)?;
                 let last = path.last_mut()?;
-                last.index = match last.index {
-                    FortranIndex::None
-                        if child_of_kind(n, "argument_list")
-                            .is_some_and(|a| self.all_scalars(a)) =>
-                    {
-                        FortranIndex::Scalars
-                    }
+                last.index = match (last.index, child_of_kind(n, "argument_list")) {
+                    (FortranIndex::None, Some(a)) => self.subscripts(a),
                     _ => FortranIndex::Other,
                 };
                 Some(path)
@@ -923,10 +928,21 @@ impl<'a> Names<'a> {
         }
     }
 
-    /// Whether every argument is known to be a scalar: a literal, or a
-    /// name a scope around declares without dimensions.
-    fn all_scalars(&self, args: Node) -> bool {
-        children(args).into_iter().all(|a| self.is_scalar(a, 0))
+    /// A subscript counts as a scalar if it is a literal, or a name a scope
+    /// around declares without dimensions.
+    fn subscripts(&self, args: Node) -> FortranIndex {
+        let mut ranges = 0;
+        for a in children(args) {
+            if a.kind() == "extent_specifier" {
+                ranges += 1;
+            } else if !self.is_scalar(a, 0) {
+                return FortranIndex::Other;
+            }
+        }
+        match ranges {
+            0 => FortranIndex::Scalars,
+            n => FortranIndex::Section(n),
+        }
     }
 
     fn is_scalar(&self, n: Node, depth: u8) -> bool {
@@ -936,7 +952,9 @@ impl<'a> Names<'a> {
             "math_expression" | "parenthesized_expression" | "unary_expression"
                 if depth < 4 =>
             {
-                children(n).into_iter().all(|k| self.is_scalar(k, depth + 1))
+                children(n)
+                    .into_iter()
+                    .all(|k| self.is_scalar(k, depth + 1))
             }
             _ => false,
         }
@@ -982,16 +1000,19 @@ impl<'a> Names<'a> {
             "relational_expression" | "logical_expression" => {
                 FortranValue::Typed("logical".into())
             }
+            "concatenation_expression" => FortranValue::Typed("character".into()),
             "array_literal" => match n.named_child(0) {
                 // `[character(len=8) :: "a", "b"]` names its type first.
-                Some(first) if !matches!(first.kind(), "intrinsic_type" | "derived_type") => {
+                Some(first)
+                    if !matches!(first.kind(), "intrinsic_type" | "derived_type") =>
+                {
                     FortranValue::Array(Box::new(self.value(first)))
                 }
                 _ => FortranValue::Unknown,
             },
-            "unary_expression" if n.child_by_field_name("argument").is_some_and(|a| {
-                a.kind() == "number_literal"
-            }) =>
+            "unary_expression"
+                if n.child_by_field_name("argument")
+                    .is_some_and(|a| a.kind() == "number_literal") =>
             {
                 n.child_by_field_name("argument")
                     .map_or(FortranValue::Unknown, |a| self.value(a))
@@ -1106,9 +1127,8 @@ impl<'a> Names<'a> {
         } else {
             let mut c = node.walk();
             let op = node.child_by_field_name("operator").or_else(|| {
-                node.children(&mut c).find(|k| {
-                    !k.is_named() && !matches!(k.kind(), "(" | ")" | "&")
-                })
+                node.children(&mut c)
+                    .find(|k| !k.is_named() && !matches!(k.kind(), "(" | ")" | "&"))
             });
             match op {
                 Some(o) => operator_name(o.utf8_text(self.source).unwrap_or("")),
@@ -1155,7 +1175,11 @@ impl<'a> Names<'a> {
         }];
         // Two operators of one expression start at one byte; the operand
         // on the right tells them apart.
-        let at = if assignment { node } else { right.unwrap_or(node) };
+        let at = if assignment {
+            node
+        } else {
+            right.unwrap_or(node)
+        };
         self.site(FortranSiteKind::Operator, at, path, args);
     }
 }

@@ -64,7 +64,11 @@ struct Found<'a> {
 impl<'a> Found<'a> {
     fn add(&mut self, other: Found<'a>) {
         for e in other.of {
-            if !self.of.iter().any(|(at, x)| *at == e.0 && std::ptr::eq(*x, e.1)) {
+            if !self
+                .of
+                .iter()
+                .any(|(at, x)| *at == e.0 && std::ptr::eq(*x, e.1))
+            {
                 self.of.push(e);
             }
         }
@@ -246,7 +250,10 @@ impl<'a> Tree<'a> {
         let near = |a: &At| shared(from, &self.facts[a.0].path);
         let best = of.iter().map(near).max();
         (
-            of.iter().copied().filter(|a| Some(near(a)) == best).collect(),
+            of.iter()
+                .copied()
+                .filter(|a| Some(near(a)) == best)
+                .collect(),
             true,
         )
     }
@@ -470,14 +477,7 @@ impl<'a, 't> Asker<'a, 't> {
         };
         let mut out = Vec::new();
         for sub in self.tree.submodules.get(of).into_iter().flatten() {
-            for e in self
-                .tree
-                .scope(*sub)
-                .names
-                .get(name)
-                .into_iter()
-                .flatten()
-            {
+            for e in self.tree.scope(*sub).names.get(name).into_iter().flatten() {
                 if let FortranEntity::Procedure(s) = e
                     && (self.tree.scope((sub.0, *s)).separate
                         || self.tree.scope((sub.0, *s)).kind
@@ -502,7 +502,13 @@ impl<'a, 't> Asker<'a, 't> {
     }
 
     /// The procedures `found` names. `call`: in a `call` statement.
-    fn callees(&self, found: &Found<'a>, name: &str, call: bool, depth: usize) -> Callees {
+    fn callees(
+        &self,
+        found: &Found<'a>,
+        name: &str,
+        call: bool,
+        depth: usize,
+    ) -> Callees {
         let mut out = Callees {
             doubt: found.doubt,
             ..Default::default()
@@ -882,9 +888,12 @@ impl<'a, 't> Asker<'a, 't> {
         }
         dummies.iter().zip(given).all(|(d, given)| {
             given
-                || scope.names.get(*d).into_iter().flatten().any(
-                    |e| matches!(e, FortranEntity::Var(v) if v.optional),
-                )
+                || scope
+                    .names
+                    .get(*d)
+                    .into_iter()
+                    .flatten()
+                    .any(|e| matches!(e, FortranEntity::Var(v) if v.optional))
         })
     }
 
@@ -921,11 +930,7 @@ impl<'a, 't> Asker<'a, 't> {
         Some(dummy.rank? == rank?)
     }
 
-    fn value_type(
-        &self,
-        at: At,
-        value: &'a FortranValue,
-    ) -> Option<(Type, Option<u8>)> {
+    fn value_type(&self, at: At, value: &'a FortranValue) -> Option<(Type, Option<u8>)> {
         match value {
             FortranValue::Unknown => None,
             FortranValue::Literal(t) => Some((Type::Intrinsic(t.clone()), Some(0))),
@@ -1032,7 +1037,9 @@ impl<'a, 't> Asker<'a, 't> {
         if generic {
             let all: Vec<_> = c.of.iter().map(|p| (*p, None)).collect();
             if constructs
-                && !all.iter().any(|(p, _)| self.takes(*p, None, at, &s.args, false))
+                && !all
+                    .iter()
+                    .any(|(p, _)| self.takes(*p, None, at, &s.args, false))
             {
                 // `t(1, 2)` builds a `t` from its components.
                 c.of.clear();
@@ -1066,14 +1073,10 @@ impl<'a, 't> Asker<'a, 't> {
             c.of.retain(|a| self.tree.scope(*a).is_function != call);
             let elsewhere = c.of.iter().any(|a| a.0 != self.file);
             // A compiler's own `flush` or `exit`, unless declared.
-            c.doubt |= elsewhere
-                && (found.open
-                    || broken
-                    || intrinsic(n));
+            c.doubt |= elsewhere && (found.open || broken || intrinsic(n));
             if c.of.is_empty() {
                 if !found.open && !broken && self.tree.names.contains(n) {
-                    out.calls
-                        .push((ri, NsCall::new(n.to_string(), Vec::new())));
+                    out.calls.push((ri, NsCall::new(n.to_string(), Vec::new())));
                 }
                 return;
             }
@@ -1229,12 +1232,11 @@ impl<'a, 't> Asker<'a, 't> {
                 c.add(p);
             }
         }
-        let of: Vec<At> = c
-            .of
-            .iter()
-            .copied()
-            .filter(|p| self.takes(*p, None, at, &s.args, !defined))
-            .collect();
+        let of: Vec<At> =
+            c.of.iter()
+                .copied()
+                .filter(|p| self.takes(*p, None, at, &s.args, !defined))
+                .collect();
         let of = if of.is_empty() && defined { c.of } else { of };
         let defs = self.defs(&of);
         if defs.is_empty() {
@@ -1261,6 +1263,7 @@ fn indexed(rank: Option<u8>, index: FortranIndex) -> Option<u8> {
     match index {
         FortranIndex::None => rank,
         FortranIndex::Scalars => Some(0),
+        FortranIndex::Section(n) => rank.map(|r| r.min(n)),
         FortranIndex::Other => None,
     }
 }

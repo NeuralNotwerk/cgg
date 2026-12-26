@@ -150,7 +150,10 @@ pub enum FortranIndex {
     None,
     /// Scalars: one element, or a call.
     Scalars,
-    /// An argument list that may select a section.
+    /// `(:, 1)`: a section with as many dimensions as there are ranges, the
+    /// other subscripts being scalars. Of a scalar, a substring.
+    Section(u8),
+    /// Subscripts of unknown rank.
     Other,
 }
 
