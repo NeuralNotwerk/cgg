@@ -516,21 +516,33 @@ impl<'a, 't> Asker<'a, 't> {
         let mut external = false;
         let mut plain = false;
         for (at, e) in &found.of {
+            let scope = self.tree.scope(*at);
+            let element = scope.elements.iter().any(|x| x == name);
             match e {
-                // `real :: f` says what the external function `f` returns.
+                // A scalar function that calls itself without `result(r)`.
                 FortranEntity::Var(v)
-                    if v.data
-                        || call
-                        || self.tree.scope(*at).elements.iter().any(|x| x == name) =>
+                    if v.rank == Some(0)
+                        && !element
+                        && scope.is_function
+                        && scope.name == name
+                        && scope.result == name =>
                 {
-                    out.data = true
+                    out.add(*at)
                 }
+                // `real :: f` says what the external function `f` returns.
+                FortranEntity::Var(v) if v.data || call || element => out.data = true,
                 FortranEntity::Var(_) => (external, plain) = (true, true),
                 FortranEntity::Type(_) => out.data = true,
                 FortranEntity::Procedure(s) | FortranEntity::Entry(s) => {
                     out.add((at.0, *s))
                 }
                 FortranEntity::External => external = true,
+                // The interface of a procedure the caller passes.
+                FortranEntity::Interface(_)
+                    if scope.dummies.iter().any(|d| d == name) =>
+                {
+                    out.data = true
+                }
                 FortranEntity::Interface(s) => {
                     let body = self.tree.scope((at.0, *s));
                     let real = if body.separate {
@@ -773,12 +785,15 @@ impl<'a, 't> Asker<'a, 't> {
         };
         let t = self.tree.ty(f, i);
         let at = (f, t.scope);
-        if let Some(of) = t.generics.get(name) {
-            if depth < 4 {
-                // Each may be overridden below the generic's own type.
-                for b in of {
-                    self.bound(file, index, b, depth + 1, out, doubt);
-                }
+        if t.generics.contains_key(name) {
+            // A type adds to the generic name it inherits, and may override
+            // each of its bindings.
+            let line = self.line(file, index);
+            let of = line.iter().filter_map(|(f, i)| {
+                (depth < 4).then(|| self.tree.ty(*f, *i).generics.get(name))?
+            });
+            for b in of.flatten() {
+                self.bound(file, index, b, depth + 1, out, doubt);
             }
             return;
         }
@@ -1059,7 +1074,9 @@ impl<'a, 't> Asker<'a, 't> {
                 start_byte: s.byte,
                 end_byte: s.byte + 1,
                 decl_byte: s.byte,
-                param: false,
+                // No definition is in scope: a function may hold its own
+                // result in an array of its name.
+                param: true,
             });
             return;
         }

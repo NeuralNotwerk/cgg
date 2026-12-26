@@ -243,6 +243,15 @@ impl<'a> Names<'a> {
             }
         }
         let kind = scope.kind;
+        let generic = interface
+            .and_then(|i| child_of_kind(i, "interface_statement"))
+            .and_then(|s| self.interface_name(s));
+        if generic.is_some()
+            && let Some(n) = header.and_then(|h| child_of_kind(h, "name"))
+        {
+            // Read as the interface's: the body is a definition of its own.
+            self.named(n, interface.unwrap_or(node));
+        }
         self.enter(scope, node);
         let me = self.cur;
         for (n, v) in own {
@@ -251,9 +260,7 @@ impl<'a> Names<'a> {
         match kind {
             FortranScopeKind::Program => {}
             FortranScopeKind::InterfaceBody => {
-                let statement =
-                    interface.and_then(|i| child_of_kind(i, "interface_statement"));
-                if let Some(g) = statement.and_then(|s| self.interface_name(s)) {
+                if let Some(g) = generic {
                     self.add_generic(outer, g, vec![name.clone()]);
                 }
                 self.add(outer, name, FortranEntity::Interface(me));
@@ -305,7 +312,7 @@ impl<'a> Names<'a> {
                         if m.kind() == "method_name" {
                             let of = self.text(m);
                             self.add_generic(self.cur, name.clone(), vec![of]);
-                            self.named(m);
+                            self.named(m, m);
                         }
                     }
                 }
@@ -316,7 +323,7 @@ impl<'a> Names<'a> {
     }
 
     /// A procedure a declaration names.
-    fn named(&mut self, name: Node) {
+    fn named(&mut self, name: Node, at: Node) {
         if !self.values {
             return;
         }
@@ -324,7 +331,7 @@ impl<'a> Names<'a> {
             name: self.text(name),
             ..Default::default()
         }];
-        self.site(FortranSiteKind::Named, name, path, Vec::new());
+        self.site(FortranSiteKind::Named, at, path, Vec::new());
     }
 
     fn site(
@@ -828,7 +835,7 @@ impl<'a> Names<'a> {
                 "final_statement" => {
                     for m in children(k) {
                         if m.kind() == "method_name" {
-                            self.named(m);
+                            self.named(m, m);
                         }
                     }
                 }
@@ -891,7 +898,7 @@ impl<'a> Names<'a> {
             let name = self.text(name);
             ty.bindings.insert(name, binding);
             if !base.deferred {
-                self.named(target);
+                self.named(target, target);
             }
         }
     }
