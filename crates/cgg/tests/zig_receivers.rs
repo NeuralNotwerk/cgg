@@ -257,7 +257,7 @@ fn a_module_build_zig_names_leads_to_its_types() {
             "build.zig",
             "const std = @import(\"std\");\n\
              pub fn build(b: *std.Build) void {\n\
-             \x20   _ = b.addModule(\"stdx\", .{ .root_source_file = b.path(\"src/x/root.zig\") });\n}\n",
+             \x20   _ = b.addModule(\"extra\", .{ .root_source_file = b.path(\"src/x/root.zig\") });\n}\n",
         ),
         (
             "src/x/root.zig",
@@ -271,10 +271,10 @@ fn a_module_build_zig_names_leads_to_its_types() {
         ),
         (
             "src/main.zig",
-            "const stdx = @import(\"stdx\");\n\
-             const S = struct { prng: stdx.Prng };\n\
+            "const extra = @import(\"extra\");\n\
+             const S = struct { prng: extra.Prng };\n\
              fn run(s: *S) void { _ = s.prng.next(); }\n\
-             fn local() void { var p = stdx.Prng.init(); _ = p.next(); }\n",
+             fn local() void { var p = extra.Prng.init(); _ = p.next(); }\n",
         ),
     ]);
     assert_eq!(of(&all, "run"), ["Prng.next:2 high"]);
