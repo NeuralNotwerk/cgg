@@ -876,6 +876,7 @@ pub fn swift_type_alias_index(all_facts: &[FileFacts]) -> HashMap<String, String
 
 fn alias_index_of(all_facts: &[FileFacts], language: &str) -> HashMap<String, String> {
     let mut raw: HashMap<String, String> = HashMap::new();
+    let mut lowered: HashMap<String, String> = HashMap::new();
     // C++: the scopes that declare a class of a name. An alias of the same
     // name is kept apart by scope (see `cpp_alias_target`).
     let mut class_scopes: HashMap<&str, Vec<String>> = HashMap::new();
@@ -933,17 +934,25 @@ fn alias_index_of(all_facts: &[FileFacts], language: &str) -> HashMap<String, St
                 // `using Dev = dev;`: a class only where the tree declares
                 // one there.
                 let declared = class_scopes.get(name)?.iter().any(|s| {
-                    s.strip_suffix(path)
-                        .is_some_and(|s| path.is_empty() || s.is_empty() || s.ends_with("::"))
+                    s.strip_suffix(path).is_some_and(|s| {
+                        path.is_empty() || s.is_empty() || s.ends_with("::")
+                    })
                 });
                 declared.then(|| name.to_string())
             };
-            if let Some(stem) = alias_stem(&a.replacement).or_else(lower)
+            let (table, stem) = match alias_stem(&a.replacement) {
+                Some(stem) => (&mut raw, Some(stem)),
+                None => (&mut lowered, lower()),
+            };
+            if let Some(stem) = stem
                 && !facts.cpp_type_params.contains(&stem)
             {
-                raw.entry(a.name.clone()).or_insert(stem);
+                table.entry(a.name.clone()).or_insert(stem);
             }
         }
+    }
+    for (name, stem) in lowered {
+        raw.entry(name).or_insert(stem);
     }
     let mut out = HashMap::new();
     for name in raw.keys() {
@@ -2986,8 +2995,9 @@ fn propagate_file_types(
                 continue;
             }
             // `const Q& type` is a variable, whatever `using type = T;`
-            // says elsewhere.
-            if let Some(ty) = aliases.get(rh)
+            // says elsewhere; so is the field `ctx.out()` is called on.
+            if rref.path_receiver
+                && let Some(ty) = aliases.get(rh)
                 && ty != rh
                 && !file_locals
                     .get_or_init(|| crate::scope::FileLocals::build(facts))

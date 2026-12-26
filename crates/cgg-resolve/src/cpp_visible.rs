@@ -20,6 +20,8 @@ struct Private {
     /// The class it is a member of, when that has a base: an object of it
     /// can reach another file as an object of the base.
     derived: Option<String>,
+    /// A function that is no member.
+    free: bool,
 }
 
 /// Where the class of a member is declared.
@@ -152,7 +154,13 @@ impl CppVisibility {
                             .and(class.as_deref())
                             .map(|c| last_segment(c).to_string());
                         if let Some(c) = id(f, i) {
-                            out.private.insert(c, Private { derived });
+                            out.private.insert(
+                                c,
+                                Private {
+                                    derived,
+                                    free: internal,
+                                },
+                            );
                         }
                     }
                 }
@@ -182,7 +190,11 @@ impl CppVisibility {
                     .0
                     .iter()
                     .copied()
-                    .filter(|f| reached.binary_search_by_key(&f.as_u32(), |r| r.as_u32()).is_ok())
+                    .filter(|f| {
+                        reached
+                            .binary_search_by_key(&f.as_u32(), |r| r.as_u32())
+                            .is_ok()
+                    })
                     .collect();
                 let certain = files.iter().all(|f| !guessed.contains(f));
                 let home = Home {
@@ -212,6 +224,7 @@ impl CppVisibility {
             // classes of the file using it.
             instantiated: !caller.cpp_type_params.is_empty()
                 && !self.units.contains(&caller.file),
+            fields: caller.language == "c",
         }
     }
 }
@@ -224,6 +237,9 @@ pub(crate) struct CppView<'a> {
     mods: &'a FileModules,
     active: bool,
     instantiated: bool,
+    /// A C file: `ops->close(f)` calls whatever the field holds, and that is
+    /// a `static` function of the field's name more often than not.
+    fields: bool,
 }
 
 impl CppView<'_> {
@@ -238,10 +254,11 @@ impl CppView<'_> {
             return true;
         };
         self.sees(file)
-            || p.derived.as_deref().is_some_and(|class| {
-                crate::cross_file::cpp_class_name(receiver) != class
-            })
+            || p.derived
+                .as_deref()
+                .is_some_and(|class| crate::cross_file::cpp_class_name(receiver) != class)
             || self.instantiated
+            || self.fields && p.free && !receiver.is_empty()
     }
 
     /// Of `cids`, those [`Self::admits`] lets through.
@@ -305,7 +322,11 @@ impl CppView<'_> {
     /// Whether `cids`, bodies of one qualified name, are the bodies of one
     /// class's member: a class one file declares, or the declaration this
     /// file sees. One of them is built (`loop.cc`, `darwin/loop.cc`).
-    pub(crate) fn one_member(&self, graph: &cgg_core::Graph, cids: &[CallableId]) -> bool {
+    pub(crate) fn one_member(
+        &self,
+        graph: &cgg_core::Graph,
+        cids: &[CallableId],
+    ) -> bool {
         self.active
             && cids.iter().all(|c| match self.table.homes.get(c) {
                 Some(home) => home.files.iter().any(|f| self.sees(*f)),

@@ -914,10 +914,7 @@ fn qn_copies_near(
     };
     if !multi_file_qns.contains(&(n.language.clone(), n.qualified_name.clone())) {
         let class = owner_from_qn(&n.qualified_name).unwrap_or("");
-        return scope
-            .cpp_view
-            .admits(cid, n.file, class)
-            .then(|| vec![cid]);
+        return scope.cpp_view.admits(cid, n.file, class).then(|| vec![cid]);
     }
     let Some(owner) = crate::names::full_owner_from_qn(&n.qualified_name) else {
         return Some(vec![cid]);
@@ -19316,10 +19313,14 @@ fn c_body_elsewhere(
                         && o.qualified_name == n.qualified_name
                         && (!o.signature_hint.trim_end().ends_with(';')
                             || o.attributes.iter().any(|a| a == "macro"))
-                        // Another language of the family links with this
-                        // one only through external names: its `static`
-                        // functions are its own file's.
-                        && (*lang == n.language || !c_internal_linkage(o))
+                        // A `static` function is its own file's, unless
+                        // that is a header.
+                        && (!c_internal_linkage(o)
+                            || *lang == n.language
+                                && graph
+                                    .files
+                                    .get(&o.file)
+                                    .is_some_and(|f| is_c_header(&f.path)))
                 })
             })
     })
