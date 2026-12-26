@@ -518,6 +518,7 @@ impl<'a> SolidityWalker<'a> {
 
     /// A call at `site` of contract `ty`'s constructor.
     fn push_constructor_call(&mut self, site: Node, ty: String, what: SolUse) {
+        let site = start_of(site);
         self.push_reference(
             RefRecord {
                 name: "constructor".to_string(),
@@ -637,6 +638,7 @@ impl<'a> SolidityWalker<'a> {
     fn callee_of<'n>(&self, call: Node<'n>) -> Option<Node<'n>> {
         let mut callee = call.child_by_field_name("function")?;
         loop {
+            callee = bound(callee);
             callee = match callee.kind() {
                 "expression" | "parenthesized_expression" => callee.named_child(0)?,
                 "struct_expression" => callee.child_by_field_name("type")?,
@@ -652,10 +654,7 @@ impl<'a> SolidityWalker<'a> {
     /// `x.f` for the call `x.f.value(1)` or `x.f.gas(2)`, which sets an
     /// option of a call of `x.f`.
     fn optioned<'n>(&self, call: Node<'n>) -> Option<Node<'n>> {
-        let mut member = call.child_by_field_name("function")?;
-        while member.kind() == "expression" {
-            member = member.named_child(0)?;
-        }
+        let member = bound(call.child_by_field_name("function")?);
         if member.kind() != "member_expression"
             || !matches!(
                 self.text(member.child_by_field_name("property")?),
@@ -664,10 +663,7 @@ impl<'a> SolidityWalker<'a> {
         {
             return None;
         }
-        let mut on = member.child_by_field_name("object")?;
-        while on.kind() == "expression" {
-            on = on.named_child(0)?;
-        }
+        let on = bound(member.child_by_field_name("object")?);
         match on.kind() {
             "member_expression" => Some(on),
             "call_expression" => self.optioned(on),
@@ -727,15 +723,13 @@ impl<'a> SolidityWalker<'a> {
             "member_expression" => {
                 let property = inner.child_by_field_name("property");
                 let object = inner.child_by_field_name("object").map(|n| {
-                    if n.kind() == "expression" {
-                        n.child(0).unwrap_or(n)
-                    } else {
-                        n
-                    }
+                    let n = bound(n);
+                    let from = start_of(n).start_byte();
+                    std::str::from_utf8(&self.source[from..n.end_byte()]).unwrap_or("")
                 });
                 (
                     property.map(|n| self.text(n)).unwrap_or("").to_string(),
-                    object.map(|n| self.text(n)).unwrap_or("").to_string(),
+                    object.unwrap_or("").to_string(),
                 )
             }
             _ => (self.text(inner).to_string(), String::new()),
@@ -744,12 +738,13 @@ impl<'a> SolidityWalker<'a> {
             return;
         }
         let call = self.expr(node);
+        let start = start_of(node);
         self.push_reference(
             RefRecord {
                 name,
                 receiver_hint: receiver,
-                site_line: (node.start_position().row as u32) + 1,
-                site_byte: node.start_byte() as u32,
+                site_line: (start.start_position().row as u32) + 1,
+                site_byte: start.start_byte() as u32,
                 ..Default::default()
             },
             SolUse::Call(call),
@@ -977,7 +972,7 @@ impl<'a> SolidityWalker<'a> {
             };
             let inferred = matches!(&ty, SolType::Unknown)
                 || matches!(&ty, SolType::Elem(e) if e == "var");
-            let init = value.filter(|_| inferred).map(|v| (self.expr(v), at));
+            let init = value.filter(|_| inferred).map(|v| (self.value(v), at));
             self.sol.locals.push(SolLocal {
                 name,
                 ty: if inferred { SolType::Unknown } else { ty },
@@ -1111,11 +1106,72 @@ impl<'a> SolidityWalker<'a> {
     }
 
     fn add(&mut self, node: Node, e: SolExpr) -> u32 {
-        self.sol.exprs.push((node.start_byte() as u32, e));
+        self.sol.exprs.push((start_of(node).start_byte() as u32, e));
         self.sol.exprs.len() as u32 - 1
     }
 
-    /// The index in `sol.exprs` of what `node` says.
+    /// The index in `sol.exprs` of the value `node` has, where nothing
+    /// binds tighter around it: an argument, an initializer. The grammar
+    /// reads `a == b.f()` as `(a == b).f()`; its value is a comparison's.
+    fn value(&mut self, node: Node) -> u32 {
+        let mut whole = node;
+        while whole.kind() == "expression" {
+            match whole.named_child(0) {
+                Some(n) => whole = n,
+                None => break,
+            }
+        }
+        let mut base = whole;
+        while let Some(next) = base_of(base) {
+            base = next;
+        }
+        if base == whole || operand(base).is_none() {
+            return self.expr(whole);
+        }
+        let last = self.expr(whole);
+        let field = |name: &str| base.child_by_field_name(name);
+        let e = match base.kind() {
+            "binary_expression" => match (field("operator"), field("left")) {
+                (Some(op), _) if is_comparison(self.text(op)) => {
+                    SolExpr::Value(SolType::Elem("bool".into()))
+                }
+                (Some(op), Some(left)) => {
+                    let keeps_left = matches!(self.text(op), "<<" | ">>" | "**");
+                    let left = self.value(left);
+                    if keeps_left {
+                        return left;
+                    }
+                    SolExpr::Either(left, last)
+                }
+                _ => SolExpr::Unknown,
+            },
+            "unary_expression" => match field("operator") {
+                Some(op) if self.text(op) == "!" => {
+                    SolExpr::Value(SolType::Elem("bool".into()))
+                }
+                Some(op) if self.text(op) != "delete" => return last,
+                _ => SolExpr::Unknown,
+            },
+            "ternary_expression" => {
+                let middle = base
+                    .named_children(&mut base.walk())
+                    .filter(|n| n.kind() == "expression")
+                    .nth(1);
+                match middle {
+                    Some(m) => SolExpr::Either(self.value(m), last),
+                    None => SolExpr::Unknown,
+                }
+            }
+            _ => match field("left") {
+                Some(left) => return self.value(left),
+                None => return last,
+            },
+        };
+        self.add(node, e)
+    }
+
+    /// The index in `sol.exprs` of what `node` says, read as the operand of
+    /// what is around it (see [`bound`]).
     fn expr(&mut self, node: Node) -> u32 {
         if let Some(i) = self.expr_of.get(&node.id()) {
             return *i;
@@ -1129,8 +1185,12 @@ impl<'a> SolidityWalker<'a> {
         let boolean = || SolExpr::Value(SolType::Elem("bool".into()));
         let field = |name: &str| node.child_by_field_name(name);
         let e = match node.kind() {
-            "expression" | "parenthesized_expression" => match node.named_child(0) {
+            "expression" => match node.named_child(0) {
                 Some(n) if n.kind() != "comment" => return self.expr(n),
+                _ => SolExpr::Unknown,
+            },
+            "parenthesized_expression" => match node.named_child(0) {
+                Some(n) if n.kind() != "comment" => return self.value(n),
                 _ => SolExpr::Unknown,
             },
             "identifier" => SolExpr::Name(self.text(node).to_string()),
@@ -1156,22 +1216,22 @@ impl<'a> SolidityWalker<'a> {
             }
             "member_expression" => match (field("object"), field("property")) {
                 (Some(object), Some(property)) => {
-                    let on = self.expr(object);
+                    let on = self.expr(bound(object));
                     SolExpr::Member(on, self.text(property).to_string())
                 }
                 _ => SolExpr::Unknown,
             },
             "array_access" => match field("base") {
-                Some(base) => SolExpr::Index(self.expr(base)),
+                Some(base) => SolExpr::Index(self.expr(bound(base))),
                 None => SolExpr::Unknown,
             },
             "slice_access" => match field("base") {
-                Some(base) => return self.expr(base),
+                Some(base) => return self.expr(bound(base)),
                 None => SolExpr::Unknown,
             },
             // `x.f{value: 1}` is `x.f`.
             "struct_expression" => match field("type") {
-                Some(ty) => return self.expr(ty),
+                Some(ty) => return self.expr(bound(ty)),
                 None => SolExpr::Unknown,
             },
             "call_expression" => match self.callee_of(node) {
@@ -1207,32 +1267,32 @@ impl<'a> SolidityWalker<'a> {
                     .filter(|n| n.kind() == "expression")
                     .collect();
                 match parts.as_slice() {
-                    [_, a, b] => SolExpr::Either(self.expr(*a), self.expr(*b)),
+                    [_, a, b] => SolExpr::Either(self.value(*a), self.value(*b)),
                     _ => SolExpr::Unknown,
                 }
             }
             "binary_expression" => {
                 match (field("operator"), field("left"), field("right")) {
                     (Some(op), Some(left), Some(right)) => match self.text(op) {
-                        "||" | "&&" | "==" | "!=" | "<" | ">" | "<=" | ">=" => boolean(),
-                        "<<" | ">>" | "**" => return self.expr(left),
-                        _ => SolExpr::Either(self.expr(left), self.expr(right)),
+                        op if is_comparison(op) => boolean(),
+                        "<<" | ">>" | "**" => return self.value(left),
+                        _ => SolExpr::Either(self.value(left), self.value(right)),
                     },
                     _ => SolExpr::Unknown,
                 }
             }
             "unary_expression" => match (field("operator"), field("argument")) {
                 (Some(op), Some(_)) if self.text(op) == "!" => boolean(),
-                (Some(op), Some(a)) if self.text(op) != "delete" => return self.expr(a),
+                (Some(op), Some(a)) if self.text(op) != "delete" => return self.value(a),
                 _ => SolExpr::Unknown,
             },
             "update_expression" => match field("argument") {
-                Some(a) => return self.expr(a),
+                Some(a) => return self.value(a),
                 None => SolExpr::Unknown,
             },
             "assignment_expression" | "augmented_assignment_expression" => {
                 match field("left") {
-                    Some(left) => return self.expr(left),
+                    Some(left) => return self.value(left),
                     None => SolExpr::Unknown,
                 }
             }
@@ -1244,7 +1304,7 @@ impl<'a> SolidityWalker<'a> {
                     match n.kind() {
                         "," => parts.push(None),
                         "expression" => {
-                            let e = self.expr(n);
+                            let e = self.value(n);
                             if let Some(last) = parts.last_mut() {
                                 *last = Some(e);
                             }
@@ -1287,14 +1347,14 @@ impl<'a> SolidityWalker<'a> {
             let parts: Vec<Node> = a.named_children(&mut c).collect();
             for p in parts {
                 match p.kind() {
-                    "expression" => args.push(self.expr(p)),
+                    "expression" => args.push(self.value(p)),
                     "call_struct_argument" => {
                         if let (Some(name), Some(value)) = (
                             p.child_by_field_name("name"),
                             p.child_by_field_name("value"),
                         ) {
                             names.push(self.text(name).to_string());
-                            args.push(self.expr(value));
+                            args.push(self.value(value));
                         }
                     }
                     _ => {}
@@ -1307,6 +1367,69 @@ impl<'a> SolidityWalker<'a> {
             names,
         }
     }
+}
+
+fn is_comparison(op: &str) -> bool {
+    matches!(op, "||" | "&&" | "==" | "!=" | "<" | ">" | "<=" | ">=")
+}
+
+/// What a member, an index, a call or its options is written on.
+fn base_of(node: Node) -> Option<Node> {
+    let field = match node.kind() {
+        "expression" => return node.named_child(0),
+        "member_expression" => "object",
+        "array_access" | "slice_access" => "base",
+        "call_expression" => "function",
+        "struct_expression" => "type",
+        _ => return None,
+    };
+    node.child_by_field_name(field)
+}
+
+/// The last operand of an operator: what a member written after it is on.
+fn operand(node: Node) -> Option<Node> {
+    match node.kind() {
+        "binary_expression"
+        | "assignment_expression"
+        | "augmented_assignment_expression" => node.child_by_field_name("right"),
+        "unary_expression" => node.child_by_field_name("argument"),
+        // `++x`, not `x++`.
+        "update_expression" => node
+            .child_by_field_name("argument")
+            .filter(|a| a.start_byte() > node.start_byte()),
+        "ternary_expression" => node
+            .named_children(&mut node.walk())
+            .filter(|n| n.kind() == "expression")
+            .last(),
+        _ => None,
+    }
+}
+
+/// The operand a member, an index or a call after `node` belongs to. The
+/// grammar gives those no precedence over operators: `a == b.f(x)` is read
+/// as `(a == b).f(x)`, and the callee is `b.f`.
+fn bound(node: Node) -> Node {
+    let mut at = node;
+    loop {
+        let next = match at.kind() {
+            "expression" => at.named_child(0),
+            _ => operand(at),
+        };
+        match next {
+            Some(n) => at = n,
+            None => return at,
+        }
+    }
+}
+
+/// The node a call's own text starts with: `b` for the `b.f(x)` of `a ==
+/// b.f(x)`.
+fn start_of(node: Node) -> Node {
+    let mut at = node;
+    while let Some(base) = base_of(at) {
+        at = bound(base);
+    }
+    at
 }
 
 /// The `x` of the first `0.x` a `pragma solidity` line names.

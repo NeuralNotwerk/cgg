@@ -5895,8 +5895,9 @@ pub fn resolve(
                                 | "csharp"
                                 | "kotlin"
                                 | "typescript"
-                                | "solidity"
-                        ))
+                        )
+                        // Settled by the declared types already.
+                        || lang == "solidity" && !facts.ns_calls.contains_key(&ri))
                         && crate::type_hints::OVERLOAD_ARITY_LANGS.contains(&set_lang)
                     {
                         let mut all: Vec<CallableId> = Vec::new();
