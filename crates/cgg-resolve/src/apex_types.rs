@@ -752,6 +752,13 @@ impl<'w, 'a> Eval<'w, 'a> {
                     if ns == "trigger" {
                         return known(trigger_variable(name));
                     }
+                    // `Account.SObjectType`, `Account.Name`.
+                    if name == "sobjecttype" {
+                        return known(platform("sobjecttype"));
+                    }
+                    if is_record(ns) && !matches!(name, "fields" | "fieldsets") {
+                        return known(platform("sobjectfield"));
+                    }
                     known(platform(""))
                 }
                 _ => known(Ty::Unknown),
@@ -1000,10 +1007,9 @@ impl<'w, 'a> Eval<'w, 'a> {
             (Ty::Class(a), Ty::Class(b)) if self.w.is_a(*a, *b) => Fit::Converts,
             (Ty::Class(a), Ty::Class(_)) if !self.w.classes[*a].open => Fit::No,
             (Ty::Class(_), Ty::Class(_)) => Fit::Maybe,
-            // A class that implements a platform interface.
-            (Ty::Class(a), Ty::Platform(p, _)) => {
-                let c = &self.w.classes[*a];
-                if is_primitive(p) || is_collection(p) && !c.platform_base {
+            // Unless it is a platform interface the class implements.
+            (Ty::Class(_), Ty::Platform(p, _)) => {
+                if is_primitive(p) || is_collection(p) {
                     Fit::No
                 } else {
                     Fit::Maybe
@@ -1034,7 +1040,9 @@ impl<'w, 'a> Eval<'w, 'a> {
                 for (x, y) in xs.iter().zip(ys) {
                     fit = match self.fit(x, y) {
                         Fit::Exact => fit,
-                        Fit::No if is_scalar(x) && is_scalar(y) => return Fit::No,
+                        // A list of accounts is a list of records.
+                        Fit::Converts if a == "list" => Fit::Converts,
+                        Fit::No if told_apart(x, y) => return Fit::No,
                         _ => Fit::Maybe,
                     };
                 }
@@ -1080,12 +1088,18 @@ fn is_collection(name: &str) -> bool {
     matches!(name, "list" | "set" | "map")
 }
 
-/// A type whose values are told apart from every other's: a primitive, or
-/// a class of the tree.
-fn is_scalar(t: &Ty) -> bool {
-    match t {
-        Ty::Platform(n, _) => is_primitive(n) && !matches!(n.as_str(), "id" | "string"),
-        Ty::Class(_) => true,
+/// Whether a collection of `x` is never one of `y`, neither taking the
+/// other: ids and strings pass for each other.
+fn told_apart(x: &Ty, y: &Ty) -> bool {
+    let kind = |t: &Ty| match t {
+        Ty::Platform(n, _) if matches!(n.as_str(), "id" | "string") => Some(0),
+        Ty::Platform(n, _) if n == "sobject" || is_record(n) => Some(1),
+        Ty::Platform(n, _) if is_primitive(n) => Some(2),
+        Ty::Class(_) => Some(3),
+        _ => None,
+    };
+    match (kind(x), kind(y)) {
+        (Some(a), Some(b)) => a != b || a > 1,
         _ => false,
     }
 }
@@ -1258,6 +1272,7 @@ fn trigger_variable(name: &str) -> Ty {
 /// What a static method of the platform returns, where that is plain.
 fn platform_static(on: &str, name: &str) -> Ty {
     let ty = match (on, name) {
+        (_, "getsobjecttype") => "sobjecttype",
         ("string", "valueof" | "join" | "format" | "escapesinglequotes") => "string",
         ("integer", "valueof") => "integer",
         ("long", "valueof") => "long",
@@ -1273,7 +1288,6 @@ fn platform_static(on: &str, name: &str) -> Ty {
         ("json", "serialize" | "serializepretty") => "string",
         ("userinfo", "getuserid") => "id",
         ("type", "forname") => "type",
-        ("string" | "integer" | "date", _) => "",
         _ => "",
     };
     platform(ty)
@@ -1286,6 +1300,10 @@ fn platform_method(on: &Ty, ty: &str, args: &[Ty], name: &str) -> Ty {
     let args = || args.to_vec();
     match (ty, name) {
         (_, "clone" | "deepclone") => on.clone(),
+        (_, "getsobjecttype") => platform("sobjecttype"),
+        ("sobjecttype", "getdescribe") => platform("describesobjectresult"),
+        ("sobjectfield", "getdescribe") => platform("describefieldresult"),
+        ("httprequest" | "httpresponse", "getbody") => platform("string"),
         ("list", "get" | "remove") => element(args(), 0),
         ("map", "get" | "put" | "remove") => element(args(), 1),
         ("map", "values") => list(element(args(), 1)),
