@@ -3727,41 +3727,9 @@ pub fn resolve(
                     "refer-all" if lang == "clojure" => {
                         unqualified_prefixes.push(imp.path.trim().to_string());
                     }
-                    "load" => {
-                        // Starlark: `load("//path:file.bzl", "symbol", aliased="other")`.
-                        // path is the .bzl file ref. We treat it as include-like
-                        // (every def in the loaded file becomes available) since
-                        // tracking the actual symbols list would require a
-                        // separate Starlark-aware import representation.
-                        match starlark_load_target(
-                            imp.path.trim(),
-                            facts,
-                            &include_by_exact,
-                        ) {
-                            StarlarkLoad::File(target) => expand_include(
-                                target,
-                                &include_by_exact,
-                                &include_by_last,
-                                &mut direct_imports,
-                                4,
-                                &mut include_visited,
-                            ),
-                            StarlarkLoad::Suffix(rel) => {
-                                for try_path in [rel.clone(), format!("{rel}.bzl")] {
-                                    collect_include_defs(
-                                        &try_path,
-                                        facts,
-                                        &include_by_exact,
-                                        &include_by_last,
-                                        &mut direct_imports,
-                                        4,
-                                        &mut include_visited,
-                                    );
-                                }
-                            }
-                            StarlarkLoad::Nothing => {}
-                        }
-                    }
+                    // Starlark: which function each loaded name is, on
+                    // each call, is settled already (`starlark_names`).
+                    "load" if lang == "starlark" => {}
                     // Fortran `use m, x => f`: `x` is `m::f`.
                     k if lang == "fortran"
                         && k == cgg_lang::plugins::fortran::USE_RENAME_KIND =>
@@ -4631,6 +4599,23 @@ pub fn resolve(
                             String::new(),
                             UnresolvedReason::ValueRefNoEnclosing,
                         ));
+                        // Starlark: the function of another file, or one
+                        // a struct holds (`cfg = ns.transition`).
+                        if lang == "starlark"
+                            && let Some(ns) = facts.ns_calls.get(&ri)
+                        {
+                            out.top_level.push(crate::factories::TopLevelBinding {
+                                file: facts.file,
+                                site_byte: r.site_byte,
+                                site_line: r.site_line,
+                                name: r.name.clone(),
+                                targets: modix.definitions_at(&ns.qn, &ns.defs),
+                                confidence: Confidence::Medium,
+                                bound: true,
+                                exclusive: true,
+                            });
+                            continue;
+                        }
                         // A bare name at module level (`on_handoff=
                         // on_handoff`) is a binding of the module, never a
                         // method: one free function the file declares
@@ -4655,7 +4640,14 @@ pub fn resolve(
                         }
                         continue;
                     };
-                    let Some(cands) = by_simple.get(&(lang.clone(), r.name.clone()))
+                    let settled = facts
+                        .ns_calls
+                        .get(&ri)
+                        .filter(|_| lang == "starlark")
+                        .map(|ns| modix.definitions_at(&ns.qn, &ns.defs));
+                    let Some(cands) = settled
+                        .as_ref()
+                        .or_else(|| by_simple.get(&(lang.clone(), r.name.clone())))
                     else {
                         continue;
                     };
@@ -4825,8 +4817,9 @@ pub fn resolve(
                     );
                 // What a Lua local holds may be known (`lua_tables`).
                 // Nor a Julia one whose type is known (`m::Model`, `m(x)`).
-                let local_known = matches!(lang.as_str(), "lua" | "julia" | "solidity")
-                    && facts.ns_calls.contains_key(&ri);
+                let local_known =
+                    matches!(lang.as_str(), "lua" | "julia" | "solidity" | "starlark")
+                        && facts.ns_calls.contains_key(&ri);
                 if locals.shadows_bare_call(r) && !names_a_macro && !local_known {
                     // A local whose type is known is an instance: calling
                     // it enters its type's call operator (step 7's
@@ -5284,9 +5277,10 @@ pub fn resolve(
                         if cids.is_empty() {
                             let path = ns.qn.rsplit_once('.').map_or("", |(p, _)| p);
                             // A bare Lua or R name is no module's.
-                            refused_module = (!matches!(lang.as_str(), "lua" | "r")
-                                || !path.is_empty())
-                            .then(|| path.to_string());
+                            refused_module =
+                                (!matches!(lang.as_str(), "lua" | "r" | "starlark")
+                                    || !path.is_empty())
+                                .then(|| path.to_string());
                             None
                         } else if cids.len() > 1
                             && cids.len() > fanout_cap
@@ -8224,97 +8218,6 @@ pub(crate) fn normalize_lexically(p: &std::path::Path) -> std::path::PathBuf {
         }
     }
     out
-}
-
-/// What a Starlark `load()` label names (see [`starlark_load_target`]).
-enum StarlarkLoad<'a> {
-    /// The tree's file the label names.
-    File(&'a FileFacts),
-    /// A workspace-absolute label whose root the tree does not show: the
-    /// package path, matched by suffix as before.
-    Suffix(String),
-    /// Another repository's file (`@repo//…`), or a relative label naming
-    /// no file of the tree.
-    Nothing,
-}
-
-/// The file a Starlark `load()` label names. `//pkg:file.bzl` is
-/// `pkg/file.bzl` under the workspace root: the nearest directory above
-/// the loading file holding a `WORKSPACE`, `WORKSPACE.bazel` or
-/// `MODULE.bazel`, else the nearest one under which the path exists (a
-/// Buck cell, or a tree analyzed below its root); `//:file.bzl` is in the
-/// root package. A relative label (`:file.bzl`, `file.bzl`) is in the
-/// loading file's package: the nearest directory holding a `BUILD`,
-/// `BUILD.bazel` or `BUCK`, else the loading file's own. `@repo//…` is
-/// another repository (`@//…` and `@@//…` are the main one).
-fn starlark_load_target<'a>(
-    label: &str,
-    includer: &FileFacts,
-    include_by_exact: &HashMap<&std::path::Path, &'a FileFacts>,
-) -> StarlarkLoad<'a> {
-    use std::path::Path;
-    let label = label.trim().trim_matches(|c| c == '"' || c == '\'');
-    let label = label
-        .strip_prefix("@@//")
-        .or_else(|| label.strip_prefix("@//"))
-        .map_or_else(|| label.to_string(), |rest| format!("//{rest}"));
-    if label.starts_with('@') || label.is_empty() {
-        return StarlarkLoad::Nothing;
-    }
-    let dir = includer.path.parent().unwrap_or(Path::new(""));
-    let has = |p: &Path| include_by_exact.get(p).copied();
-    let with_bzl = |rel: &str| [rel.to_string(), format!("{rel}.bzl")];
-    if let Some(abs) = label.strip_prefix("//") {
-        let (pkg, name) = match abs.split_once(':') {
-            Some((p, n)) => (p, n),
-            // `//pkg/x` is `//pkg/x:x`.
-            None => (abs, abs.rsplit('/').next().unwrap_or(abs)),
-        };
-        let pkg = pkg.trim_matches('/');
-        let rel = if pkg.is_empty() {
-            name.to_string()
-        } else {
-            format!("{pkg}/{name}")
-        };
-        const ROOT_MARKERS: [&str; 3] = ["WORKSPACE", "WORKSPACE.bazel", "MODULE.bazel"];
-        let root = dir.ancestors().find(|a| {
-            ROOT_MARKERS
-                .iter()
-                .any(|m| include_by_exact.contains_key(a.join(m).as_path()))
-        });
-        if let Some(root) = root {
-            for r in with_bzl(&rel) {
-                if let Some(f) = has(&root.join(&r)) {
-                    return StarlarkLoad::File(f);
-                }
-            }
-        }
-        for a in dir.ancestors() {
-            for r in with_bzl(&rel) {
-                if let Some(f) = has(&a.join(&r)) {
-                    return StarlarkLoad::File(f);
-                }
-            }
-        }
-        return StarlarkLoad::Suffix(rel);
-    }
-    // Relative: `:name`, `name`, or (old style) `pkg:name` read as a
-    // path below the package.
-    let name = label.trim_start_matches(':').replace(':', "/");
-    const PACKAGE_MARKERS: [&str; 3] = ["BUILD", "BUILD.bazel", "BUCK"];
-    let package = dir.ancestors().find(|a| {
-        PACKAGE_MARKERS
-            .iter()
-            .any(|m| include_by_exact.contains_key(a.join(m).as_path()))
-    });
-    for base in package.into_iter().chain(std::iter::once(dir)) {
-        for r in with_bzl(&name) {
-            if let Some(f) = has(&base.join(&r)) {
-                return StarlarkLoad::File(f);
-            }
-        }
-    }
-    StarlarkLoad::Nothing
 }
 
 /// How deep a shell-style include's own includes are followed.

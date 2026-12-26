@@ -1719,6 +1719,11 @@ pub fn link_file_in(
         }
 
         if rref.receiver_hint == cgg_core::VALUE_REF_HINT {
+            // Starlark: what the value holds is known (`starlark_names`);
+            // cross-file binds it.
+            if facts.language == "starlark" && facts.ns_calls.contains_key(&ri) {
+                continue;
+            }
             let Some(src_id) = src.or(module_src) else {
                 continue;
             };
@@ -3544,7 +3549,8 @@ pub fn link_file_in(
                     && (binds_same_name_set(&facts.language)
                         // The modules handed to one functor; the methods of
                         // one R generic.
-                        || matches!(facts.language.as_str(), "ocaml" | "r")
+                        // The entries of one Starlark table.
+                        || matches!(facts.language.as_str(), "ocaml" | "r" | "starlark")
                             && facts.ns_calls.contains_key(&ri)
                         || clang_overloads(&facts.language, &candidates))
                     && (looked_up

@@ -1629,6 +1629,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         let _s = cgg_core::profile::span("resolve::lua-tables");
         cgg_resolve::lua_tables::settle(&mut all_facts);
     }
+    {
+        let _s = cgg_core::profile::span("resolve::starlark-names");
+        cgg_resolve::starlark_names::settle(&mut all_facts, opts.fanout_cap as usize);
+    }
     // Swift and Scala `a.store.log.put()`: `a` is typed by the propagation,
     // the members after it by their declarations.
     let value_chains = cgg_resolve::member_types::open_value_chains(&mut all_facts);

@@ -54,6 +54,22 @@ impl LanguagePlugin for StarlarkPlugin {
         w.walk(tree.root_node());
         let loaded = w.loaded;
         retain_scoped_value_refs(&mut facts, &loaded, tree, source);
+        let mut names = super::starlark_names::collect(
+            tree.root_node(),
+            source,
+            path.file_name().and_then(|n| n.to_str()),
+        );
+        // Of the names read as values, those a reference was kept for.
+        let kept: std::collections::HashSet<u32> = facts
+            .references
+            .iter()
+            .filter(|r| r.receiver_hint == VALUE_REF_HINT)
+            .map(|r| r.site_byte)
+            .collect();
+        names
+            .values
+            .retain(|v| v.receiver_len > 0 || kept.contains(&v.site_byte));
+        facts.starlark = Some(Box::new(names));
         facts
     }
 }
