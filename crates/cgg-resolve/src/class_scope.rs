@@ -526,7 +526,7 @@ fn owner_key(names: &FileNames, owner: &str, package: Option<&str>) -> Option<St
             format!("{}#{path}", names.idx)
         }
     };
-    cgg_core::looks_like_type_name(key_stem(&key)).then_some(key)
+    crate::dispatch::looks_like_type(&names.language, key_stem(&key)).then_some(key)
 }
 
 /// The bare class name of a key.
@@ -1253,7 +1253,7 @@ impl Ctx<'_> {
         strict_java: bool,
     ) -> Vec<String> {
         let stem = type_stem(written);
-        if !crate::dispatch::is_inheritable_base(stem) {
+        if !crate::dispatch::is_inheritable_base(&names.language, stem) {
             return Vec::new();
         }
         let clean = clean_name(written);

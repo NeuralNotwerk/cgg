@@ -25,19 +25,29 @@ use rayon::prelude::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Settles the calls of every Apex file. A no-op without one.
-pub fn settle(facts: &mut [FileFacts]) {
+pub fn settle(facts: &mut [FileFacts], fanout_cap: usize) {
     if !facts.iter().any(|f| f.apex.is_some()) {
         return;
     }
-    let answers: Vec<(usize, Vec<(usize, Answer)>)> = {
-        let world = World::build(facts);
-        world
+    let (answers, spelled): (Vec<(usize, Vec<(usize, Answer)>)>, _) = {
+        let world = World::build(facts, fanout_cap);
+        let answers = world
             .files
             .par_iter()
             .enumerate()
             .map(|(i, f)| (f.at, Eval::new(&world, i).run(&facts[f.at])))
-            .collect()
+            .collect();
+        (answers, world.spelled())
     };
+    // What reads the class records later compares names as they are written.
+    for f in facts.iter_mut().filter(|f| f.apex.is_some()) {
+        for b in f.classes.iter_mut().flat_map(|c| &mut c.base_types) {
+            let at = b.rfind('.').map_or(0, |i| i + 1);
+            if let Some(name) = spelled.get(&b[at..].to_ascii_lowercase()) {
+                b.replace_range(at.., name);
+            }
+        }
+    }
     for (at, found) in answers {
         let f = &mut facts[at];
         for (ri, a) in found {
@@ -134,19 +144,22 @@ struct World<'a> {
     /// The names of files that declare no class of their name: the parser
     /// may have lost it.
     lost: HashSet<String>,
-    /// The platform interfaces classes of the tree implement, with the
-    /// methods those classes have.
-    implemented: HashSet<(String, String)>,
+    /// By a platform interface and a method in lower case: the methods of
+    /// the classes of the tree that implement it.
+    implemented: HashMap<(String, String), Vec<Fun>>,
+    /// How many methods a guess may name.
+    cap: usize,
 }
 
 impl<'a> World<'a> {
-    fn build(facts: &'a [FileFacts]) -> Self {
+    fn build(facts: &'a [FileFacts], cap: usize) -> Self {
         let mut w = World {
             files: Vec::new(),
             classes: Vec::new(),
             by_path: HashMap::new(),
             lost: HashSet::new(),
-            implemented: HashSet::new(),
+            implemented: HashMap::new(),
+            cap,
         };
         for (at, f) in facts.iter().enumerate() {
             let Some(apex) = f.apex.as_deref() else {
@@ -259,12 +272,30 @@ impl<'a> World<'a> {
             c.superclass = superclass;
             for b in &c.bases[usize::from(extends)..] {
                 if let Ty::Platform(of, _) = b {
-                    for m in c.methods.keys() {
-                        self.implemented.insert((of.clone(), m.clone()));
+                    for (m, found) in &c.methods {
+                        self.implemented
+                            .entry((of.clone(), m.clone()))
+                            .or_default()
+                            .extend(found);
                     }
                 }
             }
         }
+    }
+
+    /// By a class's own name in lower case, how it is declared; not where
+    /// two declarations differ.
+    fn spelled(&self) -> HashMap<String, String> {
+        let mut out: HashMap<String, Option<&str>> = HashMap::new();
+        for c in &self.classes {
+            let name = c.path.rsplit('.').next().unwrap_or(c.path);
+            out.entry(name.to_ascii_lowercase())
+                .and_modify(|n| *n = n.filter(|n| *n == name))
+                .or_insert(Some(name));
+        }
+        out.into_iter()
+            .filter_map(|(k, n)| Some((k, n?.to_string())))
+            .collect()
     }
 
     fn function(&self, f: Fun) -> &'a ApexFunction {
@@ -875,12 +906,18 @@ impl<'w, 'a> Eval<'w, 'a> {
                 }
                 _ => return unknown,
             },
-            Ty::Platform(n, args) => {
-                let result = platform_method(on, n, args, name);
-                // `Callable c; c.call(…)` runs a class of the tree that
-                // implements the interface: which one is not told here.
-                if self.w.implemented.contains(&(n.clone(), name.to_string())) {
-                    return (None, result, doubt);
+            Ty::Platform(n, of) => {
+                let result = platform_method(on, n, of, name);
+                // `Callable c; c.call(…)` runs one of the classes of the tree
+                // that implement the interface, if any of them.
+                if let Some(found) =
+                    self.w.implemented.get(&(n.clone(), name.to_string()))
+                {
+                    let mut defs = found.clone();
+                    defs.retain(|f| self.w.function(*f).params.len() == args.len());
+                    if (1..=self.w.cap).contains(&defs.len()) {
+                        return (Some(Called::To(defs, true)), result, doubt);
+                    }
                 }
                 return outside(n, result);
             }

@@ -569,6 +569,18 @@ impl Uses<'_> {
                 self.read.insert(name);
                 return;
             }
+            // A page built in code binds a property by its name.
+            "string_literal" => {
+                let text = self.lower(node);
+                let name = text.trim_matches('\'');
+                if !name.is_empty()
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
+                    self.read.insert(name.to_string());
+                    self.written.insert(name.to_string());
+                }
+                return;
+            }
             "assignment_expression" | "update_expression" => {
                 let to = node
                     .child_by_field_name("left")

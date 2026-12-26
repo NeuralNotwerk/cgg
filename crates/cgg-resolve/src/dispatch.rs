@@ -20,6 +20,7 @@
 //! `fanout` would emit declaration→override edges for every language
 //! that records bases, including non-virtual C++ methods.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use cgg_core::facts::DefVariant;
@@ -279,7 +280,7 @@ impl ClassHierarchy {
                     // Keep a base whose short name IS the owner's
                     // (`class Container extends Impl::Container`): it is a
                     // different class, and dropping it ends the chain.
-                    if is_inheritable_base(s)
+                    if is_inheritable_base(lang, s)
                         && (s != owner || lang == "ql")
                         && !slot.iter().any(|x| x == s)
                     {
@@ -293,7 +294,7 @@ impl ClassHierarchy {
             };
         for f in facts {
             for (class, list) in objc_class_records(f) {
-                if looks_like_type(&class) {
+                if looks_like_type("objc", &class) {
                     declared.insert(("objc".to_string(), class.clone()));
                     add("objc", f.file, &class, &list);
                 }
@@ -307,7 +308,7 @@ impl ClassHierarchy {
             // `Leaf.run` would never link to `Base.run`.
             for c in &f.classes {
                 let name = type_stem(&c.class_qn);
-                if !looks_like_type(name) {
+                if !looks_like_type(&f.language, name) {
                     continue;
                 }
                 declared.insert((f.language.clone(), name.to_string()));
@@ -318,7 +319,7 @@ impl ClassHierarchy {
                     continue;
                 };
                 let owner = type_stem(owner);
-                if !looks_like_type(owner) {
+                if !looks_like_type(&f.language, owner) {
                     continue;
                 }
                 declared.insert((f.language.clone(), owner.to_string()));
@@ -438,7 +439,7 @@ pub fn inheritance_fanout_named(
 
     let hierarchy = crate::class_scope::QualifiedHierarchy::build(facts);
 
-    let mut by_owner_method: HashMap<(&str, &str, &str), Vec<CallableId>> =
+    let mut by_owner_method: HashMap<(&str, &str, Cow<str>), Vec<CallableId>> =
         HashMap::new();
     for f in facts {
         if !INHERITANCE_LANGS.contains(&f.language.as_str()) {
@@ -452,7 +453,11 @@ pub fn inheritance_fanout_named(
                 continue;
             };
             let slot = by_owner_method
-                .entry((f.language.as_str(), key, d.simple_name.as_str()))
+                .entry((
+                    f.language.as_str(),
+                    key,
+                    method_key(&f.language, &d.simple_name),
+                ))
                 .or_default();
             if !slot.contains(&id) {
                 slot.push(id);
@@ -489,7 +494,7 @@ pub fn inheritance_fanout_named(
                 let Some(parents) = by_owner_method.get(&(
                     lang,
                     ancestor.as_str(),
-                    d.simple_name.as_str(),
+                    method_key(lang, &d.simple_name),
                 )) else {
                     continue;
                 };
@@ -662,15 +667,16 @@ pub(crate) fn is_override_candidate(language: &str, d: &DefRecord) -> bool {
     if d.variant == DefVariant::StaticMethod && !matches!(language, "python" | "objc") {
         return false;
     }
-    // A C# accessor is named for its keyword (`get`/`set`), not its
+    // A C# or Apex accessor is named for its keyword (`get`/`set`), not its
     // property: two same-named accessors say nothing about each other.
-    if d.variant == DefVariant::Property && language == "csharp" {
+    if d.variant == DefVariant::Property && matches!(language, "csharp" | "apex") {
         return false;
     }
     if matches!(d.simple_name.as_str(), "__init__" | "__new__" | "__del__") {
         return false;
     }
-    owner_from_qn(&d.qualified_name).is_some_and(|o| looks_like_type(type_stem(o)))
+    owner_from_qn(&d.qualified_name)
+        .is_some_and(|o| looks_like_type(language, type_stem(o)))
 }
 
 fn walk_bases(
@@ -708,12 +714,23 @@ pub(crate) fn type_stem(name: &str) -> &str {
     s.rsplit(['.', ':', '\\']).next().unwrap_or(s)
 }
 
-fn looks_like_type(name: &str) -> bool {
-    cgg_core::looks_like_type_name(name)
+/// An Apex class is as often `fflib_Match` as `Match`, and its records name
+/// nothing but types.
+pub(crate) fn looks_like_type(language: &str, name: &str) -> bool {
+    cgg_core::looks_like_type_name(name) || language == "apex" && !name.is_empty()
 }
 
-pub(crate) fn is_inheritable_base(name: &str) -> bool {
-    looks_like_type(name)
+/// A method's name as its language compares it.
+fn method_key<'a>(language: &str, name: &'a str) -> Cow<'a, str> {
+    if language == "apex" && name.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(name.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(name)
+    }
+}
+
+pub(crate) fn is_inheritable_base(language: &str, name: &str) -> bool {
+    looks_like_type(language, name)
         && !matches!(
             name,
             "object"

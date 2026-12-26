@@ -1637,7 +1637,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     };
     {
         let _s = cgg_core::profile::span("resolve::apex-types");
-        cgg_resolve::apex_types::settle(&mut all_facts);
+        cgg_resolve::apex_types::settle(&mut all_facts, opts.fanout_cap as usize);
         cgg_resolve::aura_helpers::settle(&mut all_facts, &sf_markup);
     }
     {
