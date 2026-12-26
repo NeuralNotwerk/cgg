@@ -208,7 +208,7 @@ fn solidity_declared_locals_and_state_variables_type_their_receiver() {
 }
 
 #[test]
-fn solidity_typed_receiver_reaches_the_whole_overload_set() {
+fn solidity_typed_receiver_reads_the_overload_its_arguments_fit() {
     let e = edges(&[(
         "A.sol",
         "pragma solidity ^0.8.0;\n\
@@ -220,7 +220,7 @@ fn solidity_typed_receiver_reaches_the_whole_overload_set() {
         .iter()
         .filter(|(s, d, ..)| s == "W.a" && d == "IP.f")
         .count();
-    assert_eq!(to_ip, 2, "{e:#?}");
+    assert_eq!(to_ip, 1, "{e:#?}");
     assert!(
         !e.iter().any(|(s, d, ..)| s == "W.a" && d == "Q.f"),
         "{e:#?}"

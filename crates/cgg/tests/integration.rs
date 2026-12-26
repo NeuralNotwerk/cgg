@@ -169,6 +169,7 @@ pub mod scoped_imports;
 pub mod shared_state;
 pub mod since_security;
 pub mod skip_minified;
+pub mod solidity_types;
 pub mod sql;
 pub mod sql_text;
 pub mod sql_text_dotnet_go_php;

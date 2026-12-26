@@ -707,6 +707,23 @@ impl<'a> SolidityWalker<'a> {
         }
     }
 
+    /// `M.C` of `new M.C`, which the grammar reads as `(new M).C`.
+    fn new_through(&self, member: Node) -> Option<String> {
+        if member.kind() != "member_expression" {
+            return None;
+        }
+        let on = bound(member.child_by_field_name("object")?);
+        let of = match on.kind() {
+            "new_expression" if self.child_kind(on, "call_argument").is_none() => self
+                .text(on.child_by_field_name("name")?)
+                .trim()
+                .to_string(),
+            _ => self.new_through(on)?,
+        };
+        let name = self.text(member.child_by_field_name("property")?);
+        Some(format!("{of}.{name}"))
+    }
+
     fn record_call(&mut self, node: Node) {
         if self.optioned(node).is_some() && self.is_called(node) {
             return;
@@ -716,6 +733,11 @@ impl<'a> SolidityWalker<'a> {
         };
         if inner.kind() == "new_expression" {
             self.record_new(inner, node);
+            return;
+        }
+        if let Some(path) = self.new_through(inner) {
+            let call = self.expr(node);
+            self.push_constructor_call(node, path, SolUse::Call(call));
             return;
         }
         let (name, receiver) = match inner.kind() {
@@ -1216,6 +1238,10 @@ impl<'a> SolidityWalker<'a> {
             }
             "member_expression" => match (field("object"), field("property")) {
                 (Some(object), Some(property)) => {
+                    if let Some(path) = self.new_through(node) {
+                        let e = SolExpr::New(SolType::Named(path));
+                        return self.add(node, e);
+                    }
                     let on = self.expr(bound(object));
                     SolExpr::Member(on, self.text(property).to_string())
                 }

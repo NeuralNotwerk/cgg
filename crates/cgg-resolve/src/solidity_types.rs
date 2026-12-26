@@ -608,21 +608,22 @@ impl<'a> Paths<'a> {
             return Target::Outside;
         };
         let package = want[0].trim_start_matches('@');
-        let mut best: Option<(usize, usize)> = None;
-        let mut found: Vec<usize> = Vec::new();
-        for c in candidates {
-            let have = &self.segments[*c];
+        // How many segments the two paths end in alike, and whether the
+        // package's name is on the way there (`lib/forge-std/src/`).
+        let fit = |have: &[&str]| {
             let tail = common(have.iter().rev(), want.iter().rev());
-            // The package's name on the way there (`lib/forge-std/src/`).
             let named = package.len() > 2
                 && have[..have.len() - tail]
                     .iter()
                     .any(|s| s.contains(package));
-            let good = tail + 1 >= want.len() && (tail > 1 || want.len() == 1)
-                || named
-                || tail > 1
-                || want.len() == 2;
-            if !good {
+            (tail, named)
+        };
+        let mut best: Option<(usize, usize)> = None;
+        let mut found: Vec<usize> = Vec::new();
+        for c in candidates {
+            let have = &self.segments[*c];
+            let (tail, named) = fit(have);
+            if !(named || tail > 1 || want.len() <= 2) {
                 continue;
             }
             // The longest shared tail, then the nearest.
@@ -639,14 +640,11 @@ impl<'a> Paths<'a> {
         let Some(one) = found.first() else {
             return Target::Outside;
         };
-        let have = &self.segments[*one];
-        let tail = common(have.iter().rev(), want.iter().rev());
-        let named = package.len() > 2
-            && have[..have.len() - tail]
-                .iter()
-                .any(|s| s.contains(package));
+        // Certain when everything after the package's name is there.
+        let (tail, named) = fit(&self.segments[*one]);
         let sure = found.len() == 1
-            && (named || tail + 1 >= want.len() && (tail > 1 || want.len() == 1));
+            && tail + 1 >= want.len()
+            && (named || tail > 1 || want.len() == 1);
         Target::File(*one, !sure)
     }
 }
@@ -1635,20 +1633,20 @@ fn address_member(name: &str) -> Option<Ty> {
 
 /// A type whose conversions are all known.
 fn is_plain(t: &Ty) -> bool {
-    match t {
+    matches!(
+        t,
         Ty::Elem(_)
-        | Ty::Number
-        | Ty::HexNumber
-        | Ty::Text
-        | Ty::HexText
-        | Ty::Contract(_)
-        | Ty::Struct(..)
-        | Ty::Named(..)
-        | Ty::Array(_)
-        | Ty::Map(_)
-        | Ty::Returns(_) => true,
-        _ => false,
-    }
+            | Ty::Number
+            | Ty::HexNumber
+            | Ty::Text
+            | Ty::HexText
+            | Ty::Contract(_)
+            | Ty::Struct(..)
+            | Ty::Named(..)
+            | Ty::Array(_)
+            | Ty::Map(_)
+            | Ty::Returns(_)
+    )
 }
 
 fn has_unknown(t: &Ty) -> bool {
