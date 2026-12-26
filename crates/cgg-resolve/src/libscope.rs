@@ -3658,11 +3658,12 @@ impl<'a> LibIndex<'a> {
                 }
             }),
             ZigTy::Container(g, s, _) => {
-                // A tuple is indexed (`entry[1].f()`), which is not read.
-                let open = self
-                    .zig_values
-                    .get(&(g, s))
-                    .is_none_or(|v| v.contains_key("usingnamespace"));
+                // A tuple is indexed (`entry[1].f()`), which is not read; a
+                // field holds a function, whose name others may share
+                // (`self.vtable.alloc()`): the by-name lookup's.
+                let open = self.zig_values.get(&(g, s)).is_none_or(|v| {
+                    v.get(r.name.as_str()).is_some_and(|v| v.field)
+                });
                 match self.zig_member_of(ty, &r.name, &r.receiver_hint, 0) {
                     Some(Scoped::Refused(_)) if open => None,
                     found => found,
@@ -3859,7 +3860,13 @@ impl<'a> LibIndex<'a> {
             let (ty, _) = self.zig_eval(from.0, &ty.replace('/', "."), from.1, fuel)?;
             return Some((ty, true));
         }
-        Some((self.zig_result(fns, 0)?, !self.zig_type_fns.contains(f)))
+        if self.zig_type_fns.contains(f) {
+            return Some((self.zig_result(fns, 0)?, false));
+        }
+        let &(at, _) = self.zig_spans.get(f)?;
+        let g = *self.zig_file_of.get(f)?;
+        let (ty, _) = self.zig_eval(g, self.zig_returns.get(f)?, at, fuel)?;
+        Some((ty, true))
     }
 
     /// `name` in Zig file `g`: its one top-level declaration there, or,
@@ -3966,6 +3973,14 @@ impl<'a> LibIndex<'a> {
                         {
                             Some(value) => {
                                 self.zig_alias_call(g, (s, e), value, depth + 1)
+                            }
+                            // `usingnamespace` adds members not read here.
+                            None if self
+                                .zig_values
+                                .get(&(g, s))
+                                .is_some_and(|v| v.contains_key("usingnamespace")) =>
+                            {
+                                None
                             }
                             None => Some(Scoped::Refused(recv.to_string())),
                         };
@@ -5258,15 +5273,31 @@ fn zig_return_type(sig: &str) -> Option<String> {
         t = t[end.0 + 1..].trim_start();
     }
     t = t.rsplit('!').next().unwrap_or(t).trim();
+    let mut many = false;
     loop {
         let next = t
             .strip_prefix('?')
             .or_else(|| t.strip_prefix('*'))
-            .or_else(|| t.strip_prefix("const "));
+            .or_else(|| t.strip_prefix("const "))
+            .or_else(|| {
+                // `[]T`, `[4]T`: what one of them is.
+                let inner = t.strip_prefix('[')?.split_once(']')?.1;
+                many = true;
+                Some(inner)
+            });
         match next {
             Some(n) => t = n.trim_start(),
             None => break,
         }
+    }
+    // `[]const u8`
+    if many
+        && !t
+            .rsplit('.')
+            .next()
+            .is_some_and(|l| l.starts_with(|c: char| c.is_ascii_uppercase()))
+    {
+        return None;
     }
     if t == "@This()" {
         return Some("@This".to_string());

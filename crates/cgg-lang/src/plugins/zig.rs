@@ -40,6 +40,7 @@ impl LanguagePlugin for ZigPlugin {
             decl_names: std::collections::HashSet::new(),
             env: Vec::new(),
             declares: false,
+            in_struct: true,
             expected: std::collections::HashMap::new(),
             literal_heads: Vec::new(),
         };
@@ -103,6 +104,8 @@ struct ZigWalker<'a> {
     env: Vec<(String, Option<String>)>,
     /// The next node walked is a direct child of a container or the file.
     declares: bool,
+    /// The container whose members are walked is a `struct` or the file.
+    in_struct: bool,
     /// Decl literals (`.init(1)`) by node id, with the type their place
     /// gives them.
     expected: std::collections::HashMap<usize, String>,
@@ -1260,11 +1263,15 @@ impl<'a> ZigWalker<'a> {
 
     /// Walk the members of a container or of the file.
     fn walk_members(&mut self, node: Node) {
+        let outer = self.in_struct;
+        let this = matches!(node.kind(), "struct_declaration" | "source_file");
         for ch in children(node) {
             self.declares = true;
+            self.in_struct = this;
             self.walk(ch);
         }
         self.declares = false;
+        self.in_struct = outer;
     }
 
     /// Walk a statement whose captures (`|x|`) are bound to what it tests,
@@ -1481,6 +1488,8 @@ impl<'a> ZigWalker<'a> {
                 }
                 expr.unwrap_or_default()
             }
+            // `struct { u8, Key }`: a tuple's, which has no name.
+            None if self.in_struct => return,
             None => "@This!".to_string(),
         };
         self.declare_value(name, expr, true);
@@ -1538,7 +1547,7 @@ impl<'a> ZigWalker<'a> {
                     self.expected.insert(v.id(), ty.to_string());
                 }
             }
-            "try_expression" | "parenthesized_expression" => {
+            "try_expression" | "parenthesized_expression" | "unary_expression" => {
                 if let Some(c) = v.named_child(0) {
                     self.expect(c, ty);
                 }
@@ -1584,13 +1593,15 @@ impl<'a> ZigWalker<'a> {
         }
     }
 
-    /// `.{ .a = .init(1) }` of type `ty`: `.init` is one of `ty.a`'s.
+    /// `.{ .a = .init(1) }` of type `ty`: `.init` is one of `ty.a`'s, and in
+    /// an array's `.{ .init(1) }` one of `ty`'s.
     fn expect_fields(&mut self, list: Node, ty: &str) {
-        let fields: Vec<Node> = list
-            .named_children(&mut list.walk())
-            .filter(|c| c.kind() == "assignment_expression")
-            .collect();
+        let fields: Vec<Node> = list.named_children(&mut list.walk()).collect();
         for f in fields {
+            if f.kind() != "assignment_expression" {
+                self.expect(f, ty);
+                continue;
+            }
             if let Some(l) = f.child_by_field_name("left")
                 && l.child_by_field_name("object").is_none()
                 && let Some(m) = l.child_by_field_name("member")
@@ -1784,7 +1795,12 @@ impl<'a> ZigWalker<'a> {
         if depth > 40 {
             return None;
         }
+        // `@"type"` too, unless it holds what separates an expression.
         let plain = |t: &str| {
+            let t = t
+                .strip_prefix("@\"")
+                .and_then(|t| t.strip_suffix('"'))
+                .map_or_else(|| t.to_string(), |t| t.replace(['-', ' ', ':'], "_"));
             !t.is_empty() && t.chars().all(|c| c.is_alphanumeric() || c == '_')
         };
         let sub = |c: Option<Node>| self.expr_at(c?, depth + 1);
