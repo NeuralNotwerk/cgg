@@ -131,12 +131,8 @@ enum Head {
 
 /// The pointer, optional and slice types that sit before a path: the
 /// grammar reads `*mod.T` as the member `T` of `*mod`.
-const TYPE_PREFIXES: &[&str] = &[
-    "nullable_type",
-    "pointer_type",
-    "slice_type",
-    "array_type",
-];
+const TYPE_PREFIXES: &[&str] =
+    &["nullable_type", "pointer_type", "slice_type", "array_type"];
 
 /// The function of the grammar's `(*List)(u8)`, written `*List(u8)`.
 fn unprefixed(mut n: Node) -> Node {
@@ -153,9 +149,8 @@ fn unprefixed(mut n: Node) -> Node {
 
 /// `mod.T` of the grammar's `(*mod).T`, for a plain path.
 fn plain_path(n: Node, src: &[u8]) -> Option<String> {
-    let plain = |t: &str| {
-        !t.is_empty() && t.chars().all(|c| c.is_alphanumeric() || c == '_')
-    };
+    let plain =
+        |t: &str| !t.is_empty() && t.chars().all(|c| c.is_alphanumeric() || c == '_');
     match n.kind() {
         "identifier" => {
             let t = n.utf8_text(src).ok()?;
@@ -346,6 +341,10 @@ impl<'a> ZigWalker<'a> {
     /// Walk `node`, dropping the locals it declared once it ends (a
     /// declaration's and a capture's belong to what is around it).
     fn walk(&mut self, node: Node) {
+        if node.child_count() == 0 {
+            self.declares = false;
+            return;
+        }
         let depth = self.env.len();
         self.visit(node);
         if !matches!(
@@ -1555,9 +1554,12 @@ impl<'a> ZigWalker<'a> {
             "catch_expression" | "binary_expression"
                 if v.kind() == "catch_expression" || is_orelse(v) =>
             {
-                for c in [v.named_child(0), v.named_child(v.named_child_count() as u32 - 1)]
-                    .into_iter()
-                    .flatten()
+                for c in [
+                    v.named_child(0),
+                    v.named_child(v.named_child_count() as u32 - 1),
+                ]
+                .into_iter()
+                .flatten()
                 {
                     self.expect(c, ty);
                 }
@@ -1714,10 +1716,14 @@ impl<'a> ZigWalker<'a> {
             .facts
             .imports
             .iter()
-            .filter(|i| i.kind == "import" && matches!(i.path.as_str(), "std" | "builtin"))
+            .filter(|i| {
+                i.kind == "import" && matches!(i.path.as_str(), "std" | "builtin")
+            })
             .map(|i| i.alias.as_str())
             .collect();
-        let mut declared = std::mem::take(&mut self.literal_heads).into_iter().peekable();
+        let mut declared = std::mem::take(&mut self.literal_heads)
+            .into_iter()
+            .peekable();
         let mut i = 0;
         self.facts.zig_sites.retain(|z| {
             let read = declared.next_if_eq(&i).is_none();
@@ -1832,9 +1838,7 @@ impl<'a> ZigWalker<'a> {
             "catch_expression" => sub(n.named_child(0)),
             "binary_expression" if is_orelse(n) => sub(n.child_by_field_name("left"))
                 .or_else(|| sub(n.child_by_field_name("right"))),
-            "unary_expression"
-                if n.child(0).is_some_and(|op| self.text(op) == "&") =>
-            {
+            "unary_expression" if n.child(0).is_some_and(|op| self.text(op) == "&") => {
                 sub(n.child_by_field_name("argument"))
             }
             "struct_initializer" => self.type_expr(n.named_child(0)?),

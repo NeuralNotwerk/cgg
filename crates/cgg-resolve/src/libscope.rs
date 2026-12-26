@@ -3576,7 +3576,10 @@ impl<'a> LibIndex<'a> {
             // another file.
             let Some(bind) = self.zig_bind(file, &r.name, Some(r.site_byte)) else {
                 // `const run = start;` names `start`.
-                let v = self.zig_values.get(&(file, u32::MAX))?.get(r.name.as_str())?;
+                let v = self
+                    .zig_values
+                    .get(&(file, u32::MAX))?
+                    .get(r.name.as_str())?;
                 return if v.field {
                     None
                 } else {
@@ -3649,9 +3652,11 @@ impl<'a> LibIndex<'a> {
             // others'.
             ZigTy::File(g) => self.zig_follow(g, r.name.clone()).or_else(|| {
                 let values = self.zig_values.get(&(g, u32::MAX));
-                let declared = |n: &str| values.is_some_and(|v| v.contains_key(n))
-                    || self.zig_top.get(&g).is_some_and(|t| t.contains_key(n))
-                    || self.zig_binds.get(&g).is_some_and(|b| b.contains_key(n));
+                let declared = |n: &str| {
+                    values.is_some_and(|v| v.contains_key(n))
+                        || self.zig_top.get(&g).is_some_and(|t| t.contains_key(n))
+                        || self.zig_binds.get(&g).is_some_and(|b| b.contains_key(n))
+                };
                 match declared("usingnamespace") || declared(&r.name) {
                     true => None,
                     false => missing(),
@@ -3661,9 +3666,10 @@ impl<'a> LibIndex<'a> {
                 // A tuple is indexed (`entry[1].f()`), which is not read; a
                 // field holds a function, whose name others may share
                 // (`self.vtable.alloc()`): the by-name lookup's.
-                let open = self.zig_values.get(&(g, s)).is_none_or(|v| {
-                    v.get(r.name.as_str()).is_some_and(|v| v.field)
-                });
+                let open = self
+                    .zig_values
+                    .get(&(g, s))
+                    .is_none_or(|v| v.get(r.name.as_str()).is_some_and(|v| v.field));
                 match self.zig_member_of(ty, &r.name, &r.receiver_hint, 0) {
                     Some(Scoped::Refused(_)) if open => None,
                     found => found,
@@ -3706,7 +3712,11 @@ impl<'a> LibIndex<'a> {
         fuel.set(fuel.get().checked_sub(1)?);
         if let Some(at) = seg.name.strip_prefix("@at:") {
             let at: u32 = at.parse().ok()?;
-            let &(s, e) = self.zig_containers.get(&file)?.iter().find(|(s, _)| *s == at)?;
+            let &(s, e) = self
+                .zig_containers
+                .get(&file)?
+                .iter()
+                .find(|(s, _)| *s == at)?;
             return Some((ZigTy::Container(file, s, e), true));
         }
         let around = || {
@@ -3786,8 +3796,12 @@ impl<'a> LibIndex<'a> {
                 };
                 // `gpa.create(App)`, `gpa.alloc(App, n)`.
                 if matches!(m.as_str(), "std") && ZIG_ALLOCATES.contains(&seg.name) {
-                    let ty = args.split(',').next().filter(|a| *a != "_" && !a.is_empty())?;
-                    let (ty, _) = self.zig_eval(from.0, &ty.replace('/', "."), from.1, fuel)?;
+                    let ty = args
+                        .split(',')
+                        .next()
+                        .filter(|a| *a != "_" && !a.is_empty())?;
+                    let (ty, _) =
+                        self.zig_eval(from.0, &ty.replace('/', "."), from.1, fuel)?;
                     return Some((ty, true));
                 }
                 let kept = if value {
@@ -3806,7 +3820,9 @@ impl<'a> LibIndex<'a> {
             let fns = if file {
                 self.zig_top.get(&g).and_then(|t| t.get(seg.name))
             } else {
-                self.zig_members.get(&(g, s, e)).and_then(|t| t.get(seg.name))
+                self.zig_members
+                    .get(&(g, s, e))
+                    .and_then(|t| t.get(seg.name))
             };
             if let Some(fns) = fns {
                 return self.zig_call(fns, args, from, fuel);
@@ -3819,9 +3835,10 @@ impl<'a> LibIndex<'a> {
                 self.zig_alias_call(g, (s, e), v, 1)?
             };
             return match alias {
-                Scoped::Bound { cids, certain: true } => {
-                    self.zig_call(&cids, args, from, fuel)
-                }
+                Scoped::Bound {
+                    cids,
+                    certain: true,
+                } => self.zig_call(&cids, args, from, fuel),
                 _ => None,
             };
         }
@@ -5168,12 +5185,23 @@ fn scala_import(imp: &ImportRecord, im: &mut ScalaImports) {
 const ZIG_FUEL: u32 = 200;
 
 /// `std.mem.Allocator`'s functions that return the type they are handed.
-const ZIG_ALLOCATES: &[&str] =
-    &["create", "alloc", "alignedAlloc", "allocSentinel", "allocWithOptions"];
+const ZIG_ALLOCATES: &[&str] = &[
+    "create",
+    "alloc",
+    "alignedAlloc",
+    "allocSentinel",
+    "allocWithOptions",
+];
 
 /// Methods of a standard library value that give another one of its own.
-const ZIG_SAME_LIBRARY: &[&str] =
-    &["allocator", "iterator", "keyIterator", "valueIterator", "reader", "writer"];
+const ZIG_SAME_LIBRARY: &[&str] = &[
+    "allocator",
+    "iterator",
+    "keyIterator",
+    "valueIterator",
+    "reader",
+    "writer",
+];
 
 /// Zig names types, and functions returning one, in capitals.
 fn zig_type_name(name: &str) -> bool {

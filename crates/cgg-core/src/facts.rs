@@ -3382,7 +3382,9 @@ impl FileFacts {
 
     /// The receiver of the Zig call `r` as a type expression.
     pub fn zig_receiver(&self, r: &RefRecord) -> Option<&str> {
-        let from = self.zig_sites.partition_point(|z| z.site_byte < r.site_byte);
+        let from = self
+            .zig_sites
+            .partition_point(|z| z.site_byte < r.site_byte);
         let same = || {
             self.zig_sites[from..]
                 .iter()
