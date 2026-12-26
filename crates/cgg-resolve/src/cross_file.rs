@@ -16428,6 +16428,35 @@ fn try_resolve_ref(
                 );
             }
         }
+        // C family: a source file another one includes (`impl.c`) is
+        // compiled with what stands around the `#include`.
+        if cgg_core::same_family(lang, "c") {
+            let named = cgg_core::language_family(lang)
+                .iter()
+                .filter_map(|l| by_simple.get(&((*l).to_string(), r.name.clone())))
+                .flatten()
+                .copied()
+                .filter(|c| bare_call_reaches(graph, lang, &bare_scope, *c, false));
+            let in_scope = |method: &str| {
+                let aliases = HashMap::new();
+                c_member_in_scope(lang, caller_qn, method, bases_by_owner, &aliases)
+            };
+            if let Some((found, certain)) =
+                cpp_view.around_the_include(graph, named, in_scope)
+            {
+                let settled = certain && found.len() == 1;
+                if !settled
+                    && found.len() > fanout_cap
+                    && !one_method(graph, &found, fanout_cap)
+                {
+                    *capped = found.len() as u32;
+                    return None;
+                }
+                *module_certain = settled;
+                *by_name = !settled;
+                return Some(found);
+            }
+        }
         // Step 1d: global by-simple fallback. Last resort — only when
         // the file has at least one import and the simple name is
         // unique-ish (≤3 candidates). Skip stdlib-ish names.

@@ -50,6 +50,20 @@ pub(crate) struct CppVisibility {
     classes: HashSet<String>,
     /// The source files nothing includes.
     units: HashSet<FileId>,
+    /// What the files including a source file bring into scope there.
+    around: HashMap<FileId, Around>,
+    /// Each file including a source file: itself with the files its
+    /// includes reach, and those of them only guessed.
+    hosts: HashMap<FileId, (HashSet<FileId>, HashSet<FileId>)>,
+}
+
+/// The rest of the translation units a source file is included into
+/// (`#include "impl.c"`).
+struct Around {
+    /// The files that include it, near or far: keys of `hosts`.
+    hosts: Vec<FileId>,
+    /// One translation unit, known to include it.
+    one: bool,
 }
 
 /// Files an include closure reaches, and those of them it only guesses.
@@ -278,7 +292,94 @@ impl CppVisibility {
             }
         }
         out.classes = by_path.into_keys().collect();
+        out.read_includers(
+            &facts.iter().filter(|f| is_c_family(f)).collect::<Vec<_>>(),
+            &included,
+            closures,
+        );
         out
+    }
+
+    /// Fills `around` for each source file another file includes.
+    fn read_includers(
+        &mut self,
+        family: &[&FileFacts],
+        included: &HashSet<&str>,
+        closures: impl Fn(&HashSet<FileId>) -> HashMap<FileId, Closure>,
+    ) {
+        fn last(path: &str) -> &str {
+            path.trim().rsplit(['/', '\\']).next().unwrap_or(path)
+        }
+        let mut parts: HashMap<&str, Vec<FileId>> = HashMap::new();
+        for f in family {
+            let name = f.path.file_name().and_then(|n| n.to_str());
+            if let Some(name) = name.filter(|n| included.contains(n))
+                && is_source_file(&f.path)
+            {
+                parts.entry(name).or_default().push(f.file);
+            }
+        }
+        if parts.is_empty() {
+            return;
+        }
+        let writes = |f: &FileFacts| -> Vec<FileId> {
+            f.imports
+                .iter()
+                .filter(|i| matches!(i.kind.as_str(), "include" | "system-include"))
+                .filter_map(|i| parts.get(last(&i.path)))
+                .flatten()
+                .copied()
+                .collect()
+        };
+        let hosts: Vec<(FileId, Vec<FileId>)> = family
+            .iter()
+            .map(|f| (f.file, writes(f)))
+            .filter(|(_, parts)| !parts.is_empty())
+            .collect();
+        let seen = closures(&hosts.iter().map(|(f, _)| *f).collect());
+        // Each part's includers, and whether the include is a guess.
+        let mut includers: HashMap<FileId, Vec<(FileId, bool)>> = HashMap::new();
+        for (host, parts) in &hosts {
+            let Some((reached, guessed)) = seen.get(host) else {
+                continue;
+            };
+            for part in parts.iter().filter(|p| *p != host) {
+                if reached
+                    .binary_search_by_key(&part.as_u32(), |r| r.as_u32())
+                    .is_ok()
+                {
+                    let by = includers.entry(*part).or_default();
+                    by.push((*host, guessed.contains(part)));
+                }
+            }
+        }
+        for part in includers.keys() {
+            let mut around: Vec<FileId> = Vec::new();
+            let mut certain = true;
+            let mut units: HashSet<FileId> = HashSet::new();
+            let mut known: HashSet<FileId> = HashSet::from([*part]);
+            let mut open = vec![*part];
+            while let Some(p) = open.pop() {
+                let Some(by) = includers.get(&p) else {
+                    units.insert(p);
+                    continue;
+                };
+                for (host, guess) in by {
+                    certain &= !guess;
+                    if known.insert(*host) {
+                        open.push(*host);
+                        around.push(*host);
+                    }
+                }
+            }
+            let one = certain && units.len() == 1 && units.is_subset(&self.units);
+            self.around.insert(*part, Around { hosts: around, one });
+        }
+        for (host, (reached, guessed)) in seen {
+            let mut files: HashSet<FileId> = reached.into_iter().collect();
+            files.insert(host);
+            self.hosts.insert(host, (files, guessed));
+        }
     }
 
     /// This table as the file `caller` reads it.
@@ -297,6 +398,7 @@ impl CppVisibility {
             instantiated: !caller.cpp_type_params.is_empty()
                 && !self.units.contains(&caller.file),
             fields: caller.language == "c",
+            around: self.around.get(&caller.file),
         }
     }
 }
@@ -312,11 +414,70 @@ pub(crate) struct CppView<'a> {
     /// A C file: `ops->close(f)` calls whatever the field holds, and that is
     /// a `static` function of the field's name more often than not.
     fields: bool,
+    around: Option<&'a Around>,
 }
 
 impl CppView<'_> {
     fn sees(&self, f: FileId) -> bool {
-        f == self.caller || self.mods.includes.contains_key(&f)
+        f == self.caller || self.mods.includes.contains_key(&f) || self.around_holds(f)
+    }
+
+    /// Whether `f` is part of a unit that includes the calling file.
+    fn around_holds(&self, f: FileId) -> bool {
+        self.around.is_some_and(|a| {
+            a.hosts.iter().any(|h| {
+                self.table
+                    .hosts
+                    .get(h)
+                    .is_some_and(|(all, _)| all.contains(&f))
+            })
+        })
+    }
+
+    /// Whether [`Self::sees`] holds for certain.
+    fn surely_sees(&self, f: FileId) -> bool {
+        if f == self.caller || self.mods.includes.contains_key(&f) {
+            return !self.mods.uncertain_includes.contains(&f);
+        }
+        self.around.is_some_and(|a| {
+            a.one
+                && a.hosts.iter().any(|h| {
+                    self.table.hosts.get(h).is_some_and(|(all, guessed)| {
+                        all.contains(&f) && !guessed.contains(&f)
+                    })
+                })
+        })
+    }
+
+    /// Of `cids`, the bodies a bare call finds in the files that include
+    /// the calling source file, and whether that is certain. `None` where
+    /// they hold none. `in_scope` judges a class's member by its path.
+    pub(crate) fn around_the_include(
+        &self,
+        graph: &cgg_core::Graph,
+        cids: impl Iterator<Item = CallableId>,
+        in_scope: impl Fn(&str) -> bool,
+    ) -> Option<(Vec<CallableId>, bool)> {
+        self.around?;
+        let mut found: Vec<(CallableId, FileId)> = cids
+            .filter_map(|c| {
+                let n = graph.callables.get(&c)?;
+                let body = !n.signature_hint.trim_end().ends_with(';');
+                let member = || {
+                    scope_of(&n.qualified_name)
+                        .is_some_and(|s| self.table.classes.contains(&named_scopes(s)))
+                };
+                (body
+                    && self.around_holds(n.file)
+                    && (!member() || in_scope(&n.qualified_name)))
+                .then_some((c, n.file))
+            })
+            .collect();
+        found.sort_unstable_by_key(|(_, f)| f.as_u32());
+        found.dedup();
+        let certain = found.iter().all(|(_, f)| self.surely_sees(*f));
+        (!found.is_empty())
+            .then(|| (found.into_iter().map(|(c, _)| c).collect(), certain))
     }
 
     /// Whether a call through `receiver` (a type's name, a variable or
@@ -368,9 +529,7 @@ impl CppView<'_> {
             let (files, only) = &self.table.declared[home.class];
             let mut visible = files.iter().filter(|f| self.sees(**f)).peekable();
             visible.peek()?;
-            let certain = *only
-                && home.certain
-                && visible.all(|f| !self.mods.uncertain_includes.contains(f));
+            let certain = *only && home.certain && visible.all(|f| self.surely_sees(*f));
             Some((home.files.iter().any(|f| self.sees(*f)), certain))
         };
         let read: Vec<Option<(bool, bool)>> = cids.iter().map(seen).collect();

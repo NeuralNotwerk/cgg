@@ -396,3 +396,77 @@ fn lower_case_classes_are_typed_through_aliases_and_constructions() {
         ]
     );
 }
+
+/// A source file another one includes is compiled with what stands around
+/// the `#include`: `static` functions of the including file and of the
+/// files it includes are in reach, those of any other file are not.
+#[test]
+fn an_included_source_file_sees_its_includer() {
+    let part = "int control(int x) { return size_of(x) + shared(x); }\n";
+    let host = "static int size_of(int x) { return x; }\n\
+                int shared(int x) { return x; }\n\
+                #include \"impl.c\"\n";
+    let other = "static int size_of(int x) { return 2; }\n";
+    assert_eq!(
+        edges(&[("impl.c", part), ("one.c", host), ("other.c", other)]),
+        [
+            "control:1 -> shared@one.c high",
+            "control:1 -> size_of@one.c high",
+        ]
+    );
+    // Several includers: each one's.
+    assert_eq!(
+        edges(&[
+            ("impl.c", part),
+            ("one.c", host),
+            ("two.c", host),
+            ("other.c", other)
+        ]),
+        [
+            "control:1 -> shared@one.c medium",
+            "control:1 -> shared@two.c medium",
+            "control:1 -> size_of@one.c medium",
+            "control:1 -> size_of@two.c medium",
+        ]
+    );
+    // Through a file between them.
+    assert_eq!(
+        edges(&[
+            ("impl.c", "int control(int x) { return size_of(x); }\n"),
+            ("mid.c", "#include \"impl.c\"\n"),
+            (
+                "one.c",
+                "static int size_of(int x) { return x; }\n#include \"mid.c\"\n"
+            ),
+            ("other.c", other),
+        ]),
+        ["control:1 -> size_of@one.c high"]
+    );
+}
+
+/// A unity build: one file that includes the others.
+#[test]
+fn files_of_a_unity_build_see_each_other() {
+    let y = "int use() { return helper(); }\n";
+    let helper = "namespace { int helper() { return 1; } }\n";
+    assert_eq!(
+        edges(&[
+            ("unity.cpp", "#include \"x.cpp\"\n#include \"y.cpp\"\n"),
+            ("x.cpp", helper),
+            ("y.cpp", y),
+            ("z.cpp", helper),
+        ]),
+        ["use:1 -> (anonymous)::helper@x.cpp high"]
+    );
+    // A free function calls no member by its bare name.
+    assert_eq!(
+        edges(&[
+            (
+                "unity.cpp",
+                "struct S { int helper(); };\nint S::helper() { return 1; }\n#include \"y.cpp\"\n"
+            ),
+            ("y.cpp", y),
+        ]),
+        Vec::<String>::new()
+    );
+}
