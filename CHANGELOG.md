@@ -141,7 +141,34 @@ in these languages, and so do some node ids** (see Compatibility).
 
 ### Performance
 
-PERFORMANCE_TBD
+Release comparison against v0.22.9 (`scripts/compare-release.py`, all 500
+corpus repos, one at a time, cgg on its default threads; 0.22.9's timings read
+from the cache, only 0.22.10 timed): **771.9 s → 912.1 s (+18.2%), median
+per-repo delta +16.3%**. That is the machine, which ran several other heavy
+jobs during this run: the 474 repos whose results do not change read 712.8 s →
+837.9 s (+17.5%). Two measurements that do not depend on when each version ran:
+
+- 47 repos with unchanged edge counts, both release builds started together at
+  `--jobs 1`: 252.2 s → 253.9 s of CPU time (+0.7%), median +1.4%.
+- Instructions executed by development builds of both versions, counted with
+  `valgrind --tool=cachegrind` at `--jobs 1`:
+
+| Repositories | Change per repository |
+| --- | --- |
+| Clojure: ring, lipas, riemann | +1.2%, +0.1%, −2.1% |
+| Solidity: OpenZeppelin | +3.2% |
+| Zig: zls, http.zig, TigerBeetle | +8.1%, +7.5%, +6.4% |
+| 7 of other languages, 5 of them among the slowest-looking | −0.3% to +0.3% |
+
+The two largest repositories of these languages, metabase and the Zig
+compiler, take 3% to 4% less and 1% less to 3% more CPU time when both versions
+run side by side.
+
+Edges go from 14,839,053 to 14,961,735, callables from 5,942,423 to 5,963,823
+and unresolved calls from 6,679,454 to 6,615,206. metabase alone gains 110,464
+edges. The repos that lose edges (OpenZeppelin 2,329, TigerBeetle 170,
+libxev 9, one httpz app 6) lose overloads that were not meant and guesses by
+name. Dead-code findings go from 1,488,694 to 1,485,632.
 
 ### Compatibility
 
