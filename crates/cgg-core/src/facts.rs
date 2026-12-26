@@ -3085,6 +3085,9 @@ pub struct VhdlFacts {
     pub blocks: Vec<(u32, u32)>,
     /// Names of the packages declared here, with or without a body.
     pub packages: Vec<String>,
+    /// Byte range and name of each package declaration and body, which are
+    /// no definitions: the region of a constant's initial value.
+    pub package_spans: Vec<(u32, u32, String)>,
     /// `(package, subprogram)` each package declaration makes visible, and
     /// `(package, "")` for a package declaration that parsed.
     pub exports: Vec<(String, String)>,

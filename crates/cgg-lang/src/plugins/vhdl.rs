@@ -315,6 +315,11 @@ impl<'a> VhdlWalker<'a> {
                         // declares no subprogram at all.
                         self.unit.exports.push((package.clone(), String::new()));
                     }
+                    self.unit.package_spans.push((
+                        node.start_byte() as u32,
+                        node.end_byte() as u32,
+                        package.clone(),
+                    ));
                     self.unit.packages.push(package);
                     let around = (self.package_declaration, self.package_body);
                     self.package_declaration = node.kind() == "package_declaration";

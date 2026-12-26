@@ -797,6 +797,61 @@ fn vhdl_context_clauses_belong_to_their_unit() {
     );
 }
 
+/// VHDL: a constant of a package is in the package's region, and what a
+/// syntax error leaves outside every design unit has the clauses of the
+/// file; a function only they call is live.
+#[test]
+fn vhdl_clauses_reach_code_outside_any_definition() {
+    let r = run(&[
+        (
+            "p.vhd",
+            "package pk is\n\
+               function a return integer;\n\
+               function b return integer;\n\
+               function c return integer;\n\
+               procedure d(x : integer);\n\
+               function never return integer;\n\
+             end package;\n\
+             package body pk is\n\
+               function a return integer is begin return 1; end;\n\
+               function b return integer is begin return 1; end;\n\
+               function c return integer is begin return 1; end;\n\
+               procedure d(x : integer) is begin null; end;\n\
+               function never return integer is begin return 1; end;\n\
+               constant k : integer := a;\n\
+             end package body;\n",
+        ),
+        (
+            "q.vhd",
+            "use work.pk.all;\n\
+             package q is constant k : integer := b; end package;\n\
+             package r is constant k : integer := never; end package;\n",
+        ),
+    ]);
+    assert_eq!(r.dead, ["pk.c", "pk.d", "pk.never"]);
+    for broken in [
+        "architecture x of e is begin process begin d(c); loop end process; end;",
+        "architecture x of is begin process begin d(c); end process; end;",
+        "process begin d(c); wait; end process;",
+    ] {
+        let r = run(&[
+            (
+                "p.vhd",
+                "package pk is function c return integer; procedure d(x : integer); end package;\n\
+                 package body pk is\n\
+                   function c return integer is begin return 1; end;\n\
+                   procedure d(x : integer) is begin null; end;\n\
+                 end package body;\n",
+            ),
+            (
+                "e.vhd",
+                &format!("use work.pk.all;\nentity e is end entity;\n{broken}\n"),
+            ),
+        ]);
+        assert!(r.dead.is_empty(), "{broken}: {:?}", r.dead);
+    }
+}
+
 /// VHDL: a function named like something of a standard package is hidden
 /// by it only where that package is used, and there both are.
 #[test]

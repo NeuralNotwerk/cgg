@@ -426,9 +426,26 @@ impl<'a> VhdlUnits<'a> {
             scopes.extend(unit.packages.iter().map(String::as_str));
             let clauses = unit.uses.iter().chain(&unit.contexts);
             scopes.extend(clauses.map(|u| u.scope.as_str()));
+            // What a syntax error leaves of a design unit is in none (`""`)
+            // or named by a process or subprogram of it, and has every
+            // clause of the file.
+            let mut units: BTreeSet<&str> =
+                unit.packages.iter().map(String::as_str).collect();
+            units.extend(
+                f.definitions
+                    .iter()
+                    .filter(|d| {
+                        d.attributes
+                            .first()
+                            .is_some_and(|a| a == "entity" || a == "architecture")
+                    })
+                    .map(|d| head(&d.qualified_name)),
+            );
+            scopes.insert("");
             for s in scopes {
+                let whole = s.is_empty() || !s.contains('.') && !units.contains(s);
                 let mut seen: Vec<Used<'a>> = Vec::new();
-                for u in self.uses(f.file, s, &package_files) {
+                for u in self.uses(f.file, s, whole, &package_files) {
                     if !seen.contains(&u) {
                         seen.push(u);
                     }
@@ -889,11 +906,12 @@ impl<'a> VhdlUnits<'a> {
 
     /// What the use clauses of the region `scope` make visible, with those
     /// of the entity it is or of the package it is the body of, wherever
-    /// that is declared.
+    /// that is declared; those of the `whole` file when `scope` is no unit.
     fn uses(
         &self,
         file: FileId,
         scope: &str,
+        whole: bool,
         package_files: &HashMap<&str, BTreeSet<FileId>>,
     ) -> Vec<Used<'a>> {
         let mut files = vec![file];
@@ -910,7 +928,7 @@ impl<'a> VhdlUnits<'a> {
                 continue;
             };
             let unit: &'a VhdlFacts = unit;
-            let here = |u: &&VhdlUse| u.context.is_empty() && u.scope == scope;
+            let here = |u: &&VhdlUse| u.context.is_empty() && (whole || u.scope == scope);
             for u in unit.uses.iter().filter(here) {
                 out.extend(self.clause(u));
             }
@@ -1219,7 +1237,15 @@ pub(crate) fn resolve_file(
             d.qualified_name.as_str(),
         ),
         // The module scope, when the run has one.
-        None => (enclosing_callable_id(by_span, facts, byte), ""),
+        None => (
+            enclosing_callable_id(by_span, facts, byte),
+            // The innermost of nested packages.
+            unit.package_spans
+                .iter()
+                .filter(|(a, b, _)| *a <= byte && byte < *b)
+                .min_by_key(|(a, b, _)| b - a)
+                .map_or("", |(_, _, name)| name),
+        ),
     };
     // Each edge a site makes, or the binding of a site no callable holds:
     // a package constant's initial value.
