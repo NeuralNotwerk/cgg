@@ -2204,10 +2204,14 @@ pub struct FileFacts {
     /// another crate's path. In-memory only.
     #[serde(skip)]
     pub rust_outside_receivers: Vec<OutsideReceiver>,
-    /// Rust: the symbols the file looks up by a literal name in a library
-    /// loaded at run time. In-memory only.
+    /// The symbols the file uses by a literal name: looked up in a library
+    /// loaded at run time, or called through cgo. In-memory only.
     #[serde(skip)]
     pub symbol_lookups: Vec<SymbolLookup>,
+    /// The functions the file declares and another language defines: Rust
+    /// `extern` blocks, .NET `[DllImport]` stubs. In-memory only.
+    #[serde(skip)]
+    pub foreign_decls: Vec<ForeignDecl>,
     /// C family: which functions `extern "C"` covers. `None` when the file
     /// never writes it. In-memory only.
     #[serde(skip)]
@@ -2250,12 +2254,34 @@ pub struct FileFacts {
 
 /// A symbol looked up by a literal name in a library loaded at run time
 /// (`lib.get(b"f")`), where the literal is written: the lookup itself, or
-/// the call or macro invocation that hands the name to it.
+/// the call or macro invocation that hands the name to it. Or a cgo call
+/// (`C.f()`), which the linker binds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SymbolLookup {
     pub name: String,
+    /// The library as the source names it; empty when it does not.
+    pub library: String,
     pub site_line: u32,
     pub site_byte: u32,
+    /// A call through what an earlier lookup returned.
+    pub through: bool,
+    /// A cgo call.
+    pub linked: bool,
+}
+
+/// A function declared in one language and defined in another.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ForeignDecl {
+    /// Where the declaring callable starts.
+    pub start_byte: u32,
+    pub symbol: String,
+    /// The library as the source names it; empty when it does not.
+    pub library: String,
+    /// Found by name in a library loaded at run time (.NET), not by the
+    /// linker.
+    pub loaded: bool,
+    /// Of Rust's own calling convention: only Rust defines it.
+    pub rust_abi: bool,
 }
 
 /// The functions of a C-family file declared with C linkage.
@@ -3793,6 +3819,7 @@ impl FileFacts {
             rust_declared_receivers: Vec::new(),
             rust_outside_receivers: Vec::new(),
             symbol_lookups: Vec::new(),
+            foreign_decls: Vec::new(),
             c_linkage: None,
             rust_extern_crates: Vec::new(),
             rust_trait_spans: Vec::new(),

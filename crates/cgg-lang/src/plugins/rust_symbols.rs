@@ -118,6 +118,93 @@ pub(super) fn record(root: Node, source: &[u8], facts: &mut FileFacts) {
     facts.symbol_lookups = pass.out;
 }
 
+/// What an `extern` block's function `item` declares: the symbol, and the
+/// library its block names. `None` in a block that links to no native code
+/// (`#[wasm_bindgen]`, or any attribute macro, which rewrites it; a WebAssembly
+/// import; C++ by the `cxx` crate).
+pub(super) fn foreign_decl(item: Node, source: &[u8]) -> Option<cgg_core::ForeignDecl> {
+    let text = |n: Node| {
+        source
+            .get(n.byte_range())
+            .and_then(|t| std::str::from_utf8(t).ok())
+            .unwrap_or("")
+    };
+    let block = item
+        .parent()?
+        .parent()
+        .filter(|b| b.kind() == "foreign_mod_item")?;
+    let head = text(block).split('{').next().unwrap_or("");
+    let abi = head.split('"').nth(1).unwrap_or("C");
+    let c_abi = matches!(
+        abi.trim_end_matches("-unwind"),
+        "C" | "system"
+            | "cdecl"
+            | "stdcall"
+            | "fastcall"
+            | "win64"
+            | "sysv64"
+            | "aapcs"
+            | "efiapi"
+    );
+    if !c_abi && abi != "Rust" {
+        return None;
+    }
+    let quoted = |t: &str, key: &str| -> Option<String> {
+        let rest = t.split(key).nth(1)?.trim_start().strip_prefix('=')?;
+        Some(rest.split('"').nth(1)?.to_string())
+    };
+    let attributes = |n: Node<'_>| {
+        let mut out = Vec::new();
+        let mut prev = n.prev_named_sibling();
+        while let Some(p) = prev {
+            match p.kind() {
+                "attribute_item" => out.push(text(p).to_string()),
+                k if k.contains("comment") => {}
+                _ => break,
+            }
+            prev = p.prev_named_sibling();
+        }
+        out
+    };
+    let mut library = String::new();
+    for a in attributes(block) {
+        let path = a
+            .trim_start_matches(['#', '[', ' '])
+            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
+            .next()
+            .unwrap_or("");
+        let plain = matches!(
+            path,
+            "link" | "cfg" | "cfg_attr" | "allow" | "warn" | "deny" | "expect" | "doc"
+        ) || path.starts_with("clippy::");
+        if !plain || a.contains("wasm_import_module") || a.contains("wasm_bindgen") {
+            return None;
+        }
+        if path == "link" {
+            library = quoted(&a, "name").unwrap_or_default();
+        }
+    }
+    let renamed = attributes(item)
+        .iter()
+        .find_map(|a| quoted(a, "link_name"))
+        // bindgen's Mach-O names: the symbol itself, with its underscore.
+        .map(|s| match s.strip_prefix("\\u{1}") {
+            Some(raw) => raw.strip_prefix('_').unwrap_or(raw).to_string(),
+            None => s,
+        });
+    let symbol = match renamed {
+        Some(s) => s,
+        None => text(item.child_by_field_name("name")?).to_string(),
+    };
+    Some(cgg_core::ForeignDecl {
+        start_byte: item.start_byte() as u32,
+        symbol,
+        library,
+        loaded: false,
+        rust_abi: abi == "Rust",
+    })
+}
+
 /// A tree being read: the file's, or that of a macro's expansion, whose
 /// free names are those in scope at the invocation.
 #[derive(Clone, Copy)]
@@ -329,6 +416,7 @@ impl Pass {
                         name,
                         site_line: site.start_position().row as u32 + 1,
                         site_byte,
+                        ..Default::default()
                     });
                 }
             }

@@ -795,6 +795,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                     if lang == "csharp" && cgg_lang::csharp_di::applies(&bytes) {
                         cgg_lang::csharp_di::collect(&out.tree, &bytes, &mut f);
                     }
+                    // Symbols another language defines
+                    // (`cgg_lang::foreign_symbols`).
+                    if cgg_lang::foreign_symbols::applies(lang, &bytes) && not_minified {
+                        let _s = cgg_core::profile::span("side::foreign");
+                        cgg_lang::foreign_symbols::collect(&out.tree, &bytes, &mut f);
+                    }
                     drop(side_channels);
                     f.view_refs.extend(jsp_tags);
                     // Partials a HAML or ERB view renders by name.

@@ -226,7 +226,7 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
         &mut out,
     );
 
-    link_symbol_lookups(
+    link_symbols(
         by_file_idx,
         facts,
         &by_name,
@@ -313,12 +313,38 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
     out
 }
 
-/// A symbol looked up by a literal name in a library loaded at run time
-/// ([`FileFacts::symbol_lookups`]): an edge from the function holding the
-/// literal to every definition of the name with C linkage, one for each
-/// library that could be the one loaded. Never `high`: which library that
-/// is, the source does not say.
-fn link_symbol_lookups(
+/// Definitions one symbol name may reach. The name is the exact one a linker
+/// or loader looks up, not a method's guessed by its last word, so more are
+/// plausible than `--fanout-cap` allows by default: one in each plugin.
+const SYMBOL_FANOUT_CAP: usize = 16;
+
+/// One use of a C symbol from another language, or by name.
+struct SymbolUse<'a> {
+    src: Option<CallableId>,
+    file: &'a FileFacts,
+    site_line: u32,
+    site_byte: u32,
+    symbol: &'a str,
+    library: &'a str,
+    /// The linker binds it, so the one definition there is is the one.
+    linked: bool,
+    /// A stub or an `extern` item: the nearest of several definitions.
+    declared: bool,
+    rust_abi: bool,
+    /// A call through what a lookup returned.
+    through: bool,
+    family: &'static str,
+}
+
+/// Uses of a C symbol that are no call of a name in scope: a foreign
+/// declaration ([`FileFacts::foreign_decls`]) to the definition it stands
+/// for, and a symbol looked up in a library or called through cgo
+/// ([`FileFacts::symbol_lookups`]) from the function that does it.
+///
+/// `high` only where the linker binds a declaration and the run holds one
+/// definition of the symbol that nothing speaks against. Which library a
+/// program loads, the source does not say.
+fn link_symbols(
     by_file_idx: &CallablesByFile<'_>,
     facts: &[FileFacts],
     by_name: &HashMap<&str, Vec<(CallableId, &str)>>,
@@ -326,72 +352,240 @@ fn link_symbol_lookups(
     fanout_cap: usize,
     out: &mut FfiOutput,
 ) {
-    let wanted: HashSet<&str> = facts
-        .iter()
-        .flat_map(|f| &f.symbol_lookups)
-        .map(|l| l.name.as_str())
-        .collect();
+    let uses = symbol_uses(by_file_idx, facts);
+    let wanted: HashSet<&str> = uses.iter().map(|u| u.symbol).collect();
     if wanted.is_empty() {
         return;
     }
-    let targets = c_linkage_functions(by_file_idx.graph, facts, by_name, &wanted);
-    for f in facts {
-        for l in &f.symbol_lookups {
-            let Some(functions) = targets.get(l.name.as_str()) else {
-                continue;
+    let graph = by_file_idx.graph;
+    let targets = c_linkage_functions(graph, facts, by_name, &wanted);
+    let paths: HashMap<cgg_core::FileId, &std::path::Path> =
+        facts.iter().map(|f| (f.file, f.path.as_path())).collect();
+    let bound = match fanout_cap {
+        0 => 0,
+        cap => cap.max(SYMBOL_FANOUT_CAP),
+    };
+    let mut drawn: HashSet<(CallableId, CallableId)> = HashSet::new();
+    for u in &uses {
+        let Some(functions) = targets.get(u.symbol) else {
+            continue;
+        };
+        if cgg_core::stdlib::is_system_library(u.library) {
+            continue;
+        }
+        let path = |id: &CallableId| {
+            let c = graph.callables.get(id)?;
+            paths.get(&c.file).copied()
+        };
+        let mut found: Vec<CallableId> = functions
+            .defined
+            .iter()
+            .copied()
+            .filter(|id| Some(*id) != u.src)
+            .filter(|id| {
+                !u.rust_abi
+                    || graph
+                        .callables
+                        .get(id)
+                        .is_some_and(|c| c.language == "rust")
+            })
+            .collect();
+        let sole = functions.defined.len() == 1;
+        let stem = cgg_core::stdlib::library_stem(u.library);
+        let of_library: Vec<CallableId> = found
+            .iter()
+            .copied()
+            .filter(|id| path(id).is_some_and(|p| names_library(p, &stem)))
+            .collect();
+        if !of_library.is_empty() {
+            found = of_library;
+        } else if is_c_library_name(u.symbol) {
+            // `malloc` is the C library's, whatever else defines one.
+            continue;
+        } else if u.declared {
+            let near = |id: &CallableId| {
+                path(id).map_or(0, |p| {
+                    let own = u
+                        .file
+                        .path
+                        .parent()
+                        .into_iter()
+                        .flat_map(|p| p.components());
+                    own.zip(p.components()).take_while(|(a, b)| a == b).count()
+                })
             };
-            let found = &functions.defined;
-            let mut used = functions.declared.clone();
-            let src = enclosing_callable(by_file_idx, f, l.site_byte);
-            let too_many = found.len() > fanout_cap.max(1);
-            if too_many {
-                out.unresolved.push(AuditUnresolvedCall::new(
-                    src,
-                    f.file,
-                    l.site_line,
-                    l.site_byte,
-                    l.name.clone(),
-                    String::new(),
-                    UnresolvedReason::FanoutCapExceeded {
-                        candidates: found.len() as u32,
-                    },
-                ));
-            }
-            match src.filter(|_| !too_many) {
-                Some(src) => {
-                    for &dst in found {
-                        if dst != src && seen.insert((src, dst, l.site_byte)) {
-                            out.edges.push(CallEdge {
-                                src,
-                                dst,
-                                site_line: l.site_line,
-                                site_byte: l.site_byte,
-                                confidence: Confidence::Medium,
-                                via: Via::Ffi("dynamic-symbol".into()),
-                                resolver: ResolverId::new("ffi-linker"),
-                                weight: 1,
-                                uncertain: Some(Uncertainty::NameOnly),
-                            });
-                        }
+            let nearest = found.iter().map(near).max().unwrap_or(0);
+            found.retain(|id| near(id) == nearest);
+        }
+        let certain = u.linked
+            && sole
+            && (stem.is_empty()
+                || found
+                    .iter()
+                    .all(|id| path(id).is_some_and(|p| names_library(p, &stem))))
+            && found.iter().all(|&id| same_parameters(graph, u, id));
+        let mut used = functions.declared.clone();
+        let too_many = found.len() > bound && !certain;
+        if too_many {
+            out.unresolved.push(AuditUnresolvedCall::new(
+                u.src,
+                u.file.file,
+                u.site_line,
+                u.site_byte,
+                u.symbol.to_string(),
+                String::new(),
+                UnresolvedReason::FanoutCapExceeded {
+                    candidates: found.len() as u32,
+                },
+            ));
+        }
+        match u.src.filter(|_| !too_many) {
+            Some(src) => {
+                let several = found.len() > 1;
+                for dst in found {
+                    let first = drawn.insert((src, dst));
+                    if (u.through && !first) || !seen.insert((src, dst, u.site_byte)) {
+                        continue;
                     }
+                    let (confidence, uncertain) = if certain {
+                        (Confidence::High, None)
+                    } else if several && u.declared {
+                        (Confidence::Medium, Some(Uncertainty::Candidates))
+                    } else {
+                        (Confidence::Medium, Some(Uncertainty::NameOnly))
+                    };
+                    out.edges.push(CallEdge {
+                        src,
+                        dst,
+                        site_line: u.site_line,
+                        site_byte: u.site_byte,
+                        confidence,
+                        via: Via::Ffi(u.family.into()),
+                        resolver: ResolverId::new("ffi-linker"),
+                        weight: 1,
+                        uncertain,
+                    });
                 }
-                None => used.extend(found),
             }
-            // No edge to draw, but each is used all the same: a prototype
-            // is the function its header declares, not another.
-            if !used.is_empty() {
-                out.top_level.push(crate::factories::TopLevelBinding {
-                    file: f.file,
-                    site_byte: l.site_byte,
-                    site_line: l.site_line,
-                    name: l.name.clone(),
-                    targets: used,
-                    confidence: Confidence::Medium,
-                    bound: true,
-                    exclusive: true,
+            None => used.extend(found),
+        }
+        // No edge to draw, but each is used all the same: a prototype
+        // is the function its header declares, not another.
+        if !used.is_empty() {
+            out.top_level.push(crate::factories::TopLevelBinding {
+                file: u.file.file,
+                site_byte: u.site_byte,
+                site_line: u.site_line,
+                name: u.symbol.to_string(),
+                targets: used,
+                confidence: Confidence::Medium,
+                bound: true,
+                exclusive: true,
+            });
+        }
+    }
+}
+
+/// Every use the files record, in their order.
+fn symbol_uses<'a>(
+    by_file_idx: &CallablesByFile<'_>,
+    facts: &'a [FileFacts],
+) -> Vec<SymbolUse<'a>> {
+    let mut uses = Vec::new();
+    for f in facts {
+        if !f.foreign_decls.is_empty() {
+            let at: HashMap<u32, &CallableNode> = by_file_idx
+                .by_file
+                .get(&f.file)
+                .into_iter()
+                .flatten()
+                .map(|&c| (c.start_byte, c))
+                .collect();
+            for d in &f.foreign_decls {
+                let Some(c) = at.get(&d.start_byte) else {
+                    continue;
+                };
+                uses.push(SymbolUse {
+                    src: Some(c.id),
+                    file: f,
+                    site_line: c.start_line,
+                    site_byte: d.start_byte,
+                    symbol: &d.symbol,
+                    library: named_library(&d.library),
+                    linked: !d.loaded,
+                    declared: true,
+                    rust_abi: d.rust_abi,
+                    through: false,
+                    family: if d.loaded { "pinvoke" } else { "c-abi" },
                 });
             }
         }
+        for l in &f.symbol_lookups {
+            uses.push(SymbolUse {
+                src: enclosing_callable(by_file_idx, f, l.site_byte),
+                file: f,
+                site_line: l.site_line,
+                site_byte: l.site_byte,
+                symbol: &l.name,
+                library: named_library(&l.library),
+                linked: l.linked,
+                declared: l.linked,
+                rust_abi: false,
+                through: l.through,
+                family: if l.linked { "cgo" } else { "dynamic-symbol" },
+            });
+        }
+    }
+    uses
+}
+
+/// A library as the source names it, or nothing for a placeholder
+/// (`<dynamic>`, `<self>`).
+fn named_library(library: &str) -> &str {
+    if library.starts_with('<') {
+        ""
+    } else {
+        library
+    }
+}
+
+/// Whether a directory or the file itself carries the library's name: the
+/// evidence that the definition is that library's.
+fn names_library(path: &std::path::Path, stem: &str) -> bool {
+    !stem.is_empty()
+        && path.components().any(|c| {
+            let c = c.as_os_str().to_string_lossy();
+            cgg_core::stdlib::library_stem(&c) == stem
+        })
+}
+
+/// Whether the C library or the operating system provides a function of
+/// this name.
+fn is_c_library_name(name: &str) -> bool {
+    cgg_core::stdlib::SYSTEM_APIS.contains(&name)
+        || cgg_core::stdlib::stdlib_names("c").is_some_and(|s| s.contains(name))
+}
+
+/// Whether a declaration and the definition take as many parameters. A
+/// cgo call declares none.
+fn same_parameters(graph: &Graph, u: &SymbolUse<'_>, dst: CallableId) -> bool {
+    if u.family == "cgo" {
+        return true;
+    }
+    let count = |id: CallableId| {
+        let c = graph.callables.get(&id)?;
+        let sig = c.signature_hint.as_str();
+        let n = crate::type_hints::declared_param_count(sig)?;
+        // C writes no parameter as `(void)`.
+        let none = n == 1
+            && sig
+                .rsplit_once('(')
+                .is_some_and(|(_, r)| r.trim_start().starts_with("void)"));
+        Some(if none { 0 } else { n })
+    };
+    match (u.src.and_then(count), count(dst)) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
     }
 }
 

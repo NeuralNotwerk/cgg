@@ -1629,6 +1629,12 @@ impl<'a> Walker<'a> {
             "function_signature_item" => {
                 let recorded = self.facts.definitions.len();
                 self.record_function(node, /* sig only */ false);
+                if self.facts.definitions.len() > recorded
+                    && let Some(decl) =
+                        super::rust_symbols::foreign_decl(node, self.source)
+                {
+                    self.facts.foreign_decls.push(decl);
+                }
                 // A trait method without a default body is a declaration
                 // its impls provide; an `extern` block's is not.
                 let in_trait = matches!(self.scope.last(), Some(ScopeSegment::Trait(_)));
