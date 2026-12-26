@@ -1603,6 +1603,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     all_facts
         .par_iter_mut()
         .for_each(cgg_resolve::swift_modules::settle_value_calls);
+    {
+        let _s = cgg_core::profile::span("resolve::member-values");
+        cgg_resolve::member_values::settle(&mut all_facts);
+    }
     // Calls through a TypeScript `namespace`, read by scope as written:
     // before propagation rewrites receivers to their types.
     {

@@ -513,9 +513,18 @@ impl<'a> Walker<'a> {
                         line: (node.start_position().row as u32) + 1,
                     });
                 }
-                self.bases.push(bases);
                 if !name.is_empty() {
                     self.scope.push(Scope::Type(name));
+                    let owner: Vec<&str> = self.scope.iter().map(|s| s.name()).collect();
+                    crate::member_values::record(
+                        "csharp",
+                        node,
+                        self.source,
+                        owner.join("."),
+                        &bases,
+                        self.facts,
+                    );
+                    self.bases.push(bases);
                     let first_def = self.facts.definitions.len();
                     self.walk_children(node);
                     if let Some(body) = node.child_by_field_name("body") {
@@ -560,10 +569,14 @@ impl<'a> Walker<'a> {
                     self.record_member_fields(node, first_def);
                     self.scope.pop();
                 } else {
+                    self.bases.push(bases);
                     self.walk_children(node);
                 }
                 self.bases.pop();
                 return;
+            }
+            "delegate_declaration" => {
+                crate::member_values::record_delegate(node, self.source, self.facts);
             }
             "method_declaration" | "local_function_statement" => {
                 let from = self.facts.definitions.len();

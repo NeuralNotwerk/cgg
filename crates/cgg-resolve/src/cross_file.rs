@@ -4898,8 +4898,9 @@ pub fn resolve(
 
                 // Go: a call of a struct field (`s.hook()`) runs whatever
                 // function the field holds, no method of the name. Nor does
-                // a Swift `hook?()`.
-                if matches!(lang.as_str(), "go" | "swift")
+                // a Swift `hook?()`, or a bare call the nearest declaration
+                // of whose name is a field (`member_values`).
+                if matches!(lang.as_str(), "go" | "swift" | "csharp" | "dart" | "groovy")
                     && facts.ns_calls.get(&ri).is_some_and(|c| c.defs.is_empty())
                 {
                     if by_simple

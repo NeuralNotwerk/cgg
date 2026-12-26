@@ -47,6 +47,7 @@ pub mod keyed_objects;
 pub mod locals;
 pub mod lombok;
 pub mod member_aliases;
+pub mod member_values;
 pub mod notebook;
 pub mod parser;
 pub mod plugins;

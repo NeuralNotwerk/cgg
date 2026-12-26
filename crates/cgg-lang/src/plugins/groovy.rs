@@ -338,6 +338,14 @@ impl<'a> GroovyWalker<'a> {
                     // A class with no member carries its bases nowhere else.
                     let path = self.scope.join(".");
                     super::record_class_bases(self.facts, node, &path, &class_bases);
+                    crate::member_values::record(
+                        "groovy",
+                        node,
+                        self.source,
+                        path,
+                        &class_bases,
+                        self.facts,
+                    );
                 }
                 if named {
                     self.facts.classes.push(cgg_core::ClassDecl {
