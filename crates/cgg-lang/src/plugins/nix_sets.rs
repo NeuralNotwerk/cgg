@@ -361,7 +361,8 @@ impl<'a> Reader<'a> {
     /// The value of `e`; `def` is the definition `e` is the value of.
     fn value(&mut self, e: Node, def: Option<u32>) -> u32 {
         match e.kind() {
-            "comment" => OTHER,
+            "comment" | "string_fragment" | "escape_sequence" | "dollar_escape"
+            | "path_fragment" | "identifier" => OTHER,
             "parenthesized_expression" => self.field(e, "expression", def),
             "variable_expression" => {
                 let name = self.text(e);

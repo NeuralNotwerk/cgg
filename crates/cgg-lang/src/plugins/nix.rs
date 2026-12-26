@@ -48,8 +48,7 @@ impl LanguagePlugin for NixPlugin {
             calls: HashMap::new(),
             exposed: HashSet::new(),
         };
-        w.collect_import_aliases(tree.root_node());
-        w.collect_exposed(tree.root_node());
+        w.collect_names(tree.root_node());
         let file_def = w.record_file(tree.root_node(), path);
         w.walk(tree.root_node());
         let calls = w.calls;
@@ -100,7 +99,8 @@ struct NixWalker<'a> {
     import_aliases: Vec<(String, Option<String>)>,
     /// The site byte of each recorded call, by its callee node.
     calls: HashMap<usize, u32>,
-    /// The names some set of the file takes with `inherit x;`.
+    /// The names some set of the file takes with `inherit x;`: a `let`
+    /// function of that name is an attribute as well.
     exposed: HashSet<&'a str>,
 }
 
@@ -167,45 +167,53 @@ impl<'a> NixWalker<'a> {
         None
     }
 
-    fn collect_import_aliases(&mut self, root: Node) {
-        let mut stack = vec![root];
-        let mut found: Vec<(String, Option<String>)> = Vec::new();
-        while let Some(n) = stack.pop() {
-            if n.kind() == "binding"
-                && let (Some(path), Some(value)) = (
-                    n.child_by_field_name("attrpath"),
-                    n.child_by_field_name("expression"),
-                )
-                && let Some(target) = self.imported_path(value)
-            {
-                let name = self.text(path).to_string();
-                match found.iter_mut().find(|(k, _)| *k == name) {
-                    Some((_, p)) if p.as_deref() != Some(target.as_str()) => *p = None,
-                    Some(_) => {}
-                    None => found.push((name, Some(target))),
+    /// Reads, ahead of the walk, [`Self::import_aliases`] and
+    /// [`Self::exposed`].
+    fn collect_names(&mut self, root: Node) {
+        let mut aliases: Vec<(String, Option<String>)> = Vec::new();
+        let mut cursor = root.walk();
+        // The kinds of the nodes around the current one.
+        let mut around: Vec<&str> = Vec::new();
+        loop {
+            let n = cursor.node();
+            match n.kind() {
+                "binding" => {
+                    if let (Some(path), Some(value)) = (
+                        n.child_by_field_name("attrpath"),
+                        n.child_by_field_name("expression"),
+                    ) && let Some(target) = self.imported_path(value)
+                    {
+                        let name = self.text(path).to_string();
+                        match aliases.iter_mut().find(|(k, _)| *k == name) {
+                            Some((_, p)) if p.as_deref() != Some(target.as_str()) => {
+                                *p = None
+                            }
+                            Some(_) => {}
+                            None => aliases.push((name, Some(target))),
+                        }
+                    }
                 }
-            }
-            let mut c = n.walk();
-            stack.extend(n.named_children(&mut c));
-        }
-        self.import_aliases = found;
-    }
-
-    /// The names a set `inherit`s from the scope around it: a `let`
-    /// function of that name is an attribute as well.
-    fn collect_exposed(&mut self, root: Node) {
-        let mut stack = vec![root];
-        while let Some(n) = stack.pop() {
-            if n.kind() == "inherit"
-                && !in_let(n)
-                && let Some(names) = n.child_by_field_name("attrs")
-            {
-                for a in nix_sets::attrs(names) {
-                    self.exposed.insert(nix_sets::attr_name(a, self.source));
+                // Not one of a `let`: it is in a `binding_set`.
+                "inherit" if around.iter().rev().nth(1) != Some(&"let_expression") => {
+                    if let Some(names) = n.child_by_field_name("attrs") {
+                        for a in nix_sets::attrs(names) {
+                            self.exposed.insert(nix_sets::attr_name(a, self.source));
+                        }
+                    }
                 }
+                _ => {}
             }
-            let mut c = n.walk();
-            stack.extend(n.named_children(&mut c));
+            if cursor.goto_first_child() {
+                around.push(n.kind());
+                continue;
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    self.import_aliases = aliases;
+                    return;
+                }
+                around.pop();
+            }
         }
     }
 

@@ -20216,7 +20216,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Nix. Nix code is evaluated by the nix CLI, never called: the entry points are the `outputs = { self, nixpkgs, ... }: ...` lambda of flake.nix, the top-level `{ config, lib, pkgs, ... }: { ... }` lambda of every NixOS/home-manager module named in an `imports = [ ./foo.nix ]` list, overlay lambdas of the form `final: prev: { ... }`, and the package lambdas invoked by `callPackage ./pkg.nix {}`. cgg records a callable only where a binding's right-hand side is a lambda (`foo = args: ...`), so a module file whose entire body is one lambda contributes no callable at all and cannot be reported here; and `callPackage ./p.nix {}` is not the builtin `import`, so it is not recorded as an import either. Read flake.nix's outputs and each module's imports list by hand.",
+        gap: "cgg has no entry rules for Nix. Nix code is evaluated by the nix CLI, never called: the entry points are the `outputs = { self, nixpkgs, ... }: ...` lambda of flake.nix and every module, package and overlay file a configuration names. A file whose own expression is a function is a callable named after the file (`vim.nix`, `git/default.nix`), reached by an edge from what loads it by a literal path (`import ./m.nix`, `callPackage ./p.nix {}`, `imports = [ ./foo.nix ]`); a path built at run time (`./. + \"/${name}\"`, a readDir) draws none. Option hooks the module system calls (`apply`, `check`, `merge`) and flake outputs are not enumerated. Read flake.nix's outputs by hand.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },

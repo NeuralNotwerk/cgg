@@ -579,7 +579,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | F# | `open` (scoped, last one wins, `[<AutoOpen>]`), `A.B.f` paths, `module X = A.B` abbreviations | — | let bindings (`let f = fun …` too), members of every kind of type, abstract slots; `x \|> f` is a call | `.fs` `.fsi` `.fsx` |
 | Starlark | load("//path:f.bzl", …) | — | def/call/attribute; Bazel/Buck/Pants | `.bzl` `.star` `.bazel`, `BUILD`, `BUILD.bazel`, `WORKSPACE`, `BUCK` |
 | CMake | include(), add_subdirectory() | — | function()/macro()/normal commands | `.cmake`, `CMakeLists.txt` |
-| Nix | import &lt;path&gt; | — | function-valued bindings, apply expressions | `.nix` |
+| Nix | `import`, `callPackage` and `imports`/`modules` paths, `with`/`inherit` of an import | — | function-valued bindings; a file that is a function (module, package, overlay) is a callable named after it (`vim.nix`, `git/default.nix`) | `.nix` |
 | Verilog / SV | — | — | Modules, tasks, functions; module instantiation as edges. Task/function *calls* are not captured, so `` `include `` yields no edges | `.v` `.vh` `.sv` `.svh` |
 | VHDL | library, use clauses | — | Entities, architectures, processes, procedures/functions and their calls, component and entity instantiations; members named by path (`top.rtl`) | `.vhd` `.vhdl` |
 | Assembly | — | — | x86 / ARM / RISC-V / MIPS: labels + `call`/`jmp`/`bl`/`jal` | `.s` `.S` `.asm` |
