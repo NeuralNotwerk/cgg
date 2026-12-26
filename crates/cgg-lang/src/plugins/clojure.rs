@@ -234,15 +234,18 @@ impl<'a> ClojureWalker<'a> {
                     self.extract_namespace(node);
                     return;
                 }
-                let core = self.core_head(node).unwrap_or("").to_string();
-                match core.as_str() {
+                let core = self
+                    .core_head(node)
+                    .and_then(|h| SPECIAL_FORMS.iter().find(|f| **f == h))
+                    .map_or("", |f| *f);
+                match core {
                     "quote" => {
                         self.walk_quoted(node);
                         return;
                     }
                     "in-ns" => self.enter_namespace(node),
                     "require" | "use" | "import" | "require-macros" | "alias" => {
-                        self.record_loaded(node, &core);
+                        self.record_loaded(node, core);
                     }
                     "gen-class" => {
                         let options = forms(node);
@@ -291,7 +294,7 @@ impl<'a> ClojureWalker<'a> {
                     }
                     self.enter_form(node);
                 }
-                match core.as_str() {
+                match core {
                     "case" => self.walk_case(node),
                     "." | ".." => self.walk_members(node),
                     _ => self.walk_children(node),
@@ -354,8 +357,10 @@ impl<'a> ClojureWalker<'a> {
     /// `(case x (a b) (f) :c 1 (g))`: the test constants are data.
     fn walk_case(&mut self, node: Node) {
         let items = forms(node);
+        // `(-> x (case :a (f) (g)))`: the value is threaded in.
+        let first = 2 - usize::from(self.threaded_first(node));
         for (i, n) in items.iter().enumerate() {
-            let constant = i >= 2 && i % 2 == 0 && i + 1 < items.len();
+            let constant = i >= first && (i - first) % 2 == 0 && i + 1 < items.len();
             if !constant {
                 self.walk(*n);
             }
@@ -365,8 +370,9 @@ impl<'a> ClojureWalker<'a> {
     /// `(.. x (getFoo 1) bar)`, `(. x (getFoo 1))`: a list after the
     /// object names a member of it, not a function; its arguments run.
     fn walk_members(&mut self, node: Node) {
+        let first = 2 - usize::from(self.threaded_first(node));
         for (i, n) in forms(node).into_iter().enumerate() {
-            if i < 2 || n.kind() != "list_lit" {
+            if i < first || n.kind() != "list_lit" {
                 self.walk(n);
                 continue;
             }
@@ -409,34 +415,12 @@ impl<'a> ClojureWalker<'a> {
         self.branch = outer;
     }
 
-    /// The operator, when it can be `clojure.core`'s: written bare or
-    /// through that namespace.
     fn core_head(&self, list: Node) -> Option<&str> {
-        let head = *forms(list).first()?;
-        if head.kind() != "sym_lit" {
-            return None;
-        }
-        match self.sym_parts(head) {
-            ("" | "clojure.core" | "cljs.core", name) => Some(name),
-            _ => None,
-        }
+        core_head(list, self.source)
     }
 
-    /// Whether `list` is a step of a thread-first form around it, which
-    /// puts the threaded value before its written arguments.
     fn threaded_first(&self, list: Node) -> bool {
-        let Some(p) = list
-            .parent()
-            .filter(|p| matches!(p.kind(), "list_lit" | "anon_fn_lit"))
-        else {
-            return false;
-        };
-        let at = forms(p).iter().position(|n| n.id() == list.id());
-        match self.core_head(p) {
-            Some("->" | "some->" | "doto") => at.is_some_and(|i| i >= 2),
-            Some("cond->") => at.is_some_and(|i| i >= 3 && i % 2 == 1),
-            _ => false,
-        }
+        threaded_first(list, self.source)
     }
 
     /// The symbols among a form's arguments that the form itself calls: a
@@ -447,8 +431,8 @@ impl<'a> ClojureWalker<'a> {
         let Some(h) = self.core_head(list) else {
             // `((partial f 1) x)`, `(#'f x)`: the operator is an
             // expression naming the function.
-            if let Some(head) = forms(list).first().filter(|h| h.kind() != "sym_lit") {
-                self.fn_expr(*head, &mut out);
+            if let Some(head) = first_form(list).filter(|h| h.kind() != "sym_lit") {
+                self.fn_expr(head, &mut out);
             }
             return out;
         };
@@ -501,6 +485,10 @@ impl<'a> ClojureWalker<'a> {
                             self.fn_expr(*f, out);
                         }
                     }
+                    // `((requiring-resolve 'a.b/f) x)`.
+                    Some("requiring-resolve" | "resolve") => {
+                        out.extend(items.get(1).and_then(|q| self.quoted_var(*q)));
+                    }
                     Some("comp" | "juxt" | "some-fn" | "every-pred") => {
                         for f in &items[1..] {
                             self.fn_expr(*f, out);
@@ -511,6 +499,18 @@ impl<'a> ClojureWalker<'a> {
             }
             _ => {}
         }
+    }
+
+    /// The symbol of `'a.b/f`, which names one var wherever it is written;
+    /// `'f` and `'x/f` are data.
+    fn quoted_var<'n>(&self, q: Node<'n>) -> Option<Node<'n>> {
+        if q.kind() != "quoting_lit" {
+            return None;
+        }
+        forms(q)
+            .into_iter()
+            .next()
+            .filter(|s| s.kind() == "sym_lit" && self.sym_parts(*s).0.contains('.'))
     }
 
     /// What calling a var calls when its value is an expression naming a
@@ -689,7 +689,7 @@ impl<'a> ClojureWalker<'a> {
     }
 
     fn is_ns_form(&self, node: Node) -> bool {
-        if let Some(first) = forms(node).first().copied() {
+        if let Some(first) = first_form(node) {
             self.text(first) == "ns"
         } else {
             false
@@ -697,7 +697,7 @@ impl<'a> ClojureWalker<'a> {
     }
 
     fn is_defn_form(&self, node: Node) -> bool {
-        if let Some(first) = forms(node).first().copied() {
+        if let Some(first) = first_form(node) {
             let text = self.text(first);
             matches!(
                 text,
@@ -1032,6 +1032,12 @@ impl<'a> ClojureWalker<'a> {
     fn method_spec(&self, list: Node) -> Option<MethodSpec> {
         use cgg_core::stdlib as std_t;
         let parent = list.parent().filter(|p| p.kind() == "list_lit")?;
+        let h = self.head_name(parent)?;
+        if !std_t::CLOJURE_PROTOCOL_DECL_FORMS.contains(&h)
+            && !std_t::CLOJURE_METHOD_IMPL_FORMS.contains(&h)
+        {
+            return None;
+        }
         let items = forms(list);
         let name = *items.first().filter(|n| n.kind() == "sym_lit")?;
         let shape = items.get(1).is_some_and(|n| {
@@ -1043,7 +1049,6 @@ impl<'a> ClojureWalker<'a> {
             return None;
         }
         let siblings = forms(parent);
-        let h = self.head_name(parent)?;
         let pos = siblings.iter().position(|n| n.id() == list.id())?;
         let sym = |i: usize| {
             siblings
@@ -1222,7 +1227,7 @@ impl<'a> ClojureWalker<'a> {
         // (func_name ...)
         // `^String (f x)`: the type hint is the form's metadata, not its
         // operator.
-        if let Some(func_node) = forms(node).first().copied()
+        if let Some(func_node) = first_form(node)
             && func_node.kind() == "sym_lit"
         {
             let name = self.push_call(func_node, node);
@@ -1581,6 +1586,20 @@ impl<'a> ClojureWalker<'a> {
     }
 }
 
+/// The forms `ClojureWalker::walk` reads in their own way.
+const SPECIAL_FORMS: &[&str] = &[
+    "quote",
+    "in-ns",
+    "require",
+    "use",
+    "import",
+    "require-macros",
+    "alias",
+    "gen-class",
+    "case",
+    ".",
+    "..",
+];
 /// Marks a test's callable.
 const TEST_ATTR: &str = "test";
 /// `ImportRecord::kind` of a renamed refer: `path` is the var (`a.b/f`),
@@ -1822,6 +1841,50 @@ fn forms(node: Node) -> Vec<Node> {
         .collect()
 }
 
+/// The operator, when it can be `clojure.core`'s: written bare or through
+/// that namespace.
+fn core_head<'s>(list: Node, src: &'s [u8]) -> Option<&'s str> {
+    let head = first_form(list)?;
+    if head.kind() != "sym_lit" {
+        return None;
+    }
+    let text = |n: Node| n.utf8_text(src).unwrap_or("");
+    match head.child_by_field_name("namespace").map(text) {
+        None | Some("clojure.core" | "cljs.core") => {
+            Some(text(head.child_by_field_name("name").unwrap_or(head)))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `list` is a step of a thread-first form around it, which puts
+/// the threaded value before its written arguments.
+fn threaded_first(list: Node, src: &[u8]) -> bool {
+    let Some(p) = list
+        .parent()
+        .filter(|p| matches!(p.kind(), "list_lit" | "anon_fn_lit"))
+    else {
+        return false;
+    };
+    let at = || forms(p).iter().position(|n| n.id() == list.id());
+    match core_head(p, src) {
+        Some("->" | "some->" | "doto") => at().is_some_and(|i| i >= 2),
+        Some("cond->") => at().is_some_and(|i| i >= 3 && i % 2 == 1),
+        _ => false,
+    }
+}
+
+/// The first of [`forms`], without collecting the others.
+fn first_form(node: Node) -> Option<Node> {
+    let mut c = node.walk();
+    node.named_children(&mut c).find(|n| {
+        !matches!(
+            n.kind(),
+            "meta_lit" | "old_meta_lit" | "comment" | "dis_expr"
+        )
+    })
+}
+
 /// A bare symbol names a var of its own namespace or one the `ns` form
 /// refers (`:refer [f]`, `:refer :all`, `:use`); it never reaches
 /// another namespace's function by name, so a bare value reference to
@@ -1883,7 +1946,7 @@ impl ClojureWalker<'_> {
 
     /// `(comment …)` or `(clojure.core/comment …)`.
     fn is_comment_form(&self, list: Node) -> bool {
-        let Some(&head) = forms(list).first() else {
+        let Some(head) = first_form(list) else {
             return false;
         };
         if head.kind() != "sym_lit" {
@@ -1894,7 +1957,7 @@ impl ClojureWalker<'_> {
 
     /// The operator's name, without namespace (`clojure.core/let` is `let`).
     fn head_name(&self, list: Node) -> Option<&str> {
-        let head = *forms(list).first()?;
+        let head = first_form(list)?;
         (head.kind() == "sym_lit").then(|| self.sym_parts(head).1)
     }
 
@@ -1953,6 +2016,17 @@ impl ClojureWalker<'_> {
     fn value_form(&mut self, n: Node) {
         match n.kind() {
             "sym_lit" => self.push_value(n, true),
+            "quoting_lit" => {
+                if let Some(s) = self.quoted_var(n) {
+                    self.push_value(s, false);
+                }
+            }
+            // "`f": the var's full name.
+            "syn_quoting_lit" => {
+                for s in forms(n).into_iter().filter(|s| s.kind() == "sym_lit") {
+                    self.push_value(s, false);
+                }
+            }
             "vec_lit" => {
                 for e in forms(n) {
                     self.value_form(e);
@@ -2304,6 +2378,13 @@ impl<'s> SpanWalk<'s> {
                 let syms = pattern_syms(*fields, self.src);
                 self.bind(&syms, fields.end_byte(), end, start, false);
             }
+        } else if h == "as->" {
+            // `(as-> x name form …)`; `(-> x (as-> name form …))`.
+            let at = 2 - usize::from(threaded_first(list, self.src));
+            if let Some(pat) = items.get(at) {
+                let syms = pattern_syms(*pat, self.src);
+                self.bind(&syms, pat.end_byte(), end, start, false);
+            }
         } else if h == "catch" {
             if let Some(e) = items.get(2).filter(|n| n.kind() == "sym_lit") {
                 self.bind(&[*e], e.end_byte(), end, start, false);
@@ -2400,11 +2481,10 @@ pub(crate) fn pattern_syms<'n>(p: Node<'n>, src: &[u8]) -> Vec<Node<'n>> {
                     match kw {
                         "keys" | "strs" | "syms" => {
                             if let Some(v) = v.filter(|v| v.kind() == "vec_lit") {
-                                out.extend(
-                                    forms(v)
-                                        .into_iter()
-                                        .filter(|s| s.kind() == "sym_lit"),
-                                );
+                                // `{:keys [a :b ::c]}` binds all three.
+                                out.extend(forms(v).into_iter().filter(|s| {
+                                    matches!(s.kind(), "sym_lit" | "kwd_lit")
+                                }));
                             }
                         }
                         "as" => {
@@ -2443,7 +2523,7 @@ fn fn_spec_owner<'n>(list: Node<'n>, src: &[u8]) -> Option<Node<'n>> {
         "list_lit" => p,
         _ => return None,
     };
-    let head = *forms(owner).first()?;
+    let head = first_form(owner)?;
     if head.kind() != "sym_lit" {
         return None;
     }
@@ -2884,7 +2964,6 @@ mod tests {
             "f1",
             "f2",
             "xs",
-            "norm",
             "key-fn",
             "handler",
             "u/hook",
@@ -2896,6 +2975,12 @@ mod tests {
         want.retain(|n| *n != "xs");
         want.sort_unstable();
         assert_eq!(got, want);
+        // A bare threading step is a call.
+        assert!(
+            f.references
+                .iter()
+                .any(|r| r.name == "norm" && !r.value_ref)
+        );
     }
 
     /// Locals bound by `let`, `fn`/`defn` parameters, `loop`, `doseq`,
