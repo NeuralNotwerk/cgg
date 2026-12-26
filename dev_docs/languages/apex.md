@@ -1,5 +1,14 @@
 # apex
 
+> After 0.22.11 (2026-12-26): calls are settled by declared types before
+> linking (`cgg_resolve::apex_types`, facts from `plugins/apex_facts.rs`):
+> overloads of one argument count by argument type, names and types in any
+> case, platform receivers kept out of the tree. Accessors with a body, class
+> and instance initializers are callables, `testMethod` is a test marker, and an
+> Aura `helper.x()` reaches its bundle's helper (`aura_helpers`). Tests:
+> `crates/cgg/tests/apex.rs`. This note supersedes what §02, §03, §05, §06, §09,
+> §11 and §12 below say of these; §16 and the scorecard are updated.
+>
 > After 0.21.0 (2026-12-23): names take their declaration's spelling, so Apex's case-insensitivity no longer loses calls (`plugins::apex::settle_case`); Apex joined Java in the locals table, field and `this.field` typing, return types, inherited bare calls, constructors of other classes, override fan-out and `--dynamic-dispatch`; `global` and `webservice` members read as `public`, a class's member with no modifier as `private`. Tests: `crates/cgg/tests/language_modules.rs`. This note supersedes what §02–§07, §12 and §14 below say of these; §16 and the scorecard are updated.
 >
 > 0.17.1 (`integrate/0171`, 2026-12-08): Apex joined `OVERLOAD_ARITY_LANGS` and `binds_same_name_set`. The Java walker already recorded arity, so a typed call now reaches the whole overload set, narrowed by argument count (§03, §06, §16). Fixture `target/scratch/fx0171docs/apex`: `r2.find(1)` → `Repo.find(Integer)` and `r2.find(1, 2)` → `Repo.find(Integer, Integer)`, each `high`; `docs-fx/c/apex/ov2` (two one-argument overloads) now binds both at `medium` (`overloads`) from another class. Test `apex_typed_receiver_reaches_the_overload_set_by_arity` (`crates/cgg/tests/resolve.rs`).
@@ -298,15 +307,15 @@ Fixture `apex1` and `apex2` with `--dead-code --dead-code-format json`:
 
 ## 16. Known gaps & limitations
 
-1. A parameter whose type is spelled in another case than its class
-   (`void m(util u)`) is not typed (it fans out by name), and a name that several declarations
-   spell differently (`getId`, `getID`) binds only as written.
-2. Overloads with one argument count bind together at medium.
-3. Property accessors are not callables (§02, §12).
-4. `testMethod` is not a test marker (§11); no `test_role`.
-5. No reflection screen (§15) and no stdlib table (§13).
-6. An Aura controller's `helper.x()` can bind a same-named LWC or Apex
-    method by name (§09).
+1. Overloads stay together at `medium` where an argument's type is not known
+   (an sObject field's, an `Object` value's).
+2. A read or write of a property gives no edge, `--property-edges` included.
+3. A receiver of unknown type is still matched by name.
+4. No reflection screen (§15) and no stdlib table (§13): calls on platform
+   values are external, not named.
+5. A statement that begins with `Trigger.` (`Trigger.new.size();`) is a parse
+   error of the grammar; inside another expression it parses.
+6. No `test_role`.
 7. Not fuzzed; LaTeX `.cls` detection not measured on a corpus (§01).
 
 ## Summary scorecard
@@ -314,16 +323,16 @@ Fixture `apex1` and `apex2` with `--dead-code --dead-code-format json`:
 | section | support | note |
 | --- | --- | --- |
 | 01. Detection & parsing | full | `.cls` (LaTeX sniffed out), `.trigger`; sfapex 3.0.2 |
-| 02. Callables extracted | partial | methods, constructors, nested classes, triggers, attributes; no property accessors |
-| 03. Call-site forms | partial | bare, `this.`, static, `super`, delegation, constructions and construction receivers; arity; case-insensitive; no value refs |
+| 02. Callables extracted | full | methods, constructors, nested classes, triggers, attributes, accessors with a body, initializers |
+| 03. Call-site forms | partial | bare, `this.`, static, `super`, delegation, constructions and construction receivers; arity and argument types; case-insensitive; no value refs |
 | 04. Imports & module resolution | n/a | no imports in Apex; global owner-name binding |
-| 05. Type inference & receiver typing | full | typed locals, parameters, fields, `this.field`, casts, return types |
-| 06. Inheritance, dispatch & overloading | full | `super`, inherited members, overrides, interface dispatch (`--dynamic-dispatch`); overloads of one count bind together |
+| 05. Type inference & receiver typing | full | typed locals, parameters, fields, casts, return types, collection elements, SOQL |
+| 06. Inheritance, dispatch & overloading | full | `super`, inherited members, overrides, interface dispatch (`--dynamic-dispatch`); overloads by argument type |
 | 07. Scoping & shadowing | full | locals table; a local or parameter hides a class of its name |
 | 08. Macros, preprocessor & codegen | n/a | none in the language |
-| 09. FFI & cross-language links | full | Visualforce, Aura (`aura-apex`), LWC (`lwc-apex`, `lwc-wire`) |
+| 09. FFI & cross-language links | full | Visualforce, Aura (`aura-apex`, bundle helpers), LWC (`lwc-apex`, `lwc-wire`) |
 | 10. Frameworks & entry points | full | 8 rules, all verified in a fixture |
-| 11. Test harness entries | partial | `@IsTest`/`@TestSetup`; no `testMethod`, no `test_role` |
+| 11. Test harness entries | partial | `@IsTest`/`@TestSetup`/`testMethod`; no `test_role` |
 | 12. Dead-code analysis | partial | analyzable, medium findings; no value refs or reflection screen |
 | 13. Builtins & stdlib tables | none | no Apex table; platform calls are external |
 | 14. Confidence & certainty | full | high only on structural paths; fan-out medium |

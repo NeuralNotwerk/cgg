@@ -24,12 +24,15 @@ use cgg_core::ids::FileId;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 
+/// What is settled about one file's calls, by reference index.
+type Answers = Vec<(usize, Answer)>;
+
 /// Settles the calls of every Apex file. A no-op without one.
 pub fn settle(facts: &mut [FileFacts], fanout_cap: usize) {
     if !facts.iter().any(|f| f.apex.is_some()) {
         return;
     }
-    let (answers, spelled): (Vec<(usize, Vec<(usize, Answer)>)>, _) = {
+    let (answers, spelled): (Vec<(usize, Answers)>, _) = {
         let world = World::build(facts, fanout_cap);
         let answers = world
             .files
@@ -358,6 +361,14 @@ impl<'a> World<'a> {
         (Ty::Platform(name.to_string(), args), doubt)
     }
 
+    /// Whether a type's path starts at a name no class of the tree has.
+    fn through_namespace(&self, file: usize, class: Option<usize>, t: &ApexType) -> bool {
+        t.name.split_once('.').is_some_and(|(head, _)| {
+            self.type_named(file, class, &head.to_ascii_lowercase())
+                .is_none()
+        })
+    }
+
     /// The class of the tree a path in lower case names; [`Ty::Unknown`]
     /// where one may be meant that cannot be told, `None` for a type of
     /// the platform.
@@ -533,7 +544,7 @@ impl<'w, 'a> Eval<'w, 'a> {
         }
     }
 
-    fn run(mut self, facts: &FileFacts) -> Vec<(usize, Answer)> {
+    fn run(mut self, facts: &FileFacts) -> Answers {
         let mut out = Vec::new();
         let mut at: HashMap<(u32, String), VecDeque<usize>> = HashMap::new();
         for (ri, r) in facts.references.iter().enumerate() {
@@ -641,7 +652,13 @@ impl<'w, 'a> Eval<'w, 'a> {
             }
             ApexExpr::New(t, args) => {
                 let (ty, doubt) = self.w.resolve(self.file, here, t);
-                self.construct(i, &ty, doubt, args, None);
+                // `new ns.C()`: more often a managed package's class than
+                // the tree's own under its namespace.
+                if !(matches!(ty, Ty::Class(_))
+                    && self.w.through_namespace(self.file, here, t))
+                {
+                    self.construct(i, &ty, doubt, args, None);
+                }
                 (ty, doubt)
             }
             ApexExpr::Index(on) => {

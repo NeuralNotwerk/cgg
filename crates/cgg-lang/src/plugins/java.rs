@@ -292,7 +292,6 @@ impl<'a> JavaWalker<'a> {
                 self.walk_children(node);
                 return;
             }
-            // `this(…)` / `super(…)` as a constructor's first statement.
             // Apex `Integer size { get { … } set { … } }`: code of its own.
             // One without a body (`get;`) holds none.
             "accessor_declaration" if node.child_by_field_name("body").is_some() => {
@@ -300,6 +299,7 @@ impl<'a> JavaWalker<'a> {
                 self.walk_children(node);
                 return;
             }
+            // `this(…)` / `super(…)` as a constructor's first statement.
             "explicit_constructor_invocation" => {
                 self.record_constructor_delegation(node);
                 self.walk_children(node);

@@ -667,3 +667,68 @@ fn aura_helpers_are_their_bundles() {
     reaches(&got, "FarController.js:3", &["load:4 high"]);
     reaches(&got, "FarController.js:4", &[]);
 }
+
+#[test]
+fn dead_code_follows_interfaces_in_any_case() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "classes/lib_ISend.cls",
+        "public interface lib_ISend {\n  void send(String s);\n}\n",
+    );
+    write(
+        tmp.path(),
+        "classes/lib_Mail.cls",
+        "public class lib_Mail implements LIB_isend, Comparable {\n\
+         \x20 public void SEND(String s) { }\n\
+         \x20 public Integer compareTo(Object o) { return 0; }\n\
+         \x20 private void compare(Object o) { }\n\
+         \x20 public Integer level { get { return 1; } }\n\
+         \x20 public Integer spare { get { return 2; } }\n}\n",
+    );
+    write(
+        tmp.path(),
+        "classes/Run.cls",
+        "public class Run {\n\
+         \x20 @InvocableMethod\n  public static void go(List<String> l) {\n\
+         \x20   lib_ISend s = Make.one();\n    s.send('x');\n\
+         \x20   page.bind('level');\n  }\n}\n",
+    );
+    let found = dead(tmp.path());
+    assert!(!found.iter().any(|n| n.contains("SEND")), "{found:?}");
+    assert!(!found.iter().any(|n| n.contains("compareTo")), "{found:?}");
+    assert!(found.iter().any(|n| n.ends_with(".compare")), "{found:?}");
+    // A name in a string may bind the property.
+    assert!(!found.iter().any(|n| n.contains("level")), "{found:?}");
+    assert!(found.iter().any(|n| n.contains("spare")), "{found:?}");
+}
+
+/// `--fanout-cap 0` never guesses: the implementers of a platform
+/// interface are a guess.
+#[test]
+fn a_platform_interface_reaches_no_implementer_at_cap_zero() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "classes/Job.cls",
+        "public class Job implements Callable {\n\
+         \x20 public Object call(String a, Map<String, Object> m) { return null; }\n}\n",
+    );
+    write(
+        tmp.path(),
+        "classes/Run.cls",
+        "public class Run {\n  void go(Callable c) { c.call('x', null); }\n}\n",
+    );
+    let edges = |cap: &str| {
+        let out = Command::cargo_bin("cgg")
+            .unwrap()
+            .args(["-t", "json", "--fanout-cap", cap])
+            .arg(tmp.path())
+            .output()
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["edges"].as_array().unwrap().len()
+    };
+    assert_eq!(edges("0"), 0);
+    assert_eq!(edges("8"), 1);
+}

@@ -714,7 +714,7 @@ pub(crate) fn type_stem(name: &str) -> &str {
     s.rsplit(['.', ':', '\\']).next().unwrap_or(s)
 }
 
-/// An Apex class is as often `fflib_Match` as `Match`, and its records name
+/// An Apex class is as often `lib_Match` as `Match`, and its records name
 /// nothing but types.
 pub(crate) fn looks_like_type(language: &str, name: &str) -> bool {
     cgg_core::looks_like_type_name(name) || language == "apex" && !name.is_empty()

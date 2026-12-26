@@ -378,6 +378,30 @@ export default class C extends LightningElement {\n\
     }
 
     #[test]
+    fn visualforce_names_and_what_a_page_writes_back() {
+        let m = read(
+            Path::new("pages/P.page"),
+            b"<apex:page controller=\"C\"><apex:inputText value=\"{!size}\"/>\
+              <apex:outputText value=\"{!label}\" rendered=\"{!row.isOpen}\"/>\
+              <apex:param assignTo=\"{!chosen}\" value=\"{!row.id}\"/></apex:page>",
+        )
+        .unwrap();
+        assert_eq!(m.assigned, ["size", "chosen"]);
+        assert_eq!(m.names, ["chosen", "id", "isopen", "label", "row", "size"]);
+        assert_eq!(m.extends, None);
+    }
+
+    #[test]
+    fn an_aura_component_names_the_one_it_extends() {
+        let read = |src: &[u8]| read(Path::new("aura/A/A.cmp"), src).unwrap().extends;
+        assert_eq!(
+            read(b"<aura:component extends=\"c:Base\"></aura:component>"),
+            Some("Base".to_string())
+        );
+        assert_eq!(read(b"<aura:component></aura:component>"), None);
+    }
+
+    #[test]
     fn aura_bundle_controller_handlers_and_apex_calls() {
         let m = read(
             Path::new("aura/HH/HH.cmp"),
