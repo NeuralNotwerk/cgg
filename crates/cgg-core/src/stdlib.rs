@@ -6224,6 +6224,101 @@ pub const PROCESS_SYMBOL_HANDLES: &[(&str, &[&str])] = &[
     ("haskell", &["Default", "Next"]),
 ];
 
+/// Libraries of the operating system and of the C and C++ toolchains, as
+/// [`library_stem`] writes them: what one exports is never the tree's own.
+pub const SYSTEM_LIBRARIES: &[&str] = &[
+    "advapi32",
+    "bcrypt",
+    "c",
+    "c++",
+    "cfgmgr32",
+    "comctl32",
+    "comdlg32",
+    "corefoundation",
+    "crypt32",
+    "d3d11",
+    "d3d12",
+    "dbghelp",
+    "dl",
+    "dwmapi",
+    "dxgi",
+    "gcc_s",
+    "gdi32",
+    "gdiplus",
+    "hid",
+    "imm32",
+    "iphlpapi",
+    "kernel32",
+    "kernelbase",
+    "m",
+    "mpr",
+    "msvcrt",
+    "netapi32",
+    "ntdll",
+    "objc",
+    "ole32",
+    "oleaut32",
+    "opengl32",
+    "pdh",
+    "powrprof",
+    "propsys",
+    "psapi",
+    "pthread",
+    "resolv",
+    "rpcrt4",
+    "rt",
+    "secur32",
+    "setupapi",
+    "shcore",
+    "shell32",
+    "shlwapi",
+    "stdc++",
+    "system",
+    "ucrtbase",
+    "user32",
+    "userenv",
+    "util",
+    "uxtheme",
+    "wininet",
+    "winhttp",
+    "winmm",
+    "winspool",
+    "ws2_32",
+    "wtsapi32",
+];
+
+/// A library's name without its directory, `lib` prefix, extension and
+/// version, in lower case: `./libFoo.so.6` is `foo`.
+pub fn library_stem(library: &str) -> String {
+    let file = library.rsplit(['/', '\\']).next().unwrap_or(library);
+    let file = file.to_ascii_lowercase();
+    let stem = file.split('.').next().unwrap_or("");
+    stem.strip_prefix("lib").unwrap_or(stem).to_string()
+}
+
+/// Whether the C library or the operating system provides a function of this
+/// name: the names glibc and its libm export, and [`SYSTEM_APIS`]. Wider than
+/// [`stdlib_names`], which decides what a C call is.
+pub fn is_c_library_symbol(name: &str) -> bool {
+    static NAMES: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    NAMES
+        .get_or_init(|| {
+            let mut names = parse(include_str!("stdlib/c_library_symbols.txt"));
+            names.extend(parse(C));
+            names.extend(SYSTEM_APIS);
+            names
+        })
+        .contains(name)
+}
+
+/// Whether the operating system or the toolchain provides a library.
+pub fn is_system_library(library: &str) -> bool {
+    let stem = library_stem(library);
+    library.starts_with("/System/")
+        || stem.starts_with("api-ms-win-")
+        || SYSTEM_LIBRARIES.contains(&stem.as_str())
+}
+
 /// Python `ctypes` loader objects whose attributes are libraries
 /// (`ctypes.windll.user32` is `user32.dll`; `cdll.msvcrt`).
 pub const PY_CTYPES_LOADER_ATTRS: &[&str] = &["windll", "cdll", "oledll", "pydll"];

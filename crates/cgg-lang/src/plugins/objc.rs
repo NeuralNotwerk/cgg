@@ -83,6 +83,7 @@ impl LanguagePlugin for ObjcPlugin {
             facts.type_names = got.types;
         }
         super::preproc::mark(tree.root_node(), source, &mut facts);
+        super::c_linkage::record(source, &mut facts);
         facts
     }
 }

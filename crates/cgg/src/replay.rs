@@ -175,6 +175,7 @@ pub fn replay(opts: &RunOptions) -> Result<RunOutcome> {
         .unwrap_or(&graph.metrics)
         .clone();
 
+    let total_callables = graph.callables.len();
     let (graph, query_stats, path_stats) = if opts.path_query() {
         let graph = query::apply_exclusions(
             &graph,
@@ -221,6 +222,7 @@ pub fn replay(opts: &RunOptions) -> Result<RunOutcome> {
             opts.max_paths, query_stats.paths_emitted,
         )));
     }
+    let selected = graph.callables.len();
     let mut graph = query::apply_exclusions(
         &graph,
         &opts.exclude_partial,
@@ -228,6 +230,16 @@ pub fn replay(opts: &RunOptions) -> Result<RunOutcome> {
         &opts.exclude_regex,
     )
     .map_err(|e| anyhow::anyhow!(e))?;
+    // Kept under `-q`, as a path query's "no path" is: an empty graph reads
+    // like a tree that holds nothing.
+    if !opts.path_query()
+        && let Some(note) = query::nothing_selected_note(
+            opts,
+            (total_callables, selected, graph.callables.len()),
+        )
+    {
+        transcript.push(Emission::always(note));
+    }
     crate::query_metrics(&mut graph);
 
     // Rollup levels below `file` key on a path *relative to the analysis

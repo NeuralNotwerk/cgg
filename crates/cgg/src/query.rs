@@ -343,6 +343,41 @@ pub fn path_note(stats: &PathStats, from: &str, to: &str) -> String {
     note
 }
 
+/// The line saying that `--filter` or the exclusions left no callable of a
+/// graph that had some; `None` when any is left. `total`, `selected` and
+/// `left` count the callables of the graph, of what the filters kept, and of
+/// what the exclusions kept of that.
+pub(crate) fn nothing_selected_note(
+    opts: &crate::RunOptions,
+    (total, selected, left): (usize, usize, usize),
+) -> Option<String> {
+    let named = |flag: &str, pats: &[String]| {
+        let mut list: Vec<String> =
+            pats.iter().take(3).map(|p| format!("'{p}'")).collect();
+        if pats.len() > 3 {
+            list.push(format!("and {} more", pats.len() - 3));
+        }
+        (!pats.is_empty()).then(|| format!("{flag} {}", list.join(", ")))
+    };
+    if total == 0 || left > 0 {
+        return None;
+    }
+    let what = if selected == 0 {
+        format!("{} matched no callable", named("--filter", &opts.filter)?)
+    } else {
+        let by: Vec<String> = [
+            named("--exclude-partial", &opts.exclude_partial),
+            named("--exclude-glob", &opts.exclude_glob),
+            named("--exclude-regex", &opts.exclude_regex),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        format!("{} removed every callable selected", by.join(", "))
+    };
+    Some(format!("note: {what}; the graph is empty\n"))
+}
+
 /// The callables `pat` selects, in graph order — all of one qualified
 /// name, or an error naming the distinct names it matched.
 fn resolve_endpoint(

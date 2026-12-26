@@ -22,7 +22,7 @@ mod library_handles;
 pub mod spawn;
 
 /// Whether `needle` occurs in `hay`.
-fn memmem(hay: &[u8], needle: &[u8]) -> bool {
+pub(crate) fn memmem(hay: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() {
         return false;
     }
@@ -430,6 +430,93 @@ fn destructured_requires(language: &str, tree: &Tree, src: &[u8]) -> Vec<Externa
         }
     }
     out
+}
+
+/// The calls that load a library, by the table's entry for each.
+fn library_loads(language: &str, tree: &Tree, src: &[u8]) -> Vec<ExternalUse> {
+    let load: Vec<(String, &str)> = externals_table(LIBRARY_LOAD_APIS, language)
+        .iter()
+        .map(|e| (unify(e), *e))
+        .collect();
+    let mut out = Vec::new();
+    if !load
+        .iter()
+        .any(|(u, _)| memmem(src, u.rsplit('.').next().unwrap_or("").as_bytes()))
+    {
+        return out;
+    }
+    let mut cursor = tree.walk();
+    'walk: loop {
+        let n = cursor.node();
+        if is_call(n.kind())
+            && let Some(f) = callee(n)
+        {
+            let args = n
+                .child_by_field_name("arguments")
+                .or_else(|| n.child_by_field_name("args"));
+            let end = args.map_or(f.end_byte(), |a| a.start_byte());
+            let written = src
+                .get(n.start_byte()..end)
+                .and_then(|t| std::str::from_utf8(t).ok())
+                .filter(|t| t.len() <= 200)
+                .map(unify)
+                .unwrap_or_default();
+            let entry = load.iter().find(|(e, _)| {
+                written
+                    .strip_suffix(e.as_str())
+                    .is_some_and(|before| before.is_empty() || before.ends_with('.'))
+            });
+            if let Some((_, form)) = entry {
+                out.push(use_at(
+                    ExternalUseKind::LibraryLoad,
+                    "",
+                    &written,
+                    form,
+                    n.start_position().row as u32 + 1,
+                    n.start_byte() as u32,
+                ));
+            }
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                break 'walk;
+            }
+        }
+    }
+    out
+}
+
+/// The symbols a file uses by name in a library loaded at run time, for the
+/// graph itself: `lib.f()`, `dlsym(h, "f")` and the calls through what a
+/// lookup returned.
+pub(crate) fn library_symbols(
+    language: &str,
+    tree: &Tree,
+    src: &[u8],
+) -> Vec<cgg_core::SymbolLookup> {
+    let loads = library_loads(language, tree, src);
+    let calls = library_handles::library_calls(language, tree, src, &loads, true);
+    // What `RTLD_NEXT` finds is the function this one stands in front of.
+    let next: std::collections::HashSet<String> = calls
+        .iter()
+        .filter(|c| c.call.alias.contains("RTLD_NEXT"))
+        .map(|c| c.call.symbol.clone())
+        .collect();
+    calls
+        .into_iter()
+        .filter(|c| !next.contains(&c.call.symbol))
+        .map(|c| cgg_core::SymbolLookup {
+            name: c.call.symbol,
+            library: c.call.module,
+            site_line: c.call.site_line,
+            site_byte: c.call.site_byte,
+            through: c.through,
+            linked: false,
+        })
+        .collect()
 }
 
 /// Extract process-spawn and library-load uses.

@@ -179,6 +179,32 @@ impl TreeFiles {
         self.dir_roots.iter().any(|r| key.starts_with(r))
     }
 
+    /// The crate directory above a root in no repository whose `Cargo.toml`
+    /// names the crate of the Rust file `path` and is not read for want of
+    /// one. The manifest is looked for, never opened.
+    pub fn crate_not_read(&self, path: &Path) -> Option<PathBuf> {
+        let path = self.key(path);
+        let parent = path.parent()?;
+        if parent
+            .ancestors()
+            .any(|d| self.has_manifest(&d.join("Cargo.toml")))
+            || repository_root(parent).is_some()
+        {
+            return None;
+        }
+        let dir = parent
+            .ancestors()
+            .find(|d| is_regular_file(&d.join("Cargo.toml")))?;
+        // Under a root the walk refused it. Elsewhere it is this crate's
+        // where cargo keeps a crate's sources, and not a stray one.
+        let first = path.strip_prefix(dir).ok()?.components().next()?;
+        (!self.under_a_root(dir)
+            && ["src", "tests", "examples", "benches"]
+                .iter()
+                .any(|s| first.as_os_str() == *s))
+        .then(|| dir.to_path_buf())
+    }
+
     /// Whether `dir` is a Python package: it holds a walked `__init__.py`,
     /// or lies above a root and holds one. The file is never opened.
     pub fn is_python_package(&self, dir: &Path) -> bool {

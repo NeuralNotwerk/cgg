@@ -91,6 +91,7 @@ impl LanguagePlugin for CPlugin {
         if crate::embedded_sql::is_embedded_sql_path(path) {
             crate::embedded_sql::annotate(source, &mut out);
         }
+        super::c_linkage::record(source, &mut out);
         // An Objective-C header's class and protocol relations.
         super::objc::record_header_decls(&mut out, path, source);
         out

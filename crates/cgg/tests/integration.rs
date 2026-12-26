@@ -56,6 +56,7 @@ pub mod detect;
 pub mod detect_prefixes;
 pub mod determinism;
 pub mod dispatch_certainty;
+pub mod dynamic_symbols;
 pub mod eex;
 pub mod elixir_names;
 pub mod entry_scoping;

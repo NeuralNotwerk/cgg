@@ -130,6 +130,7 @@ impl LanguagePlugin for RustPlugin {
         emit_self_field_local_types(&mut facts, &struct_fields);
         anchor_inline_child_paths(&mut facts);
         super::rust_outside::record(tree.root_node(), source, &mut facts);
+        super::rust_symbols::record(tree.root_node(), source, &mut facts);
         facts
             .classes
             .extend(rust_type_links(tree.root_node(), source));
@@ -1628,6 +1629,12 @@ impl<'a> Walker<'a> {
             "function_signature_item" => {
                 let recorded = self.facts.definitions.len();
                 self.record_function(node, /* sig only */ false);
+                if self.facts.definitions.len() > recorded
+                    && let Some(decl) =
+                        super::rust_symbols::foreign_decl(node, self.source)
+                {
+                    self.facts.foreign_decls.push(decl);
+                }
                 // A trait method without a default body is a declaration
                 // its impls provide; an `extern` block's is not.
                 let in_trait = matches!(self.scope.last(), Some(ScopeSegment::Trait(_)));
@@ -5041,7 +5048,7 @@ fn mentions_macro_rules(source: &[u8]) -> bool {
 }
 
 /// Every `macro_rules!` in the file the expander can handle, by name.
-fn collect_macro_defs(
+pub(super) fn collect_macro_defs(
     root: Node,
     source: &[u8],
 ) -> std::collections::HashMap<String, super::rust_macro::MacroDef> {

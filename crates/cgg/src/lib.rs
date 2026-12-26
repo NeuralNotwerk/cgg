@@ -795,6 +795,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                     if lang == "csharp" && cgg_lang::csharp_di::applies(&bytes) {
                         cgg_lang::csharp_di::collect(&out.tree, &bytes, &mut f);
                     }
+                    // Symbols another language defines
+                    // (`cgg_lang::foreign_symbols`).
+                    if cgg_lang::foreign_symbols::applies(lang, &bytes) && not_minified {
+                        let _s = cgg_core::profile::span("side::foreign");
+                        cgg_lang::foreign_symbols::collect(&out.tree, &bytes, &mut f);
+                    }
                     drop(side_channels);
                     f.view_refs.extend(jsp_tags);
                     // Partials a HAML or ERB view renders by name.
@@ -1477,6 +1483,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         }
     }
 
+    if let Some(note) = crate_not_read_note(&tree_files, &all_facts) {
+        transcript.push(Emission::line(note));
+    }
+
     // --- Phase 3: type propagation + intra-file link -----------------------
     let _phase_resolve_intra_file = cgg_core::profile::span("resolve::intra-file");
     // Fortran and CMake names ignore case: linking compares them
@@ -2072,6 +2082,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         }
     }
 
+    // A name read outside every definition that no callable of the run has
+    // is a variable, not a call cgg could not place.
+    let cf_unresolved = without_plain_values(&graph, cf_unresolved);
+
     // Module-scope value references the cross-file pass could not turn
     // into an edge. They are folded into the same bucket intra-file
     // fills so the dead-code name correlation sees them, and into the
@@ -2228,6 +2242,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             rec.unresolved_calls.push(u.clone());
         }
     }
+    top_level.append(&mut ffi_out.top_level);
     metrics.unresolved_calls += ffi_out.unresolved.len() as u64;
     graph.unresolved.extend(ffi_out.unresolved);
 
@@ -2348,6 +2363,15 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             *refs_at.entry((f.file, r.site_byte)).or_default() += 1;
         }
     }
+    // A symbol a macro looks up (`sym!(lib, "f")`) is recorded where the
+    // macro is called: that call's edge does not answer for the symbol.
+    let looked_up: HashSet<(FileId, u32, &str)> = all_facts
+        .iter()
+        .flat_map(|f| {
+            let lookups = f.symbol_lookups.iter();
+            lookups.map(move |l| (f.file, l.site_byte, l.name.as_str()))
+        })
+        .collect();
     let direct_sites: HashSet<(FileId, u32)> = graph
         .edges
         .iter()
@@ -2372,7 +2396,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             names.contains(leaf_of(&key)) || names.contains(key.as_ref())
         }) || paren_less_sites.contains(&(file, byte, name))
             || (refs_at.get(&(file, byte)) == Some(&1)
-                && direct_sites.contains(&(file, byte)))
+                && direct_sites.contains(&(file, byte))
+                && !looked_up.contains(&(file, byte, name)))
     };
 
     let mut removed_per_lang_unresolved: HashMap<String, u64> = HashMap::new();
@@ -3056,6 +3081,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         graph.metrics = m;
     }
 
+    let total_callables = graph.callables.len();
     let (graph, query_stats, path_stats) = {
         let _s = cgg_core::profile::span("post::query");
         if opts.path_query() {
@@ -3131,6 +3157,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             opts.max_paths, query_stats.paths_emitted,
         )));
     }
+    let selected = graph.callables.len();
     let mut graph = query::apply_exclusions(
         &graph,
         &opts.exclude_partial,
@@ -3138,6 +3165,16 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         &opts.exclude_regex,
     )
     .map_err(|e| anyhow::anyhow!(e))?;
+    // Kept under `-q`, as a path query's "no path" is: an empty graph reads
+    // like a tree that holds nothing.
+    if !opts.path_query()
+        && let Some(note) = query::nothing_selected_note(
+            opts,
+            (total_callables, selected, graph.callables.len()),
+        )
+    {
+        transcript.push(Emission::always(note));
+    }
     query_metrics(&mut graph);
 
     // Last transform on the graph, and deliberately last: it composes
@@ -3754,6 +3791,56 @@ fn add_dispatch_fanout(graph: &mut Graph, all_facts: &[FileFacts], dead_mode: bo
             graph.add_edge(e);
         }
     }
+}
+
+/// The line naming the crate directory to scan, when Rust files are named
+/// `crate::…` because the `Cargo.toml` above the scanned root is not read
+/// outside a repository (`cgg src` in an exported tree).
+fn crate_not_read_note(
+    tree_files: &cgg_lang::TreeFiles,
+    all_facts: &[FileFacts],
+) -> Option<String> {
+    let mut seen: HashSet<&Path> = HashSet::new();
+    let dirs: std::collections::BTreeSet<PathBuf> = all_facts
+        .iter()
+        .filter(|f| f.language == "rust")
+        .filter(|f| f.path.parent().is_none_or(|d| seen.insert(d)))
+        .filter_map(|f| tree_files.crate_not_read(&f.path))
+        .collect();
+    let first = cgg_walk::portable_path(dirs.first()?);
+    let first = first.display();
+    let others = match dirs.len() - 1 {
+        0 => String::new(),
+        n => format!(" (and {n} more like it)"),
+    };
+    Some(format!(
+        "note: {first}/Cargo.toml is not read, as no git repository holds it, so \
+         functions are named `crate::…`; scan {first}{others} for the crate's name\n"
+    ))
+}
+
+/// `records` without the values named outside every callable
+/// (`value-ref-no-enclosing`) whose name no callable of the run has. The
+/// others stay: dead code keeps the callables they may name alive.
+fn without_plain_values(
+    graph: &Graph,
+    mut records: Vec<cgg_core::AuditUnresolvedCall>,
+) -> Vec<cgg_core::AuditUnresolvedCall> {
+    let is_value = |u: &cgg_core::AuditUnresolvedCall| {
+        matches!(u.reason, cgg_core::UnresolvedReason::ValueRefNoEnclosing)
+    };
+    if !records.iter().any(is_value) {
+        return records;
+    }
+    // Any language, any case: a language that ignores case, or links to
+    // another's functions, may still mean the callable.
+    let names: HashSet<String> = graph
+        .callables
+        .values()
+        .map(|c| c.simple_name.to_lowercase())
+        .collect();
+    records.retain(|u| !is_value(u) || names.contains(&u.name.to_lowercase()));
+    records
 }
 
 /// The calls outside every callable that a resolver bound, by file, site and

@@ -541,6 +541,16 @@ struct Ctx<'t, 'a> {
     /// The handle the last lookup read, as written (empty for a library
     /// named by a literal).
     last_handle: String,
+    /// A name bound to several libraries (one for each platform) is still
+    /// a library, though not one of them.
+    any_library: bool,
+}
+
+/// A call into a library, and whether it goes through what an earlier
+/// lookup returned.
+pub(super) struct LibraryCall {
+    pub(super) call: ExternalUse,
+    pub(super) through: bool,
 }
 
 impl<'t> Ctx<'t, '_> {
@@ -859,10 +869,19 @@ impl<'t> Ctx<'t, '_> {
                 continue;
             }
             let v = self.value(value, depth + 1)?;
-            match &agreed {
-                None => agreed = Some(v),
-                Some(a) if *a == v => {}
-                Some(_) => return None,
+            match (&mut agreed, v) {
+                (None, v) => agreed = Some(v),
+                (Some(a), v) if *a == v => {}
+                (
+                    Some(Value::Handle { lib, members }),
+                    Value::Handle { members: m, .. },
+                ) if self.any_library && *members == m => lib.clear(),
+                (Some(Value::Symbol { lib, sym }), Value::Symbol { sym: s, .. })
+                    if self.any_library && *sym == s =>
+                {
+                    lib.clear()
+                }
+                _ => return None,
             }
         }
         if !any_before {
@@ -1037,6 +1056,18 @@ pub(super) fn extract(
     src: &[u8],
     uses: &[ExternalUse],
 ) -> Vec<ExternalUse> {
+    let found = library_calls(language, tree, src, uses, false);
+    found.into_iter().map(|c| c.call).collect()
+}
+
+/// [`extract`], each call with how it got its symbol.
+pub(super) fn library_calls(
+    language: &str,
+    tree: &Tree,
+    src: &[u8],
+    uses: &[ExternalUse],
+    any_library: bool,
+) -> Vec<LibraryCall> {
     let lookups: &'static [cgg_core::stdlib::SymbolLookup] = LIBRARY_SYMBOL_LOOKUPS
         .iter()
         .find(|(l, _)| *l == language)
@@ -1092,6 +1123,7 @@ pub(super) fn extract(
         memo: HashMap::new(),
         luajit,
         last_handle: String::new(),
+        any_library,
     };
     // One walk: every binding, and every call.
     let root = tree.root_node();
@@ -1172,9 +1204,9 @@ pub(super) fn extract(
     }
     let mut out = Vec::new();
     for n in calls {
-        if let Some((sym, lib, alias)) = handle_call(&mut ctx, n) {
+        if let Some((sym, lib, alias, through)) = handle_call(&mut ctx, n) {
             let form = clean_callee(ctx.callee_text(n));
-            out.push(ExternalUse {
+            let call = ExternalUse {
                 kind: ExternalUseKind::HandleCall,
                 module: lib,
                 symbol: sym,
@@ -1182,22 +1214,23 @@ pub(super) fn extract(
                 form,
                 site_line: n.start_position().row as u32 + 1,
                 site_byte: n.start_byte() as u32,
-            });
+            };
+            out.push(LibraryCall { call, through });
         }
     }
     out
 }
 
 /// The library symbol a call reaches through a handle: `(symbol,
-/// library, handle as written)`.
+/// library, handle as written, whether an earlier lookup found it)`.
 fn handle_call<'t>(
     ctx: &mut Ctx<'t, '_>,
     n: Node<'t>,
-) -> Option<(String, String, String)> {
+) -> Option<(String, String, String, bool)> {
     // A lookup is itself the exit.
     if let Some(Value::Symbol { lib, sym }) = ctx.lookup_value(n, 0) {
         let alias = std::mem::take(&mut ctx.last_handle);
-        return Some((sym, lib, alias));
+        return Some((sym, lib, alias, false));
     }
     let (recv, name) = call_parts(n)?;
     let name_text = ctx.text(name).trim().to_string();
@@ -1217,7 +1250,7 @@ fn handle_call<'t>(
             first
         };
         if let Some(Value::Symbol { lib, sym }) = ctx.value(target, 0) {
-            return Some((sym, lib, ctx.text(target).to_string()));
+            return Some((sym, lib, ctx.text(target).to_string(), true));
         }
         return None;
     }
@@ -1228,7 +1261,7 @@ fn handle_call<'t>(
             if ctx.invokers.contains(&name_text.as_str())
                 && let Some(Value::Symbol { lib, sym }) = ctx.value(rt, 0)
             {
-                return Some((sym, lib, ctx.text(rt).to_string()));
+                return Some((sym, lib, ctx.text(rt).to_string(), true));
             }
             // Deno: `lib.symbols.f()`.
             let (handle_node, deno) = if matches!(ctx.lang, "javascript" | "typescript")
@@ -1253,7 +1286,7 @@ fn handle_call<'t>(
             {
                 return None;
             }
-            Some((sym, lib, ctx.text(handle_node).to_string()))
+            Some((sym, lib, ctx.text(handle_node).to_string(), false))
         }
         None => {
             // A bare call through a symbol (`cosine(2.0)`, `(*fp)(x)`).
@@ -1267,7 +1300,7 @@ fn handle_call<'t>(
                 return None;
             }
             if let Some(Value::Symbol { lib, sym }) = ctx.value(f, 0) {
-                return Some((sym, lib, t.to_string()));
+                return Some((sym, lib, t.to_string(), true));
             }
             None
         }

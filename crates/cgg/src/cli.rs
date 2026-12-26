@@ -263,6 +263,8 @@ pub struct Cli {
     /// so `0` means "never guess": no duck-typed edge is emitted without
     /// type evidence, and every suppressed guess is audited. Use it when a
     /// false edge costs more than a missing one, e.g. reachability audits.
+    /// A C symbol looked up by its exact name (`dlsym`, `ctypes`) may reach
+    /// 16 definitions, or N if that is more; at 0, none.
     #[arg(
         long = "fanout-cap",
         value_name = "N",

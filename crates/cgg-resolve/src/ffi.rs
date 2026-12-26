@@ -11,6 +11,8 @@
 //! * `napi` — `#[napi]`, `#[module_exports]`
 //! * `jni` — `@JNI`, `native` keyword in Java
 //! * `pinvoke` — `[DllImport]` in C#
+//! * `dynamic-symbol` — a symbol looked up by name in a loaded library
+//!   (Rust `lib.get(b"f")`) → the definitions with C linkage
 //! * `vhdl-foreign` — `attribute foreign` of a VHDL subprogram
 //! * `kv-python` — Kivy `.kv` `on_release: root.foo()` → Python methods
 
@@ -29,6 +31,8 @@ use crate::names::owner_from_qn;
 pub struct FfiOutput {
     pub edges: Vec<CallEdge>,
     pub unresolved: Vec<AuditUnresolvedCall>,
+    /// Functions named outside every callable, which have no edge.
+    pub top_level: Vec<crate::factories::TopLevelBinding>,
 }
 
 /// Detect FFI boundaries and emit cross-language edges.
@@ -222,6 +226,15 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
         &mut out,
     );
 
+    link_symbols(
+        by_file_idx,
+        facts,
+        &by_name,
+        &mut seen_ffi_edges,
+        fanout_cap,
+        &mut out,
+    );
+
     // --- Pass B: existing attribute-driven FFI ---------------------
 
     // For each callable with FFI attributes, find matching call sites
@@ -297,6 +310,394 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
         }
     }
 
+    out
+}
+
+/// Definitions one symbol name may reach. The name is the exact one a linker
+/// or loader looks up, not a method's guessed by its last word, so more are
+/// plausible than `--fanout-cap` allows by default: one in each plugin.
+const SYMBOL_FANOUT_CAP: usize = 16;
+
+/// One use of a C symbol from another language, or by name.
+struct SymbolUse<'a> {
+    src: Option<CallableId>,
+    file: &'a FileFacts,
+    site_line: u32,
+    site_byte: u32,
+    symbol: &'a str,
+    library: &'a str,
+    /// The linker binds it, so the one definition there is is the one.
+    linked: bool,
+    /// A stub or an `extern` item: the nearest of several definitions.
+    declared: bool,
+    rust_abi: bool,
+    /// A call through what a lookup returned.
+    through: bool,
+    /// Looked up in a library, not among the program's own symbols.
+    elsewhere: bool,
+    family: &'static str,
+}
+
+/// Uses of a C symbol that are no call of a name in scope: a foreign
+/// declaration ([`FileFacts::foreign_decls`]) to the definition it stands
+/// for, and a symbol looked up in a library or called through cgo
+/// ([`FileFacts::symbol_lookups`]) from the function that does it.
+///
+/// `high` only where the linker binds a declaration and the run holds one
+/// definition of the symbol that nothing speaks against. Which library a
+/// program loads, the source does not say.
+fn link_symbols(
+    by_file_idx: &CallablesByFile<'_>,
+    facts: &[FileFacts],
+    by_name: &HashMap<&str, Vec<(CallableId, &str)>>,
+    seen: &mut HashSet<(CallableId, CallableId, u32)>,
+    fanout_cap: usize,
+    out: &mut FfiOutput,
+) {
+    let uses = symbol_uses(by_file_idx, facts);
+    let wanted: HashSet<&str> = uses.iter().map(|u| u.symbol).collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let graph = by_file_idx.graph;
+    let targets = c_linkage_functions(graph, facts, by_name, &wanted);
+    let paths: HashMap<cgg_core::FileId, &std::path::Path> =
+        facts.iter().map(|f| (f.file, f.path.as_path())).collect();
+    let bound = match fanout_cap {
+        0 => 0,
+        cap => cap.max(SYMBOL_FANOUT_CAP),
+    };
+    let in_test = |f| graph.files.get(&f).is_some_and(|r| r.test_role.is_some());
+    let mut drawn: HashSet<(CallableId, CallableId)> = HashSet::new();
+    let mut dropped: HashSet<(Option<CallableId>, &str)> = HashSet::new();
+    for u in &uses {
+        let Some(functions) = targets.get(u.symbol) else {
+            continue;
+        };
+        if cgg_core::stdlib::is_system_library(u.library) {
+            continue;
+        }
+        let path = |id: &CallableId| {
+            let c = graph.callables.get(id)?;
+            paths.get(&c.file).copied()
+        };
+        let mut found: Vec<CallableId> = functions
+            .defined
+            .iter()
+            .copied()
+            .filter(|id| Some(*id) != u.src)
+            // A library is loaded for what the program does not hold: a
+            // proxy exports the names it forwards to the real one.
+            .filter(|id| !u.elsewhere || path(id) != Some(u.file.path.as_path()))
+            .filter(|id| {
+                !u.rust_abi
+                    || graph
+                        .callables
+                        .get(id)
+                        .is_some_and(|c| c.language == "rust")
+            })
+            .collect();
+        let sole = functions.defined.len() == 1;
+        let stem = cgg_core::stdlib::library_stem(u.library);
+        let of_library: Vec<CallableId> = found
+            .iter()
+            .copied()
+            .filter(|id| path(id).is_some_and(|p| names_library(p, &stem)))
+            .collect();
+        if !of_library.is_empty() {
+            found = of_library;
+        } else if cgg_core::stdlib::is_c_library_symbol(u.symbol) {
+            // `malloc` is the C library's, whatever else defines one.
+            continue;
+        } else if u.declared {
+            let near = |id: &CallableId| {
+                path(id).map_or(0, |p| {
+                    let own = u
+                        .file
+                        .path
+                        .parent()
+                        .into_iter()
+                        .flat_map(|p| p.components());
+                    own.zip(p.components()).take_while(|(a, b)| a == b).count()
+                })
+            };
+            let nearest = found.iter().map(near).max().unwrap_or(0);
+            found.retain(|id| near(id) == nearest);
+        }
+        let certain = u.linked
+            && sole
+            && (stem.is_empty()
+                || found
+                    .iter()
+                    .all(|id| path(id).is_some_and(|p| names_library(p, &stem))))
+            && found.iter().all(|&id| same_parameters(graph, u, id))
+            // A mock stands in for a library the tree does not hold.
+            && (in_test(u.file.file)
+                || !found
+                    .iter()
+                    .any(|id| graph.callables.get(id).is_some_and(|c| in_test(c.file))));
+        let mut used = functions.declared.clone();
+        let too_many = found.len() > bound && !certain;
+        // A call through what a lookup just listed returned is no other gap.
+        let listed = too_many && !dropped.insert((u.src, u.symbol));
+        if too_many && !(listed && u.through) {
+            out.unresolved.push(AuditUnresolvedCall::new(
+                u.src,
+                u.file.file,
+                u.site_line,
+                u.site_byte,
+                u.symbol.to_string(),
+                String::new(),
+                UnresolvedReason::FanoutCapExceeded {
+                    candidates: found.len() as u32,
+                },
+            ));
+        }
+        match u.src.filter(|_| !too_many) {
+            Some(src) => {
+                let several = found.len() > 1;
+                for dst in found {
+                    let first = drawn.insert((src, dst));
+                    if (u.through && !first) || !seen.insert((src, dst, u.site_byte)) {
+                        continue;
+                    }
+                    let (confidence, uncertain) = if certain {
+                        (Confidence::High, None)
+                    } else if several && u.declared {
+                        (Confidence::Medium, Some(Uncertainty::Candidates))
+                    } else {
+                        (Confidence::Medium, Some(Uncertainty::NameOnly))
+                    };
+                    out.edges.push(CallEdge {
+                        src,
+                        dst,
+                        site_line: u.site_line,
+                        site_byte: u.site_byte,
+                        confidence,
+                        via: Via::Ffi(u.family.into()),
+                        resolver: ResolverId::new("ffi-linker"),
+                        weight: 1,
+                        uncertain,
+                    });
+                }
+            }
+            None => used.extend(found),
+        }
+        // No edge to draw, but each is used all the same: a prototype
+        // is the function its header declares, not another.
+        if !used.is_empty() {
+            out.top_level.push(crate::factories::TopLevelBinding {
+                file: u.file.file,
+                site_byte: u.site_byte,
+                site_line: u.site_line,
+                name: u.symbol.to_string(),
+                targets: used,
+                confidence: Confidence::Medium,
+                bound: true,
+                exclusive: true,
+            });
+        }
+    }
+}
+
+/// Every use the files record, in their order.
+fn symbol_uses<'a>(
+    by_file_idx: &CallablesByFile<'_>,
+    facts: &'a [FileFacts],
+) -> Vec<SymbolUse<'a>> {
+    let mut uses = Vec::new();
+    for f in facts {
+        if !f.foreign_decls.is_empty() {
+            let at: HashMap<u32, &CallableNode> = by_file_idx
+                .by_file
+                .get(&f.file)
+                .into_iter()
+                .flatten()
+                .map(|&c| (c.start_byte, c))
+                .collect();
+            for d in &f.foreign_decls {
+                let Some(c) = at.get(&d.start_byte) else {
+                    continue;
+                };
+                uses.push(SymbolUse {
+                    src: Some(c.id),
+                    file: f,
+                    site_line: c.start_line,
+                    site_byte: d.start_byte,
+                    symbol: &d.symbol,
+                    library: named_library(&d.library),
+                    linked: !d.loaded,
+                    declared: true,
+                    rust_abi: d.rust_abi,
+                    through: false,
+                    elsewhere: false,
+                    family: if d.loaded { "pinvoke" } else { "c-abi" },
+                });
+            }
+        }
+        for l in &f.symbol_lookups {
+            uses.push(SymbolUse {
+                src: enclosing_callable(by_file_idx, f, l.site_byte),
+                file: f,
+                site_line: l.site_line,
+                site_byte: l.site_byte,
+                symbol: &l.name,
+                library: named_library(&l.library),
+                linked: l.linked,
+                declared: l.linked,
+                rust_abi: false,
+                through: l.through,
+                elsewhere: !l.linked && l.library != "<self>",
+                family: if l.linked { "cgo" } else { "dynamic-symbol" },
+            });
+        }
+    }
+    uses
+}
+
+/// A library as the source names it, or nothing for a placeholder
+/// (`<dynamic>`, `<self>`).
+fn named_library(library: &str) -> &str {
+    if library.starts_with('<') {
+        ""
+    } else {
+        library
+    }
+}
+
+/// Whether a directory or the file itself carries the library's name: the
+/// evidence that the definition is that library's.
+fn names_library(path: &std::path::Path, stem: &str) -> bool {
+    !stem.is_empty()
+        && path.components().any(|c| {
+            let c = c.as_os_str().to_string_lossy();
+            cgg_core::stdlib::library_stem(&c) == stem
+        })
+}
+
+/// Whether a declaration and the definition take as many parameters. A
+/// cgo call declares none.
+fn same_parameters(graph: &Graph, u: &SymbolUse<'_>, dst: CallableId) -> bool {
+    if u.family == "cgo" {
+        return true;
+    }
+    let count = |id: CallableId| {
+        let c = graph.callables.get(&id)?;
+        let sig = c.signature_hint.as_str();
+        let n = crate::type_hints::declared_param_count(sig)?;
+        // C writes no parameter as `(void)`.
+        let none = n == 1
+            && sig
+                .rsplit_once('(')
+                .is_some_and(|(_, r)| r.trim_start().starts_with("void)"));
+        Some(if none { 0 } else { n })
+    };
+    match (u.src.and_then(count), count(dst)) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    }
+}
+
+/// The functions with C linkage that carry one name.
+#[derive(Default)]
+struct CFunctions {
+    defined: Vec<CallableId>,
+    /// Prototypes, which never take an edge.
+    declared: Vec<CallableId>,
+}
+
+/// What a loader finds under each of the `wanted` names, in the order of the
+/// files: functions of C, those C++ gives C linkage, and Rust's
+/// `#[no_mangle]` and `#[export_name]` ones. No macro, `static` function or
+/// class member.
+fn c_linkage_functions<'w>(
+    graph: &Graph,
+    facts: &[FileFacts],
+    by_name: &HashMap<&str, Vec<(CallableId, &str)>>,
+    wanted: &HashSet<&'w str>,
+) -> HashMap<&'w str, CFunctions> {
+    let mut out: HashMap<&str, CFunctions> = HashMap::new();
+    let linkage = || facts.iter().filter_map(|f| f.c_linkage.as_deref());
+    let declared: HashSet<&str> = linkage()
+        .flat_map(|l| &l.declared)
+        .map(String::as_str)
+        .collect();
+    let macros: HashSet<&str> = linkage()
+        .flat_map(|l| &l.macros)
+        .map(String::as_str)
+        .chain(["EXTERN_C"])
+        .collect();
+    for f in facts {
+        if !cgg_core::same_family(f.language.as_str(), "c") {
+            continue;
+        }
+        let cpp = f.language == "cpp" || f.path.extension().is_some_and(|e| e == "mm");
+        for d in &f.definitions {
+            let name = d.simple_name.as_str();
+            let Some(&name) = wanted.get(name) else {
+                continue;
+            };
+            let anonymous = d.qualified_name.contains("(anonymous)");
+            if d.class_member || anonymous {
+                continue;
+            }
+            // What is written before the name: `static int f(`.
+            let before = d.signature_hint.split('(').next().unwrap_or("");
+            let mut words = before.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+            if words.clone().any(|w| w == "static")
+                || before.trim_start().starts_with("#")
+                || before.contains(&format!("::{name}"))
+            {
+                continue;
+            }
+            let own = f
+                .c_linkage
+                .as_ref()
+                .is_some_and(|l| l.defined.contains(&d.start_byte));
+            let c_linkage = !cpp
+                || own
+                || words.any(|w| macros.contains(w))
+                || (d.qualified_name == name && declared.contains(name));
+            if !c_linkage {
+                continue;
+            }
+            let id = by_name.get(name).into_iter().flatten().find(|(id, _)| {
+                graph
+                    .callables
+                    .get(id)
+                    .is_some_and(|c| c.file == f.file && c.start_byte == d.start_byte)
+            });
+            if let Some((id, _)) = id {
+                let functions = out.entry(name).or_default();
+                if d.has_body {
+                    functions.defined.push(*id);
+                } else {
+                    functions.declared.push(*id);
+                }
+            }
+        }
+    }
+    for c in graph.callables.values().filter(|c| c.language == "rust") {
+        for a in &c.attributes {
+            let a = a.trim_start_matches("#[").trim_end_matches(']');
+            let a = a
+                .strip_prefix("unsafe(")
+                .and_then(|a| a.strip_suffix(')'))
+                .unwrap_or(a);
+            let name = match a.split_once('=') {
+                None if a.trim() == "no_mangle" => c.simple_name.as_str(),
+                Some((key, v)) if key.trim() == "export_name" => {
+                    v.trim().trim_matches('"')
+                }
+                _ => continue,
+            };
+            if !c.synthetic
+                && let Some(&name) = wanted.get(name)
+            {
+                out.entry(name).or_default().defined.push(c.id);
+            }
+        }
+    }
     out
 }
 
