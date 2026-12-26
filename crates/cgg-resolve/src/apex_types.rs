@@ -150,6 +150,9 @@ struct World<'a> {
     /// By a platform interface and a method in lower case: the methods of
     /// the classes of the tree that implement it.
     implemented: HashMap<(String, String), Vec<Fun>>,
+    /// The same by an interface of the tree that extends one of the
+    /// platform, whose methods it has without declaring them.
+    implemented_here: HashMap<(usize, String), Vec<Fun>>,
     /// How many methods a guess may name.
     cap: usize,
 }
@@ -162,6 +165,7 @@ impl<'a> World<'a> {
             by_path: HashMap::new(),
             lost: HashSet::new(),
             implemented: HashMap::new(),
+            implemented_here: HashMap::new(),
             cap,
         };
         for (at, f) in facts.iter().enumerate() {
@@ -273,17 +277,60 @@ impl<'a> World<'a> {
             let c = &mut self.classes[i];
             (c.order, c.platform_base, c.open) = (order, outside, open);
             c.superclass = superclass;
-            for b in &c.bases[usize::from(extends)..] {
-                if let Ty::Platform(of, _) = b {
-                    for (m, found) in &c.methods {
-                        self.implemented
-                            .entry((of.clone(), m.clone()))
-                            .or_default()
-                            .extend(found);
-                    }
+        }
+        for i in 0..self.classes.len() {
+            let (of, here) = self.interfaces(i);
+            for (m, found) in &self.classes[i].methods {
+                for p in &of {
+                    self.implemented
+                        .entry((p.clone(), m.clone()))
+                        .or_default()
+                        .extend(found);
+                }
+                for k in &here {
+                    self.implemented_here
+                        .entry((*k, m.clone()))
+                        .or_default()
+                        .extend(found);
                 }
             }
         }
+    }
+
+    /// The interfaces a class is declared to implement, with those they
+    /// extend: the platform's, and the tree's that extend one of them.
+    fn interfaces(&self, class: usize) -> (Vec<String>, Vec<usize>) {
+        let (mut platform, mut here) = (Vec::new(), Vec::new());
+        let mut at = vec![class];
+        while let Some(i) = at.pop() {
+            let c = &self.classes[i];
+            for b in &c.bases[usize::from(c.superclass.is_some())..] {
+                match b {
+                    Ty::Platform(p, _) if !platform.contains(p) => {
+                        platform.push(p.clone());
+                    }
+                    Ty::Class(k)
+                        if *k != class
+                            && self.classes[*k].kind == ApexClassKind::Interface
+                            && self.classes[*k].platform_base
+                            && !here.contains(k) =>
+                    {
+                        here.push(*k);
+                        at.push(*k);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (platform, here)
+    }
+
+    /// The `methods` a call of so many arguments may run, while they are
+    /// few enough to name.
+    fn guessed(&self, methods: Option<&Vec<Fun>>, arguments: usize) -> Option<Vec<Fun>> {
+        let mut defs = methods?.clone();
+        defs.retain(|f| self.function(*f).params.len() == arguments);
+        (1..=self.cap).contains(&defs.len()).then_some(defs)
     }
 
     /// By a class's own name in lower case, how it is declared; not where
@@ -927,14 +974,9 @@ impl<'w, 'a> Eval<'w, 'a> {
                 let result = platform_method(on, n, of, name);
                 // `Callable c; c.call(…)` runs one of the classes of the tree
                 // that implement the interface, if any of them.
-                if let Some(found) =
-                    self.w.implemented.get(&(n.clone(), name.to_string()))
-                {
-                    let mut defs = found.clone();
-                    defs.retain(|f| self.w.function(*f).params.len() == args.len());
-                    if (1..=self.w.cap).contains(&defs.len()) {
-                        return (Some(Called::To(defs, true)), result, doubt);
-                    }
+                let found = self.w.implemented.get(&(n.clone(), name.to_string()));
+                if let Some(defs) = self.w.guessed(found, args.len()) {
+                    return (Some(Called::To(defs, true)), result, doubt);
                 }
                 return outside(n, result);
             }
@@ -967,6 +1009,13 @@ impl<'w, 'a> Eval<'w, 'a> {
         }
         if name == "clone" && args.is_empty() {
             return outside("", Ty::Class(c));
+        }
+        // `interface Cb extends Callable {}`, `Cb c; c.call(…)`.
+        if class.kind == ApexClassKind::Interface && !every_object_has(name) {
+            let found = self.w.implemented_here.get(&(c, name.to_string()));
+            if let Some(defs) = self.w.guessed(found, args.len()) {
+                return (Some(Called::To(defs, true)), platform(""), doubt);
+            }
         }
         if class.platform_base || every_object_has(name) {
             return outside("", platform(""));

@@ -2365,8 +2365,9 @@ call, are `visualforce` entries routed `/apex/<page>`. An Aura bundle's
 `{!c.handler}` is a `ui` entry on its `*Controller.js` function, and
 `component.get("c.m")` is an `aura-apex` edge to the controller's Apex method.
 `helper.load()` in an Aura controller or renderer reaches the helper of its
-own bundle, or of the component the bundle extends. A Lightning Web Component
-bundle (`lwc/<c>/`) reads the same way:
+own bundle, or of the component the bundle extends. So does `this.load()` in
+the helper itself. A Lightning Web Component bundle (`lwc/<c>/`) reads the
+same way:
 
 - a template's `on…={handler}` is a `ui` entry (`lwc`) on the component's
   method;

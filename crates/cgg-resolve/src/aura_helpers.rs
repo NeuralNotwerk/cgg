@@ -5,13 +5,14 @@
 //! hands the helper to every controller function as its third argument and
 //! to every renderer function as its second, so `helper.load()` there is
 //! the function `load` of the bundle's own helper, and no other's of the
-//! name. In the helper itself `helper` is by convention the same object.
+//! name. In the helper itself `helper` is by convention the same object, and
+//! `this` is, with the locals that hold it ([`FileFacts::aura_self_calls`]).
 
 use crate::frameworks::salesforce::MarkupDoc;
 use cgg_core::facts::{LocalBinding, NsCall};
 use cgg_core::ids::FileId;
 use cgg_core::{DefRecord, FileFacts, RefRecord};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -155,8 +156,15 @@ pub fn settle(facts: &mut [FileFacts], markup: &[MarkupDoc]) {
     for (i, part) in &parts {
         let f = &facts[*i];
         let of_file = functions(f);
+        let on_itself: HashSet<(u32, &str)> = f
+            .aura_self_calls
+            .iter()
+            .map(|(at, name)| (*at, name.as_str()))
+            .collect();
         for (ri, r) in f.references.iter().enumerate() {
-            if r.value_ref || !on_helper(f, *part, &of_file, r) {
+            let itself = *part == Part::Helper
+                && on_itself.contains(&(r.site_byte, r.name.as_str()));
+            if r.value_ref || !itself && !on_helper(f, *part, &of_file, r) {
                 continue;
             }
             let mut seen: Vec<PathBuf> = Vec::new();
@@ -168,6 +176,13 @@ pub fn settle(facts: &mut [FileFacts], markup: &[MarkupDoc]) {
                     at = extends.get(&b).cloned();
                 }
                 seen.push(b);
+            }
+            // `this.f = function () {…}` in one of its functions.
+            if itself
+                && held.is_none()
+                && f.definitions.iter().any(|d| d.simple_name == r.name)
+            {
+                continue;
             }
             found.push((
                 *i,

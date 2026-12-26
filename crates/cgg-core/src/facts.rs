@@ -1860,6 +1860,10 @@ pub struct FileFacts {
     /// (`cgg_resolve::apex_types`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apex: Option<Box<crate::apex::ApexFacts>>,
+    /// An Aura bundle's helper: the calls it makes on itself, by the byte
+    /// each starts at and the function called (`cgg_resolve::aura_helpers`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aura_self_calls: Vec<(u32, String)>,
     /// OCaml: the values, modules, `open`s and `include`s of the file, in
     /// source order (`cgg_resolve::ocaml_modules`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3512,6 +3516,7 @@ impl FileFacts {
             julia_scopes: None,
             solidity: None,
             apex: None,
+            aura_self_calls: Vec::new(),
             ocaml_bindings: Vec::new(),
             ocaml_slots: Vec::new(),
             ocaml_fills: Vec::new(),

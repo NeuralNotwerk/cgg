@@ -668,6 +668,120 @@ fn aura_helpers_are_their_bundles() {
     reaches(&got, "FarController.js:4", &[]);
 }
 
+/// In a helper `this` is the helper, outside a nested function of its own
+/// `this`, and so is a local that is only ever given it.
+#[test]
+fn an_aura_helper_calls_itself() {
+    let lwc = "import { LightningElement } from 'lwc';\n\
+        export default class List extends LightningElement {\n\
+        \x20 up() {}\n  gone() {}\n  own() {}\n}\n";
+    let helper = "({\n\
+        \x20 own: function (c) {},\n\
+        \x20 a: function (c) {\n\
+        \x20   this.own(c);\n\
+        \x20   this.up(c);\n\
+        \x20   this.gone(c);\n\
+        \x20   var self = this, late, two = this;\n\
+        \x20   late = this;\n\
+        \x20   two = c.other();\n\
+        \x20   run(function () {\n\
+        \x20     self.own(c);\n\
+        \x20     late.up(c);\n\
+        \x20     self.gone(c);\n\
+        \x20   });\n\
+        \x20   run(() => {\n\
+        \x20     this.up(c);\n\
+        \x20   });\n\
+        \x20   run(function (self) {\n\
+        \x20     self.up(c);\n\
+        \x20     const me = this;\n\
+        \x20     me.up(c);\n\
+        \x20   });\n\
+        \x20   two.up(c);\n\
+        \x20   this.late = function () {};\n\
+        \x20   this.late();\n\
+        \x20 }\n})\n";
+    let got = targets(&[
+        ("lwc/list/list.js", lwc),
+        ("aura/Box/Box.cmp", "<aura:component extends=\"c:Base\"/>\n"),
+        ("aura/Box/BoxHelper.js", helper),
+        (
+            "aura/Box/BoxController.js",
+            "({\n  go: function (c) {\n    this.own(c);\n    var s = this;\n\
+             \x20   s.own(c);\n  }\n})\n",
+        ),
+        (
+            "aura/Box/BoxRenderer.js",
+            "({\n  render: function (c) {\n    this.own(c);\n  }\n})\n",
+        ),
+        ("aura/Base/Base.cmp", "<aura:component/>\n"),
+        (
+            "aura/Base/BaseHelper.js",
+            "({\n\n  up: function (c) {}\n})\n",
+        ),
+        ("C.cls", "public class C {}\n"),
+    ]);
+    reaches(&got, "BoxHelper.js:4", &["own:2 high"]);
+    reaches(&got, "BoxHelper.js:5", &["up:3 high"]);
+    reaches(&got, "BoxHelper.js:6", &[]);
+    reaches(&got, "BoxHelper.js:11", &["own:2 high"]);
+    reaches(&got, "BoxHelper.js:12", &["up:3 high"]);
+    reaches(&got, "BoxHelper.js:13", &[]);
+    reaches(&got, "BoxHelper.js:16", &["up:3 high"]);
+    reaches(&got, "BoxHelper.js:25", &["late:24 high"]);
+    // Another object, which the helper's functions are not claimed for.
+    for line in ["19", "21", "23"] {
+        let at = format!("BoxHelper.js:{line}");
+        let to = got.get(&at).cloned().unwrap_or_default();
+        assert!(!to.iter().any(|t| t.ends_with(" high")), "{at}: {to:?}");
+    }
+    for at in [
+        "BoxController.js:3",
+        "BoxController.js:5",
+        "BoxRenderer.js:3",
+    ] {
+        let to = got.get(at).cloned().unwrap_or_default();
+        assert!(!to.iter().any(|t| t.ends_with(" high")), "{at}: {to:?}");
+    }
+}
+
+/// An interface of the tree has the methods of the platform interface it
+/// extends; both reach the class that implements the former.
+#[test]
+fn a_platform_interface_behind_one_of_the_tree() {
+    let got = targets(&[
+        ("Cb.cls", "public interface Cb extends Callable { }\n"),
+        ("Plain.cls", "public interface Plain { }\n"),
+        (
+            "Impl.cls",
+            "public class Impl implements Cb {\n\
+             \x20 public Object call(String a, Map<String, Object> m) { return null; }\n}\n",
+        ),
+        (
+            "Direct.cls",
+            "public class Direct implements Callable, Plain {\n\n\
+             \x20 public Object call(String a, Map<String, Object> m) { return null; }\n}\n",
+        ),
+        (
+            "Use.cls",
+            "public class Use {\n  void a(Cb c) {\n    c.call('x', null);\n\
+             \x20   c.call('x');\n    c.toString();\n  }\n\
+             \x20 void b(Callable c) {\n    c.call('x', null);\n  }\n\
+             \x20 void d(Plain p) {\n    p.call('x', null);\n  }\n}\n",
+        ),
+    ]);
+    reaches(&got, "Use.cls:3", &["Impl.call:2 medium"]);
+    reaches(&got, "Use.cls:4", &[]);
+    reaches(&got, "Use.cls:5", &[]);
+    reaches(
+        &got,
+        "Use.cls:8",
+        &["Direct.call:3 medium", "Impl.call:2 medium"],
+    );
+    let plain = got.get("Use.cls:11").cloned().unwrap_or_default();
+    assert!(!plain.iter().any(|t| t.starts_with("Impl")), "{plain:?}");
+}
+
 #[test]
 fn dead_code_follows_interfaces_in_any_case() {
     let tmp = TempDir::new().unwrap();
