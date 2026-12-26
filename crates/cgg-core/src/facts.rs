@@ -3074,33 +3074,204 @@ pub struct VhdlFacts {
     /// What the call sites are, by `RefRecord::site_byte`; a site not here
     /// is a call of a function.
     pub sites: Vec<(u32, VhdlSite)>,
-    /// `(region, name, type)` of every signal, constant, variable, file,
-    /// port, generic, parameter and type (whose own `type` is empty).
-    pub objects: Vec<(String, String, String)>,
-    /// Parameters of each subprogram, by `DefRecord::start_byte`: name and
-    /// whether it has a default.
-    pub params: Vec<(u32, Vec<(String, bool)>)>,
+    /// The arguments and receiver of the subprogram calls that have any, by
+    /// site.
+    pub calls: Vec<VhdlCall>,
+    /// Names that may call a function without an argument list.
+    pub bare: Vec<VhdlBare>,
+    /// Every signal, constant, variable, file, port, generic, parameter,
+    /// loop parameter and type.
+    pub objects: Vec<VhdlObject>,
+    pub types: Vec<VhdlType>,
+    /// The definitions that are subprograms.
+    pub subprograms: Vec<VhdlSubprogram>,
+    /// Other names of subprograms.
+    pub aliases: Vec<VhdlAlias>,
+    /// `attribute foreign of f : function is "…"`: the subprogram or
+    /// architecture, with its region, and the string.
+    pub foreign: Vec<(String, String)>,
+    /// Symbols the tree defines as operators (`+`).
+    pub operators: Vec<String>,
+    /// Byte ranges of the block and generate statements and loops, which
+    /// name no region, and of the subprograms, whose overloads share one.
+    /// An `inside` field is 1 + the index of the innermost one around a
+    /// declaration, 0 for none.
+    pub blocks: Vec<(u32, u32)>,
     /// Names of the packages declared here, with or without a body.
     pub packages: Vec<String>,
-    /// `(package, subprogram)` each package declaration makes visible.
+    /// Byte range and name of each package declaration and body, which are
+    /// no definitions: the region of a constant's initial value.
+    pub package_spans: Vec<(u32, u32, String)>,
+    /// `(package, subprogram)` each package declaration makes visible, and
+    /// `(package, "")` for a package declaration that parsed.
     pub exports: Vec<(String, String)>,
     /// `package p is new work.gp …`: `(p, gp)`.
     pub instances: Vec<(String, String)>,
     /// Use clauses.
     pub uses: Vec<VhdlUse>,
-    /// Contexts referred to (`context lib.ctx;`) as `(lib, ctx)`.
-    pub contexts: Vec<(String, String)>,
+    /// Contexts referred to (`context lib.ctx;`): `package` is the context.
+    pub contexts: Vec<VhdlUse>,
     /// `configuration c of e`: `(c, e)`.
     pub configurations: Vec<(String, String)>,
     /// `for u : comp use entity work.e`: `(comp, e)`.
     pub bindings: Vec<(String, String)>,
 }
 
+/// A subprogram call's receiver and arguments.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VhdlCall {
+    pub byte: u32,
+    /// `q(2)` of `q(2).push(x)`; empty when the receiver is a plain path.
+    pub receiver: Vec<VhdlPart>,
+    pub args: Vec<VhdlArg>,
+}
+
+/// A name that may call a function without an argument list.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VhdlBare {
+    pub byte: u32,
+    pub line: u32,
+    pub name: Vec<VhdlPart>,
+    /// For a resolution function (`subtype r is f t`), the type `t` and how
+    /// many array levels below it `f` resolves.
+    pub resolves: Option<(String, u32)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VhdlArg {
+    /// The formal of `formal => value`.
+    pub formal: Option<String>,
+    pub value: VhdlExpr,
+}
+
+/// What an expression's type is read from.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VhdlExpr {
+    #[default]
+    Unknown,
+    /// An integer literal.
+    Integer,
+    /// A real literal.
+    Real,
+    /// `10 ns`.
+    Time,
+    /// A string or bit-string literal.
+    Text(VhdlText),
+    /// A concatenation with a literal only a string can hold.
+    Message,
+    Char(char),
+    Name(Vec<VhdlPart>),
+    /// `(1, 2, others => 0)`; `formal` is the choice, empty when it is no
+    /// single name.
+    Aggregate(Vec<VhdlArg>),
+    Unary(String, Box<VhdlExpr>),
+    Binary(String, Box<(VhdlExpr, VhdlExpr)>),
+}
+
+/// The characters of a string literal, least restrictive first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum VhdlText {
+    /// `0` and `1` only, or none.
+    Bits,
+    /// Those of `std_ulogic`.
+    Logic,
+    Any,
+}
+
+/// One step of a name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VhdlPart {
+    /// An identifier, or `all`.
+    Id(String),
+    /// `(a, b)`: arguments, indices or a converted value.
+    Args(Vec<VhdlArg>),
+    /// `(7 downto 0)`.
+    Slice,
+    /// `'length`.
+    Attribute(String),
+    /// `'(…)`: what precedes it is the type.
+    Qualified,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VhdlObject {
+    pub region: String,
+    pub name: String,
+    /// The path of its type; empty for a type itself and when unknown.
+    pub ty: String,
+    /// What gives the type when none is written: the first bound a loop
+    /// parameter ranges from, the name an alias is of.
+    pub source: Option<Box<VhdlExpr>>,
+    pub inside: u32,
+    /// Declared in a package body, so not seen outside the package.
+    pub private: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VhdlType {
+    pub region: String,
+    pub name: String,
+    pub def: VhdlTypeDef,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VhdlTypeDef {
+    Subtype(String),
+    /// Element type and the types of the indices (empty when unknown).
+    Array(String, Vec<String>),
+    /// Fields and their types.
+    Record(Vec<(String, String)>),
+    /// Literals; a character one keeps its quotes and case.
+    Enum(Vec<String>),
+    Integer,
+    Real,
+    /// `range lo to hi`, of integers or reals.
+    Numeric,
+    Physical,
+    Access(String),
+    File,
+    Protected,
+    /// A generic type or an incomplete one: any type.
+    Open,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VhdlSubprogram {
+    /// `DefRecord::start_byte`.
+    pub byte: u32,
+    pub params: Vec<VhdlParam>,
+    /// The path of the type a function returns.
+    pub returns: Option<String>,
+    pub inside: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VhdlParam {
+    pub name: String,
+    pub default: bool,
+    /// The path of its type; empty when unknown.
+    pub ty: String,
+}
+
+/// `alias g is f [integer return bit];`, `function g is new f …;`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VhdlAlias {
+    pub region: String,
+    pub name: String,
+    pub target: String,
+    /// The parameter types of the signature and the return type.
+    pub signature: Option<(Vec<String>, Option<String>)>,
+    pub inside: u32,
+}
+
 /// `use lib.pkg.all;` or `use lib.pkg.name;`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VhdlUse {
-    /// The context declaration holding the clause; empty for the file's own.
+    /// The context declaration holding the clause, if one does.
     pub context: String,
+    /// The region the clause is in force in: the design unit it stands
+    /// before, or the region it is written in.
+    pub scope: String,
     pub library: String,
     pub package: String,
     /// `None` for `.all`.
@@ -3118,9 +3289,11 @@ pub enum VhdlSite {
     Configuration,
     /// `p(…);`.
     Procedure,
-    /// `f(…)` or `p(…);` under a name the standard packages declare
-    /// (`to_string`), which the tree may overload.
+    /// `f(…)` under a name the standard packages declare (`to_string`),
+    /// which the tree may overload.
     Predefined,
+    /// `p(…);` under one (`write`).
+    PredefinedProcedure,
     /// `u : x;`, a procedure without arguments or a component without
     /// ports.
     ProcedureOrComponent,

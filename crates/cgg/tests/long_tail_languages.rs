@@ -520,6 +520,496 @@ fn vhdl_calls_are_looked_up_by_scope() {
     assert_eq!(r.dead, ["pb.hidden", "top.rtl.unused"]);
 }
 
+/// VHDL: an overload is chosen by the declared types of its arguments;
+/// one whose type is not known leaves every overload, at medium.
+#[test]
+fn vhdl_overloads_are_chosen_by_argument_types() {
+    let r = run(&[
+        (
+            "p.vhd",
+            "package pk is\n\
+               subtype byte is bit_vector(7 downto 0);\n\
+               type rec is record b : byte; n : natural; end record;\n\
+             end package;\n\
+             package body pk is\n\
+               function mk(x : integer) return rec is variable r : rec; begin return r; end;\n\
+             end package body;\n",
+        ),
+        (
+            "q.vhd",
+            "use work.pk.all;\n\
+             package qk is\n\
+               procedure s(x : integer);\n\
+               procedure s(x : bit_vector);\n\
+               procedure s(x : rec);\n\
+               function mk(x : integer) return rec;\n\
+             end package;\n\
+             package body qk is\n\
+               procedure s(x : integer) is begin null; end;\n\
+               procedure s(x : bit_vector) is begin null; end;\n\
+               procedure s(x : rec) is begin null; end;\n\
+               function mk(x : integer) return rec is variable r : rec; begin return r; end;\n\
+             end package body;\n",
+        ),
+        (
+            "t.vhd",
+            "library ext;\n\
+             use work.pk.all;\n\
+             use work.qk.all;\n\
+             use ext.stuff.all;\n\
+             entity e is end entity;\n\
+             architecture a of e is\n\
+               signal r : rec;\n\
+               signal z : ext_type;\n\
+               subtype low is natural range 0 to 3;\n\
+               procedure lit is begin s(3); end;\n\
+               procedure sig is begin s(r); end;\n\
+               procedure field is begin s(r.b(3 downto 0)); end;\n\
+               procedure par(v : natural) is begin s(v); end;\n\
+               procedure result is begin s(mk(1)); end;\n\
+               procedure qual is begin s(integer'(3)); end;\n\
+               procedure named is begin s(x => r.n + 1); end;\n\
+               procedure slice is begin s(r.b(low)); end;\n\
+               procedure unk is begin s(z); end;\n\
+               procedure unk_index is begin s(r.b(ext_range)); end;\n\
+               procedure unk_call is begin s(ext_fn(3)); end;\n\
+             begin\n\
+             end architecture;\n",
+        ),
+    ]);
+    let from = |f: &str| -> Vec<String> {
+        r.edges
+            .iter()
+            .filter_map(|e| e.strip_prefix(&format!("e.a.{f} -> ")))
+            .map(str::to_string)
+            .collect()
+    };
+    let one = ["qk.s high @q"];
+    for f in ["lit", "sig", "field", "slice", "par", "qual", "named"] {
+        assert_eq!(from(f), one, "{f}");
+    }
+    assert_eq!(from("result"), ["qk.mk high @q", "qk.s high @q"]);
+    for f in ["unk", "unk_index", "unk_call"] {
+        assert_eq!(from(f), ["qk.s medium @q"; 3], "{f}");
+    }
+}
+
+/// VHDL: which of the overloads a typed argument picks, seen through what
+/// only that overload is called for.
+#[test]
+fn vhdl_the_other_overload_stays_uncalled() {
+    let body = |arg: &str| {
+        format!(
+            "package body pk is\n\
+               procedure s(x : integer) is begin null; end;\n\
+               procedure s(x : real) is begin s(integer(x)); end;\n\
+               function r(x : integer) return real is begin return 1.0; end;\n\
+               type t is record i : integer; f : real; end record;\n\
+               procedure go is\n\
+                 variable i : integer; variable f : real; variable v : t;\n\
+               begin s({arg}); f := r(1); end;\n\
+             end package body;\n"
+        )
+    };
+    // The real one calls the integer one, so an `s` is dead exactly when
+    // `go` takes the integer one.
+    for arg in ["1", "i + 1", "v.i", "integer(f)", "x => i", "r(1)'length"] {
+        let r = run(&[("p.vhd", &body(arg))]);
+        assert_eq!(r.dead, ["pk.go", "pk.s"], "{arg}: {:?}", r.edges);
+    }
+    for arg in ["1.0", "f * 2.0", "v.f", "real(i)", "r(1)", "real'(1.0)"] {
+        let r = run(&[("p.vhd", &body(arg))]);
+        assert_eq!(r.dead, ["pk.go"], "{arg}: {:?}", r.edges);
+    }
+}
+
+/// VHDL: a function without arguments is called by its bare name, unless
+/// something nearer has that name.
+#[test]
+fn vhdl_bare_names_call_functions_nothing_hides() {
+    let r = run(&[
+        (
+            "p.vhd",
+            "package pk is\n\
+               function zero return integer;\n\
+               function opt(x : integer := 1) return integer;\n\
+               function need(x : integer) return integer;\n\
+             end package;\n\
+             package body pk is\n\
+               function zero return integer is begin return 0; end;\n\
+               function opt(x : integer := 1) return integer is begin return x; end;\n\
+               function need(x : integer) return integer is begin return x; end;\n\
+             end package body;\n",
+        ),
+        (
+            "t.vhd",
+            "use work.pk.all;\n\
+             entity e is port (p : in integer); end entity;\n\
+             architecture a of e is\n\
+               type rec is record zero : integer; end record;\n\
+               type st is (zero_s, one_s);\n\
+               signal s : integer;\n\
+               signal v : rec;\n\
+               procedure plain is begin s <= zero + opt; end;\n\
+               procedure selected is variable zero : integer; begin s <= work.pk.zero; end;\n\
+               procedure needs is begin s <= need; end;\n\
+               procedure par(zero : integer) is begin s <= zero; end;\n\
+               procedure loc is variable zero : integer; begin s <= zero; end;\n\
+               procedure looped is begin for zero in 0 to 3 loop s <= zero; end loop; end;\n\
+               procedure field is begin s <= v.zero; v <= (zero => 3); end;\n\
+               procedure enum is type t is (zero, one); variable x : t; begin x := zero; end;\n\
+             begin\n\
+             end architecture;\n",
+        ),
+        (
+            "u.vhd",
+            "entity u is end entity;\n\
+             architecture a of u is\n\
+               signal s : integer;\n\
+             begin\n\
+               s <= zero;\n\
+             end architecture;\n",
+        ),
+    ]);
+    let calls: Vec<&String> = r.edges.iter().filter(|e| e.contains("-> pk.")).collect();
+    assert_eq!(
+        calls,
+        [
+            "e.a.plain -> pk.opt high @p",
+            "e.a.plain -> pk.zero high @p",
+            "e.a.selected -> pk.zero high @p",
+        ]
+    );
+}
+
+/// VHDL: the names of units, labels, types and units of measure call no
+/// function that shares them.
+#[test]
+fn vhdl_names_of_units_and_labels_are_no_calls() {
+    let r = run(&[(
+        "p.vhd",
+        "package pk is\n\
+           function sub return integer;\n\
+           function rtl return integer;\n\
+           function u1 return integer;\n\
+           function us return integer;\n\
+           function lbl return integer;\n\
+         end package;\n\
+         package body pk is\n\
+           function sub return integer is begin return 1; end;\n\
+           function rtl return integer is begin return 1; end;\n\
+           function u1 return integer is begin return 1; end;\n\
+           function us return integer is begin return 1; end;\n\
+           function lbl return integer is begin return 1; end;\n\
+         end package body;\n\
+         use work.pk.all;\n\
+         entity sub is end entity;\n\
+         architecture rtl of sub is begin end architecture;\n\
+         configuration c of sub is for rtl end for; end configuration;\n\
+         entity e is end entity;\n\
+         architecture rtl of e is\n\
+           type ti is range 0 to 9 units us; ms2 = 1000 us; end units;\n\
+         begin\n\
+           u1 : entity work.sub(rtl);\n\
+           lbl : process begin wait for 3 us; end process lbl;\n\
+         end architecture;\n",
+    )]);
+    assert!(
+        !r.edges.iter().any(|e| e.contains("-> pk.")),
+        "{:?}",
+        r.edges
+    );
+}
+
+/// The calls of `r` that go to a package `p…`, as `caller -> callee
+/// confidence`.
+fn vhdl_package_calls(r: &Run) -> Vec<&str> {
+    r.edges
+        .iter()
+        .filter(|e| e.contains(" -> p"))
+        .map(|e| e.split(" @").next().unwrap())
+        .collect()
+}
+
+/// VHDL: a context clause belongs to the design unit below it and to that
+/// unit's architectures or body, not to the rest of the file.
+#[test]
+fn vhdl_context_clauses_belong_to_their_unit() {
+    let package = |p: &str| {
+        format!(
+            "package {p} is function size return natural; function mk(x : integer) return integer; end package;\n\
+             package body {p} is\n\
+               function size return natural is begin return 1; end;\n\
+               function mk(x : integer) return integer is begin return x; end;\n\
+             end package body;\n"
+        )
+    };
+    let unit = |clause: &str, e: &str| {
+        format!(
+            "{clause}\nentity {e} is end entity;\n\
+             architecture x of {e} is signal n : integer; begin n <= size; n <= mk(1); end architecture;\n"
+        )
+    };
+    let units = [
+        unit("use work.p1.all;", "e1"),
+        unit("use work.p2.all;", "e2"),
+        unit("use work.p1.mk;", "e3"),
+        unit("context work.c;", "e4"),
+        unit("", "e5"),
+    ]
+    .concat();
+    let r = run(&[
+        ("p1.vhd", &package("p1")),
+        ("p2.vhd", &package("p2")),
+        (
+            "c.vhd",
+            "context inner is library work; use work.p2.all; end context;\n\
+             context c is library work; context work.inner; end context;\n",
+        ),
+        ("e.vhd", &units),
+        (
+            "q.vhd",
+            "use work.p1.all;\npackage q is function f return integer; end package;\n",
+        ),
+        (
+            "q_body.vhd",
+            "package body q is function f return integer is begin return size; end; end package body;\n",
+        ),
+        (
+            "cfg.vhd",
+            "use work.p1.all;\n\
+             configuration k of e5 is for x end for; end configuration;\n\
+             architecture y of e5 is signal n : integer; begin n <= size; end architecture;\n",
+        ),
+    ]);
+    assert_eq!(
+        vhdl_package_calls(&r),
+        [
+            "e1.x -> p1.mk high",
+            "e1.x -> p1.size high",
+            "e2.x -> p2.mk high",
+            "e2.x -> p2.size high",
+            "e3.x -> p1.mk high",
+            "e4.x -> p2.mk high",
+            "e4.x -> p2.size high",
+            "q.f -> p1.size high",
+        ]
+    );
+}
+
+/// VHDL: a constant of a package is in the package's region, and what a
+/// syntax error leaves outside every design unit has the clauses of the
+/// file; a function only they call is live.
+#[test]
+fn vhdl_clauses_reach_code_outside_any_definition() {
+    let r = run(&[
+        (
+            "p.vhd",
+            "package pk is\n\
+               function a return integer;\n\
+               function b return integer;\n\
+               function c return integer;\n\
+               procedure d(x : integer);\n\
+               function never return integer;\n\
+             end package;\n\
+             package body pk is\n\
+               function a return integer is begin return 1; end;\n\
+               function b return integer is begin return 1; end;\n\
+               function c return integer is begin return 1; end;\n\
+               procedure d(x : integer) is begin null; end;\n\
+               function never return integer is begin return 1; end;\n\
+               constant k : integer := a;\n\
+             end package body;\n",
+        ),
+        (
+            "q.vhd",
+            "use work.pk.all;\n\
+             package q is constant k : integer := b; end package;\n\
+             package r is constant k : integer := never; end package;\n",
+        ),
+    ]);
+    assert_eq!(r.dead, ["pk.c", "pk.d", "pk.never"]);
+    for broken in [
+        "architecture x of e is begin process begin d(c); loop end process; end;",
+        "architecture x of is begin process begin d(c); end process; end;",
+        "process begin d(c); wait; end process;",
+    ] {
+        let r = run(&[
+            (
+                "p.vhd",
+                "package pk is function c return integer; procedure d(x : integer); end package;\n\
+                 package body pk is\n\
+                   function c return integer is begin return 1; end;\n\
+                   procedure d(x : integer) is begin null; end;\n\
+                 end package body;\n",
+            ),
+            (
+                "e.vhd",
+                &format!("use work.pk.all;\nentity e is end entity;\n{broken}\n"),
+            ),
+        ]);
+        assert!(r.dead.is_empty(), "{broken}: {:?}", r.dead);
+    }
+}
+
+/// VHDL: a function named like something of a standard package is hidden
+/// by it only where that package is used, and there both are.
+#[test]
+fn vhdl_standard_names_hide_only_where_used() {
+    let arch = |clause: &str, a: &str| {
+        format!(
+            "{clause}\nuse work.pk.all;\n\
+             architecture {a} of e is signal n : integer; begin\n\
+               n <= width; n <= left; n <= side(2);\n\
+             end architecture;\n"
+        )
+    };
+    let archs = [
+        "entity e is end entity;\n".to_string(),
+        arch("", "plain"),
+        arch("use std.textio.all;", "textio"),
+        arch("use std.textio.line;", "one_name"),
+    ]
+    .concat();
+    let r = run(&[
+        (
+            "p.vhd",
+            "package pk is\n\
+               function width return integer;\n\
+               function left return integer;\n\
+               function side(x : integer) return integer;\n\
+             end package;\n\
+             package body pk is\n\
+               function width return integer is begin return 1; end;\n\
+               function left return integer is begin return 1; end;\n\
+               function side(x : integer) return integer is begin return x; end;\n\
+             end package body;\n",
+        ),
+        ("e.vhd", &archs),
+        (
+            "f.vhd",
+            "use work.pk.all;\n\
+             entity f is end entity;\n\
+             architecture a of f is signal n, width : integer; begin\n\
+               n <= width; n <= work.pk.left;\n\
+             end architecture;\n",
+        ),
+    ]);
+    assert_eq!(
+        vhdl_package_calls(&r),
+        [
+            "e.one_name -> pk.left high",
+            "e.one_name -> pk.side high",
+            "e.one_name -> pk.width high",
+            "e.plain -> pk.left high",
+            "e.plain -> pk.side high",
+            "e.plain -> pk.width high",
+            "e.textio -> pk.left medium",
+            "e.textio -> pk.side medium",
+            "e.textio -> pk.width medium",
+            "f.a -> pk.left high",
+        ]
+    );
+}
+
+/// VHDL: a resolution function in a subtype indication, an alias of a
+/// function and of a package, and a method of an element or a field.
+#[test]
+fn vhdl_names_reach_what_they_stand_for() {
+    let r = run(&[(
+        "p.vhd",
+        "package pk is\n\
+           type ux is ('0', '1');\n\
+           type uxv is array (natural range <>) of ux;\n\
+           function res(x : uxv) return ux;\n\
+           subtype rx is res ux;\n\
+           function f(x : integer) return integer;\n\
+           alias g is f [integer return integer];\n\
+           type q_t is protected\n\
+             procedure push(x : integer);\n\
+           end protected;\n\
+           type rec is record q : q_t; end record;\n\
+           type arr is array (0 to 3) of q_t;\n\
+         end package;\n\
+         package body pk is\n\
+           function res(x : uxv) return ux is begin return x(0); end;\n\
+           function f(x : integer) return integer is begin return x; end;\n\
+           type q_t is protected body\n\
+             procedure push(x : integer) is begin null; end;\n\
+           end protected body;\n\
+         end package body;\n\
+         use work.pk.all;\n\
+         entity e is end entity;\n\
+         architecture a of e is\n\
+           alias p is work.pk;\n\
+           signal s : integer;\n\
+           procedure resolved is variable x : res ux; begin null; end;\n\
+           procedure aliased is begin s <= g(1); end;\n\
+           procedure in_package is begin s <= p.f(1); end;\n\
+           procedure element is variable x : arr; begin x(2).push(1); end;\n\
+           procedure field is variable x : rec; begin x.q.push(1); end;\n\
+         begin\n\
+         end architecture;\n",
+    )]);
+    let calls: Vec<&String> = r.edges.iter().filter(|e| e.starts_with("e.a.")).collect();
+    assert_eq!(
+        calls,
+        [
+            "e.a.aliased -> pk.f high @p",
+            "e.a.element -> pk.q_t.push high @p",
+            "e.a.field -> pk.q_t.push high @p",
+            "e.a.in_package -> pk.f high @p",
+            "e.a.resolved -> pk.res high @p",
+        ]
+    );
+}
+
+/// VHDL: `attribute foreign` names the C function that stands for the
+/// body; a name in the tree is reached at medium, another form is not read.
+#[test]
+fn vhdl_foreign_subprograms_reach_c() {
+    let r = run(&[
+        (
+            "p.vhd",
+            "package pk is\n\
+               procedure a(x : integer);\n\
+               attribute foreign of a : procedure is \"VHPIDIRECT c_a\";\n\
+               function b return integer;\n\
+               attribute foreign of b : function is \"VHPIDIRECT lib.so c_b\";\n\
+               procedure c(x : integer);\n\
+               attribute foreign of c : procedure is \"c_c lib.so\";\n\
+               procedure d(x : integer);\n\
+               attribute foreign of d : procedure is \"VHPI c_d\";\n\
+               procedure c_e(x : integer);\n\
+               procedure f(x : integer);\n\
+               attribute foreign of f : procedure is \"VHPIDIRECT c_f\";\n\
+             end package;\n\
+             package body pk is\n\
+               procedure a(x : integer) is begin null; end;\n\
+               function b return integer is begin return 0; end;\n\
+               procedure c(x : integer) is begin null; end;\n\
+               procedure d(x : integer) is begin null; end;\n\
+               procedure c_e(x : integer) is begin null; end;\n\
+               procedure f(x : integer) is begin null; end;\n\
+             end package body;\n",
+        ),
+        (
+            "c.c",
+            "int c_a(int x) { return 0; }\nint c_b(void) { return 0; }\n\
+             void c_c(int x) {}\nvoid c_d(int x) {}\nvoid c_e(int x) {}\n",
+        ),
+        ("m.cpp", "struct S { int c_f(int x) { return x; } };\n"),
+    ]);
+    assert_eq!(
+        r.edges,
+        [
+            "pk.a -> c_a medium @c",
+            "pk.b -> c_b medium @c",
+            "pk.c -> c_c medium @c",
+        ]
+    );
+}
+
 /// Zig: a value of a type function's instance is typed by the container
 /// that function returns, however the instance is written.
 #[test]
