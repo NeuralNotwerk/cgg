@@ -2084,6 +2084,9 @@ pub struct FileFacts {
     /// What only the VHDL linker reads (see [`VhdlFacts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vhdl: Option<Box<VhdlFacts>>,
+    /// What only the Verilog linker reads (see [`crate::VerilogFacts`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verilog: Option<Box<crate::VerilogFacts>>,
     /// The objects a file keeps in dicts it builds (see [`KeyedObject`]).
     /// Python only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3165,6 +3168,17 @@ pub struct ErlangImport {
     pub complete: bool,
 }
 
+/// `DefRecord::attributes` entry of a SystemVerilog interface: it is
+/// elaborated with the design that names it as a port or a virtual
+/// interface, so no instance need name it.
+pub const HDL_INTERFACE_ATTR: &str = "interface";
+/// `DefRecord::attributes` entry of a task or function `export "DPI-C"`
+/// names: C code calls it.
+pub const DPI_EXPORT_ATTR: &str = "dpi-export";
+/// `DefRecord::attributes` entry of a class's `pre_randomize` and
+/// `post_randomize`, which `randomize()` runs.
+pub const RANDOMIZE_HOOK_ATTR: &str = "randomize-hook";
+
 /// The declarations of one VHDL file, for `cgg_resolve::vhdl`. Names are in
 /// lower case, as VHDL compares them. A *region* is the path of the entity
 /// (`top`), architecture (`top.rtl`), package, subprogram, process or
@@ -3837,6 +3851,7 @@ impl FileFacts {
             erlang: None,
             haskell: None,
             vhdl: None,
+            verilog: None,
             keyed_objects: Vec::new(),
             py: None,
             host_global_writes: Vec::new(),

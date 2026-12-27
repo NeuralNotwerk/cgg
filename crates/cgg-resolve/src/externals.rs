@@ -2517,6 +2517,12 @@ impl Pass {
             && qual.is_empty()
             && !bucket_stdlib
             && matches!(lang, "verilog" | "vhdl")
+            // A Verilog call that is no instance counts its arguments.
+            && (lang == "vhdl"
+                || ctx
+                    .refs
+                    .get(&(c.site_byte, name.as_str()))
+                    .is_none_or(|r| r.arity.is_none()))
         {
             found = Some((
                 ExternalKind::ThirdParty,

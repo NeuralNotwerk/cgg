@@ -582,6 +582,8 @@ fn override_marker_text(a: &str) -> &str {
 /// the analyzed tree. Built once from the facts; every list it iterates
 /// is sorted, so `--jobs` cannot change an answer.
 struct Contracts<'a> {
+    /// Verilog methods a class outside the tree may run, with the class.
+    verilog: std::collections::HashMap<CallableId, String>,
     hierarchy: crate::dispatch::ClassHierarchy,
     /// (language, base) -> classes naming it as a base.
     derived: std::collections::HashMap<(String, String), Vec<String>>,
@@ -644,6 +646,7 @@ impl<'a> Contracts<'a> {
             .any(|c| c.language == "go")
             .then(|| crate::go_iface::GoMethodSets::build(graph, facts));
         Contracts {
+            verilog: crate::verilog::outside_contracts(graph, facts),
             hierarchy,
             derived,
             members,
@@ -688,6 +691,11 @@ impl<'a> Contracts<'a> {
                 .map(|c| Evidence::ImplementsExternalContract {
                     contract: c.to_string(),
                 });
+        }
+        if let Some(class) = self.verilog.get(&nd.id) {
+            return Some(Evidence::ImplementsExternalContract {
+                contract: class.clone(),
+            });
         }
         // A partial method part: its other half and the callers it
         // stands for are routinely generated code or outside the tree.

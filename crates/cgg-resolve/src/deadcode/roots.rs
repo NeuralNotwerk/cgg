@@ -1327,7 +1327,10 @@ pub(crate) fn discover_with(
         }
 
         // Framework callbacks.
-        if let Some(a) = has_path_attr(&node.attributes, FRAMEWORK_ATTRS, None) {
+        // A Verilog `task` is a routine like any other, no marker.
+        if lang != "verilog"
+            && let Some(a) = has_path_attr(&node.attributes, FRAMEWORK_ATTRS, None)
+        {
             set.push(
                 graph,
                 *id,
@@ -1492,6 +1495,21 @@ pub(crate) fn discover_with(
                         RootKind::TestEntry,
                         "hdl:testbench",
                         "a unit without ports, simulated as the top",
+                    )),
+                    cgg_core::HDL_INTERFACE_ATTR => Some((
+                        RootKind::LifecycleCallback,
+                        "verilog:interface",
+                        "elaborated with the design that names it",
+                    )),
+                    cgg_core::DPI_EXPORT_ATTR => Some((
+                        RootKind::LifecycleCallback,
+                        "verilog:dpi-export",
+                        "exported to C",
+                    )),
+                    cgg_core::RANDOMIZE_HOOK_ATTR => Some((
+                        RootKind::LifecycleCallback,
+                        "verilog:randomize",
+                        "run by `randomize()`",
                     )),
                     _ => None,
                 })

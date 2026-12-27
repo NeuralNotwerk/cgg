@@ -1180,6 +1180,7 @@ impl<'f> Enclosing<'f> {
 pub(crate) fn resolve_file(
     facts: &FileFacts,
     ix: &VhdlUnits<'_>,
+    verilog: &crate::verilog::VerilogUnits<'_>,
     by_span: &HashMap<(FileId, u32, u32), CallableId>,
     fanout_cap: usize,
 ) -> CrossFileOutput {
@@ -1369,6 +1370,15 @@ pub(crate) fn resolve_file(
             && r.receiver_hint.is_empty()
         {
             found = ix.component(facts.file, &r.name, fanout_cap);
+        }
+        // A component of a Verilog module.
+        if matches!(found, Found::Nothing) && site == Some(VhdlSite::Component) {
+            let modules = verilog.component(&facts.path, &r.name);
+            found = match modules.as_slice() {
+                [] => Found::Nothing,
+                [one] if verilog.copies(&r.name) == 1 => Found::One(*one),
+                _ => several(modules, fanout_cap),
+            };
         }
         // A library nothing shows to be this tree's may be a vendor's.
         if let Found::One(id) = found
