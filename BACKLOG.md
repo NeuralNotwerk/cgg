@@ -5,21 +5,22 @@ Each bullet says only what is left; finished items are deleted, and their
 record is `CHANGELOG.md` and the git history. When an item ships, delete
 its bullet here and describe it in `CHANGELOG.md`.
 
-The last round (0.22.13, 2026-12-27, `integrate/02213`) worked through C and
-C++ calls into another library, foreign functions and fields that hold
-functions; the ones before it took Fortran, VHDL and Apex (0.22.12), CMake,
-Nix and Starlark (0.22.11), Clojure, Zig and Solidity (0.22.10), Perl, R and
-Julia (0.22.9), Haskell, F# and OCaml (0.22.8), Elixir, Lua and Erlang
-(0.22.7), Bash, SQL and Groovy (0.22.6), Ruby, Objective-C and PowerShell
-(0.22.5), Swift, Dart and Scala (0.22.4), Kotlin, Rust and PHP (0.22.3), C#,
-Go, C and C++ (0.22.2) and Python, JavaScript/TypeScript and Java (0.22.1).
-They closed most, narrowed the rest to what is written below, and added the
-gaps they found on the way. 0.22.0 did the same for every item then listed as
-P0 or P1. Bullets none of them touched rest on the audit of 2026-12-21 against
-0.20.2 (`330d1204`): code at HEAD plus a pinning test or a fixture run for
-each. "The P0 round" in a bullet means the one released in 0.21.0. Within each
-section the older bullets come first, most impactful first; the additions of
-the 0.22 rounds follow them.
+The last round (0.23.0, 2026-12-27, `integrate/02214`) worked through Verilog,
+HCL, Lean and members that hold functions; the ones before it took C and C++
+calls into another library, foreign functions and fields that hold functions
+(0.22.13), Fortran, VHDL and Apex (0.22.12), CMake, Nix and Starlark
+(0.22.11), Clojure, Zig and Solidity (0.22.10), Perl, R and Julia (0.22.9),
+Haskell, F# and OCaml (0.22.8), Elixir, Lua and Erlang (0.22.7), Bash, SQL and
+Groovy (0.22.6), Ruby, Objective-C and PowerShell (0.22.5), Swift, Dart and
+Scala (0.22.4), Kotlin, Rust and PHP (0.22.3), C#, Go, C and C++ (0.22.2) and
+Python, JavaScript/TypeScript and Java (0.22.1). They closed most, narrowed
+the rest to what is written below, and added the gaps they found on the way.
+0.22.0 did the same for every item then listed as P0 or P1. Bullets none of
+them touched rest on the audit of 2026-12-21 against 0.20.2 (`330d1204`): code
+at HEAD plus a pinning test or a fixture run for each. "The P0 round" in a
+bullet means the one released in 0.21.0. Within each section the older bullets
+come first, most impactful first; the additions of the 0.22 rounds follow
+them.
 
 Versioning: a new grammar, parse mechanism or language is a minor release
 (`0.x.0`); a fix to an existing parser or resolver is a patch.
@@ -76,7 +77,8 @@ output, P1 or P2. New framework rows, new readers and other features wait.
 | 0.22.11 | CMake, Nix, Starlark (done) |
 | 0.22.12 | Fortran, VHDL, Apex (done) |
 | 0.22.13 | C and C++ calls into another library, foreign functions and symbols looked up by name, fields that hold functions in C#, Dart, Swift and Groovy, two missing notes (done) |
-| 0.22.14 | Verilog, HCL, Lean; members that hold functions in C++ and Scala; a C prototype bound to another file's `static` function |
+| 0.23.0 | Verilog, HCL, Lean; members that hold functions in C++ and Scala; a C prototype bound to another file's `static` function (done) |
+| next | Assembly and Kivy; QL; the interface languages (Smithy, Protobuf, GraphQL, OpenAPI, AsyncAPI) |
 | later | the other T3 and T4 languages, two or three at a time |
 
 A shared-code fix that also corrects another language ships with it. An
@@ -97,12 +99,12 @@ found; what is left of the C++ construction item is P1.
 - Go: Go values of a type parameter are untyped
 - C#: C# element reads have no edge
 - C++: C++ method results have no type; C++ constructions still without an
-  edge; A C++ member that holds a function hides nothing (a wrong `high`)
+  edge; An inherited member only a header declares loses to a free function (a wrong
+  `high`)
 
 #### Core resolution, T3 and T4
 
 - Dart: Dart unnamed constructors without a body are not callables
-- Scala: A Scala `val` that holds a function hides nothing (a wrong `high`)
 - Groovy: A Groovy static star import reaches instance methods
 
 #### Frameworks and test runners: false dead code and missing entries
@@ -481,8 +483,7 @@ unchanged.
   `Dl.dlsym` and a JNA `INSTANCE` used from another file are not read; a
   Groovy `c.execute()` on a variable holding the command is not counted;
   bash `eval` of a quoted multi-word assignment stays `<dynamic>`; Julia
-  `run(pipeline(…))` adds an extra `<dynamic>` `run`; an HCL `local-exec`
-  hangs off its provisioner block. (2026-12-18)
+  `run(pipeline(…))` adds an extra `<dynamic>` `run`. (2026-12-18)
 - **Fields of outside types that still bind by name.** A call on a field
   keeps its `medium` in-tree guess when a Swift or Dart file imports several
   modules, none of which names the type (a Dart `show` does), when the tree
@@ -1028,10 +1029,6 @@ Left for later releases:
   nested class's member**, at `medium`: `(x as Iterator<Int>).raw()`,
   `map.forEach { e -> e.raw() }`, and `raw()` in `fun Iterator<Int>.ext()`
   reach `raw` of an in-tree `T.Iterator` or `T.Entry`.
-- **`this.hook()` on a Kotlin property reaches a top-level function.** `fun
-  hook() {}` and `class A { val hook: () -> Unit = {}; fun r() { this.hook() }
-  }` binds the function at `medium`; the bare `hook()` is right
-  (`KtSite::calls_value` reads bare calls only).
 
 ### C\#
 
@@ -1332,11 +1329,11 @@ Left for later releases:
 - **tree-sitter-scala misreads `${$(x)}` in an interpolated string**, and what
   follows on the line is lost (`FMClassificationModel.toString` in spark: three
   calls). Same family as the `$"col"` bullet.
-- **A Scala `val` or constructor parameter that holds a function hides
-  nothing.** `object O { def hook(): Unit = {}; class A { val hook: () => Unit
-  = () => (); def r(): Unit = hook() } }` binds `O.hook` at `high`; so do a
-  constructor parameter, an inherited `val` and one named like an import.
-  `TypeSpan` has the bases; the values are not recorded for this.
+- **Calling a value whose class has `apply` reaches no `apply`.** `val f = new
+  F; f(1)` has no edge to `F.apply`.
+- **A bare call goes to an outer object's method before an inherited one.** In
+  `object O { def go = 1; trait T { def go: Int }; class I extends T { def r =
+  go } }`, the inherited `T.go` should win.
 
 ### Swift
 
@@ -1381,6 +1378,11 @@ Left for later releases:
   of another file of the module is meant (a caller with no owner keeps every
   member of the file, `intra_file::MemberReach`). Pre-existing; no such site
   was seen in the six Swift repositories read in 0.22.4.
+- **Swift methods after a syntax error lose their type.** After some
+  `catch E.a, E.b {` clauses the grammar closes the type early and the methods
+  below are extracted as functions (four corpus apps; the shape is in
+  `member_values.rs::a_method_whose_type_a_syntax_error_hides_is_still_reached`).
+  The receiver rule is off in files with syntax errors for this reason.
 
 ### Objective-C
 
@@ -1420,10 +1422,6 @@ Left for later releases:
   candidates than `--fanout-cap` are refused before the whole selector narrows
   them.
 - **P3 ObjC rows.** Metal/SpriteKit, Mantle/YYModel/MJExtension/JSONModel hooks.
-- **Objective-C++: a class before an unnamed namespace loses the namespace's
-  function.** In a `.mm` file, `struct Dev { void take() {} };`, then
-  `namespace { void launch(int) {} }`, then `void own(Dev& d) { launch(2); }`
-  gives `own -> own` at `high` and no `launch`. Without the class it is right.
 
 ### C++
 
@@ -1483,13 +1481,6 @@ Left for later releases:
 - **Criterion in C++ files.** The `criterion-c` row covers C only. In C++
   `Test(suite, name) {…}` is a function called `Test`, and with options
   (`.timeout = 1`) it is no function at all. No corpus repository has one.
-- **A C++ member that holds a function hides nothing.** `void hook() {}` and
-  `struct A { std::function<void()> hook; void run() { hook(); } };` binds the
-  free `hook` at `high`; so do a function pointer, a `typedef` of one, a member
-  a base declares, `this->hook()` and a body written outside the class. In
-  C++ any member of the name hides the free function. `cgg_resolve::
-  member_values` has the lookup; C++ needs its members recorded
-  (`FileFacts::member_scopes`) and its `::` paths read.
 - **C++ calls through a function-pointer field are guesses by name.**
   `o->shut(1)` reaches every stored `static` function called `shut`, at
   `medium`, and none stored in a field of another name. A function handed to a
@@ -1502,6 +1493,16 @@ Left for later releases:
   directory of small programs, `struct Base { void f(); };` with no body of
   its own is merged into a `Base::f` elsewhere, so the call has no edge
   (7 sites in ql-codeql's `dispatch/test.cpp`).
+- **Calling an object with `operator()` reaches no operator.** `struct U { H h;
+  int r() { return h(1); } };` gives no edge to `H::operator()`, though `h` is
+  declared `H` (kythe's `Hash` member).
+- **`a.hook(1)` on a C++ data member is a `medium` guess at a free `hook`.**
+  Only bare calls and `this->` read the member; a receiver of a declared type
+  whose member holds a function should bind nothing.
+- **An inherited member only a header declares loses to a free function.**
+  With `struct B { void hook(); };` in a header, no body in the tree, and a
+  free `hook` in the source file, `hook()` in a method of `A : B` binds the
+  free one at `high`.
 
 ### C
 
@@ -1536,18 +1537,23 @@ Left for later releases:
   macros a build defines, so the edge stays `medium`/`preprocessor`, as does
   one to each `#if` branch's definition of a macro or function. A logging
   macro of five branches makes five edges per call.
-- **A prototype binds another file's `static` function at `high` (C, C++).**
-  With `int helper(void);` in `b.c`, or in a header it includes, and
-  `static int helper(void)` in `a.c` as the only definition, a call in `b.c`
-  gets a `high` edge to it. The linker never makes that link: the function is
-  in a library or assembly the run does not hold. Without the prototype there
-  is no edge. In 0.22.12 and 0.22.13 alike.
+- **A macro for `static` is not read (C, C++).** `#define STATIC static` and
+  `STATIC int f(int a) {…}` in `a.c` leave `f` a candidate of another file's
+  prototype, at `high`. Read object-like macros whose body is `static`.
 - **C sources joined only by a generated file.** kconfig's `zconf.y` includes
   `symbol.c` and `menu.c`, and yacc turns it into the file that is compiled,
   so `menu.c` calls `static` functions of `symbol.c` (`prop_add_env`,
   crazyflie). The generated file is not in the tree and a `.y` or `.l` file is
   not read, so those calls have no edge. Reading the `#include` lines of `.y`
   and `.l` files would give it.
+- **A C function that opens a brace in both arms of an `#if` is lost, and its
+  alternatives with it.** `#if X` / `if (a) {` / `#else` / `if (b) {` /
+  `#endif` … `}` is a parse error and the definition is dropped. When the
+  function is one of several under `#if`/`#elif`, a call to it then has no edge
+  (`ambiguous-in-file`), since the bodies left are not a full chain: libarchive
+  `setup_current_filesystem` (`archive_read_disk_posix.c`), erlang-otp
+  `bsd_count_procs` (`cpu_sup.c`). With all bodies parsed the call reaches each
+  at `medium`.
 
 ### Elixir
 
@@ -1749,10 +1755,7 @@ Left for later releases:
 - **`(await Store.open()).put()` is unresolved** where the awaited chain starts
   at a type; `final x = await Store.open(); x.put()` is typed. The cascade
   `(await Store.open())..put()` is the same.
-- **A Dart or Swift call on a receiver reaches a top-level function.** With a
-  top-level `void onTap()`, `widget.onTap()`, `w.onTap()` and `x.y.onTap()`
-  bind it at `medium` when no class has a method of the name. In Dart only an
-  import prefix can stand before a top-level function's name.
+- **Dart top-level getters and `external` functions are not callables.**
 
 ### F\#
 
@@ -2343,10 +2346,8 @@ Left for later releases:
   nothing in the VHDL tells it from an unused one, so no small certain rule
   exists. What names it is outside the source: FuseSoC `toplevel:` and a
   Makefile variable (microwatt, `fpga/top-*.vhdl`, nine entities `toplevel`),
-  a Vivado script's `set ip_top` (neorv32, `neorv32_vivado_ip.tcl`), or a
-  Verilog test bench that instantiates the entity (neorv32,
-  `rtl/verilog/neorv32_verilog_tb.v` → `neorv32_verilog_wrapper`; mixed
-  VHDL/Verilog instantiation is not linked). Do it with the FuseSoC row.
+  a Vivado script's `set ip_top` (neorv32, `neorv32_vivado_ip.tcl`).
+  Do it with the FuseSoC row.
 - **OSVVM.** A test row plus `configuration_declaration` extraction so TestCtrl
   architectures bound by `use entity work.TestCtrl(arch)` are entered; avoid a
   tree-wide `attributes ["architecture"]` row.
@@ -2459,31 +2460,49 @@ Found writing `dev_docs/languages/apex.md` (2026-12-04).
 
 ### Assembly, HCL, Kivy, Lean and Verilog
 
-- **Verilog task roots, Lean visibility, Swift capabilities.** Verilog tasks are
-  falsely rooted via the `task` attribute; Lean `private`/`protected` never
-  reach the DefRecord; Swift needs a `signals()` override.
+- **Swift capabilities.** Swift needs a `signals()` override.
 - **Assembly function macros.** A builtin table of function-defining macros
   (`SYM_FUNC_START(x)`, `ENTRY(x)`, LK `FUNCTION(x)`, x86inc `cglobal x`) that
   define a callable, so their bodies' calls are kept.
-- **HDL top and testbench modules.** Portless modules (`tb_top`) are roots;
-  read cocotb runner `toplevel=`/`hdl_toplevel=` to name the DUT (taxi: 135
-  of 293 dead Verilog names).
-- **UVM.** Extract SystemVerilog classes with owner, bases and imports, then a
-  `uvm_pkg` test row on `uvm_test`/`env`/`agent`/`driver`/`sequence`… with
-  `*_phase`, `body`, `write` (ibex: 12 `build_phase` dead).
-- **Lean tactic-database attributes.** Node-false lifecycle row for `@[simp]`
-  (batteries 676), `@[ext]`, `@[norm_cast]` and `instance`.
+- **HDL design tops named outside the source.** Read cocotb runner
+  `toplevel=`/`hdl_toplevel=` to name the DUT. A top module with ports that
+  nothing instantiates is still reported dead at `medium`.
+- **UVM.** A `uvm_pkg` test row, only for trees that hold UVM itself (its
+  base classes are then in the tree and the outside-base root does not
+  apply), and factory edges (`T::type_id::create`).
 - **KV in `Builder.load_string`.** Read Kivy KV embedded in
   `Builder.load_string("…")` Python strings (3 of 7 corpus Kivy apps, 40 files).
 - **Kivy `<A,B>:` after another rule.** A multi-class selector rule that follows
   another rule links nothing; link its handlers to both classes.
 - **Lean APPS row.** app-pfr-lean is a formalization, not an app: pick a real
   Lean application for `APPS`, or record the exclusion in `APPS_UNVERIFIED`.
-- **Lake files, Lean `elab`/`macro`, KV entries, `ENTRY()`.** `lakefile.lean`
-  callables (`lean_exe`, `script`, `@[test_driver]`), Lean
-  `elab`/`macro`/`syntax` (158 in batteries), KV entry nodes, linker `ENTRY()`.
-- **Verilog calls in expressions.** Verilog function calls in expressions
-  (`b = f(a)`) and `always` blocks are not recorded.
+- **Lake files, KV entries, `ENTRY()`.** `lakefile.lean` callables
+  (`lean_exe`, `script`, `@[test_driver]`), KV entry nodes, linker `ENTRY()`.
+- **Verilog macros that hold calls.** Macro bodies are not read, so a use of
+  a macro defined as `f(1)` gives no edge to `f`, and a bare task name passed
+  to a macro is no call.
+- **SystemVerilog calls through a type parameter.** `class h #(type T=a); T x;`
+  then `x.go()` gives none when several classes declare `go`; the default
+  type, or the argument at the use, would name it.
+- **SystemVerilog paren-less methods, `return new;` and constraints.**
+  `x = o.f;` with `f` a method, `return new;` in a static `make`, and
+  `constraint k { x < lim(); }` give no edge, so the callee is reported dead.
+- **DPI imports.** `import "DPI-C" function int cf(input int a);` and a C
+  `int cf(int a)`: `cf(1)` in Verilog gives no edge to the C function.
+- **Checkers and `config` units.** `checker ck(...)` is no callable, and its
+  instances have no edge.
+- **Lean members of untyped receivers.** A `match`, `obtain` or `intro` name has
+  no type, so `x.f` is a guess on what the signature names, or no edge. About
+  one sampled `medium` edge in six is wrong. Two forms stand out: `b.1.f` taken
+  for `f` of the type of `b` itself (`b.1.tail` inside `Heap.tail`), and the
+  arms of an `induction` on an outside type named like a constructor of the
+  tree (`nil`). Typing a constructor pattern's names from the constructor would
+  also bring back right edges that now need evidence.
+- **A Lean field's default does not reach its sibling field.**
+  `class C where a : Nat; b : Nat := a + 1` has no edge `C.b -> C.a`.
+- **HCL references outside every labelled block have no edge.** `var.x` in a
+  `terraform {}` block, or in the `inputs` of a `terragrunt.hcl`, has no node
+  to start at. It does keep the variable out of the dead-code report.
 
 ### QL
 

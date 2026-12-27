@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(16154 callables, 53554 edges, 12906 cross-file, 5596ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(16498 callables, 54988 edges, 13082 cross-file, 5772ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -1107,7 +1107,7 @@ flowchart LR
   N11 --> N59
   N11 -->|4x| N47
   N11 --> N46
-  N14 -->|5x| N72
+  N14 -->|6x| N72
   N22 --> N75
   N25 --> N75
   N25 --> N57
@@ -1309,15 +1309,16 @@ flowchart LR
   N140["cgg_lang::LanguagePlugin::signals"]
   N141["cgg_lang::LanguagePlugin::max_line_bytes"]
   N142["cgg_lang::LanguagePlugin::parse_source"]
-  N143["cgg_lang::LanguagePlugin::ts_language"]
-  N144["cgg_lang::LanguagePlugin::ts_language_for"]
-  N145["cgg_lang::LanguagePlugin::extract"]
-  N146["cgg_lang::PluginRegistry::new"]
-  N147["cgg_lang::PluginRegistry::register"]
-  N148["cgg_lang::PluginRegistry::all"]
-  N149["cgg_lang::PluginRegistry::by_id"]
-  N150["cgg_lang::PluginRegistry::with_v1_plugins"]
-  N158["<framework-entry>::test::cargo-test ⟨framework entry callback⟩"]
+  N143["cgg_lang::LanguagePlugin::reads_tree"]
+  N144["cgg_lang::LanguagePlugin::ts_language"]
+  N145["cgg_lang::LanguagePlugin::ts_language_for"]
+  N146["cgg_lang::LanguagePlugin::extract"]
+  N147["cgg_lang::PluginRegistry::new"]
+  N148["cgg_lang::PluginRegistry::register"]
+  N149["cgg_lang::PluginRegistry::all"]
+  N150["cgg_lang::PluginRegistry::by_id"]
+  N151["cgg_lang::PluginRegistry::with_v1_plugins"]
+  N159["<framework-entry>::test::cargo-test ⟨framework entry callback⟩"]
   N11 -->|4x| N12
   N112 --> N123
   N113 --> N112
@@ -1340,13 +1341,13 @@ flowchart LR
   N128 --> N89
   N14 --> N15
   N14 --> N7
-  N144 --> N143
-  N145 --> N136
+  N145 --> N144
+  N146 --> N136
   N15 --> N16
-  N150 --> N146
-  N158 -->|entry| N82
-  N158 -->|entry| N83
-  N158 -->|entry| N84
+  N151 --> N147
+  N159 -->|entry| N82
+  N159 -->|entry| N83
+  N159 -->|entry| N84
   N16 --> N17
   N16 --> N18
   N16 --> N19
@@ -1366,7 +1367,7 @@ flowchart LR
   N2 -->|?| N138
   N2 -->|?| N139
   N2 -->|2x| N14
-  N2 -->|2x| N148
+  N2 -->|2x| N149
   N2 -->|2x| N3
   N2 -->|3x| N4
   N2 --> N5
@@ -1378,17 +1379,17 @@ flowchart LR
   N26 -->|2x| N27
   N3 -->|?| N136
   N3 -->|?| N137
-  N3 --> N148
+  N3 --> N149
   N73 --> N74
-  N74 -->|?| N143
   N74 -->|?| N144
-  N74 --> N149
+  N74 -->|?| N145
+  N74 --> N150
   N74 -->|?| N73
   N74 --> N76
-  N75 --> N149
+  N75 --> N150
   N8 --> N7
   N8 --> N9
-  N81 --> N150
+  N81 --> N151
   N81 --> N72
   N81 -->|?| N73
   N82 --> N77
@@ -2487,7 +2488,7 @@ therefore exercise nothing:
 | [crates.io](https://github.com/rust-lang/crates.io) | Axum | 70 `network` |
 | [Ultralytics](https://github.com/ultralytics/ultralytics) | PyTorch | 159 `lifecycle` (root-marked, no nodes) |
 
-Measured before 0.19.0; these are not 0.22.13 figures. 0.19.0 changed
+Measured before 0.19.0; these are not 0.23.0 figures. 0.19.0 changed
 entry matching for several rules: Django's `register` verb takes only DRF
 `router.register`, and a registered call is entered as a factory only
 when it returns a function (NetBox's `get_model_urls` is no longer an
@@ -2774,10 +2775,10 @@ Kotlin and Groovy trees that call Scala or mix JVM languages, for
 0.22.9, which changes them in Perl, R and Julia, for
 0.22.10, which changes them in Clojure, Zig and Solidity, for
 0.22.11, which changes them in CMake, Nix and Starlark, for
-0.22.12, which changes them in Fortran, VHDL and Apex, or for
+0.22.12, which changes them in Fortran, VHDL and Apex, for
 0.22.13, which changes them in C, C++, Objective-C, C#, Dart, Swift, Groovy
 and Kotlin, and in Rust, Go, Python, JavaScript and TypeScript trees that call
-C**:
+C, or for 0.23.0, which changes them in Verilog, HCL, Lean, C, C++ and Scala**:
 with 0.22.0, edges on the whole
 UVVM repository (VHDL) go from 896 to 41,138, and on Alamofire from 9,700
 to 7,517.

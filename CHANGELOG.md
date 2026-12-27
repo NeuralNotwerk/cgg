@@ -8,6 +8,147 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.23.0] - 2026-12-27
+
+Verilog, SystemVerilog, HCL and Lean, which had few or no edges between
+definitions, now have them. cgg reads Verilog and Lean files itself: their
+grammars failed on everyday code and lost what followed. In C++ and Scala a
+member that holds a function is what a bare call runs, and a C prototype is no
+longer tied to another file's `static` function. **Default graphs change in
+these languages**, and some Verilog, HCL and Lean node ids do (see
+Compatibility).
+
+### Fixed
+
+- **Verilog and SystemVerilog calls have edges.** A function called in an
+  expression, a port connection, a parameter default or an `assign`, and a task
+  run in an `initial` or `always` block, in another task or without
+  parentheses (`do_it;`) were not recorded, or went to the wrong caller when
+  the grammar failed on the file. They now leave the module, task or function
+  that holds them. On picorv32, edges in Verilog files go from 84 to 255.
+- **A Verilog instance reaches a module in another file.** Named, positional,
+  parameterised, arrayed and `bind` instances, instances in generate blocks
+  and ones with an `` `ifdef `` in their port list have an edge. Of several
+  modules of one name, the caller's own file and what it includes come first,
+  then the nearest copy at `medium`. A design's instance of a module only a
+  test file declares is `medium`.
+- **SystemVerilog packages, classes and interfaces are read.** `p::f()`,
+  `import p::*` and `import p::f` reach the package's function, through
+  `export` and `` `include `` too. A method call is read from the declared
+  type (variables, fields, `typedef`, queue elements, `virtual` interfaces,
+  modports, results), with `super`, `this`, `C::f()`, `new` and bodies written
+  outside the class. Past a base class or package that is not in the tree, a
+  routine found further out is `medium`.
+- **Hierarchical Verilog calls** (`u1.do_it();`, `u[0].run;`, `g.s.run();`)
+  reach the task of the instance's module.
+- **Verilog tasks are no longer dead-code roots.** Every `task` counted as an
+  entry point, so an unused one was never reported and what it called was
+  live. Roots are modules and programs without ports, interfaces,
+  `export "DPI-C"` routines, `pre_randomize`/`post_randomize`, and every
+  method of a class whose base is outside the tree, such as a UVM component's
+  `build_phase`.
+- **A VHDL component with no entity of its name reaches the Verilog module of
+  that name**, and a Verilog instance with no module of its name reaches the
+  VHDL entity. Names are compared without case.
+- **Lean files that define notations are read in full.** Most were cut short
+  where the grammar failed. Files are now read without it: Batteries goes from
+  2,542 to 3,904 Lean declarations and from 4,984 to 10,537 edges, and takes
+  about half the instructions.
+- **Lean names are looked up as Lean does.** The enclosing namespaces come
+  first, then the root and what is opened (`open … (x)`, `hiding`, `renaming`,
+  `export`), among the files the imports reach and the declarations above the
+  use. `where` and `let rec` functions, `mutual` blocks, structure fields,
+  constructors, aliases and names bound in a proof are known. `x.f` and
+  `x |>.f` are looked up in the written type of `x`.
+- **A Lean member of a value of unknown type needs evidence.** `x.f` is a
+  `medium` guess when one `f` belongs to a type or predicate the declaration's
+  signature names or is a member of, or when the tree has one `f` in sight and
+  `f` is not a name library types commonly have (`map`, `comp`, `fst`).
+  Otherwise there is no edge: the audit lists the site as
+  `candidates-in-other-files`, and the dead-code report does not list the
+  members it may be, up to `--fanout-cap` of them.
+- **Every type of the tree that a Lean signature names is an edge** from that
+  declaration, whether it is applied (`MLList m α`) or not (`Find.Index`). The
+  types of fields and of constructor arguments are edges from the type they
+  belong to. A type has no edge to itself.
+- **Lean `private` and `protected` count.** A `private` declaration is reached
+  from its own file only, a `protected` one not by its bare name, and the
+  dead-code report knows their visibility.
+- **Lean `macro`, `elab`, `syntax` and `notation` words are nodes**, reached by
+  the declarations that use them.
+- **Lean declarations found by attribute are not dead.** `@[simp]`, `@[ext]`,
+  `@[norm_cast]`, `@[grind]` and the like, and every `instance`, are used by a
+  tactic or by instance search with no name written.
+- **The dead-code report no longer lists Terraform blocks that are used or
+  applied.** Only a variable, local, data source or other block without an
+  effect of its own can be unreferenced, and only when nothing reads it. On
+  terraform-aws-vpc, 1,779 findings (at `--dead-code-confidence low`) are gone.
+- **C and C++: a prototype no longer binds another file's `static` function.**
+  With `int f(int);` in `a.c`, or in a header it includes, and
+  `static int f(int)` in `b.c` as the only definition, a call in `a.c` had a
+  `high` edge to it, which the linker never makes. The call now ends at the
+  prototype. A `static inline` function of a header, a `static` prototype of
+  the same file and a source file that another includes keep their edges, as
+  does a `static` body whose own file includes the prototype (it is `static`
+  in some builds only).
+- **C++ members that hold a function hide a free function of the name.**
+  `struct A { std::function<void()> hook; void run() { hook(); } };` had a
+  `high` edge to a free `hook`. So did a function pointer, a member of a base,
+  `this->hook()` and a body written outside the class.
+- **Scala values hide a method further out.** A bare name that is a `val`, a
+  `var`, a constructor parameter or an inherited value of the class no longer
+  reaches an outer object's or an imported `def` at `high`. A value that
+  implements a trait's `def` with no body leaves the call at that `def`, and a
+  method of the class or a base with a parameter list is an overload that a
+  call with fitting parentheses still reaches.
+- **Dart and Swift: a call on a receiver reaches no top-level function.**
+  `widget.onTap()` was a `medium` guess at a top-level `onTap`. A Dart import
+  prefix (`p.onTap()`) still reaches the library's function.
+- **Kotlin: `this.hook()` on a property reaches no top-level function.** An
+  extension function is reached as before.
+- **Objective-C++: a class before an unnamed namespace** no longer loses the
+  namespace's functions; a call to one was read as a call of the caller
+  itself, at `high`.
+
+### Added
+
+- **Verilog interfaces, programs, primitives and class constructors are
+  callables**, as is a `pure virtual` prototype.
+- **Terraform and other HCL references are edges.** `var.x`, `local.x`,
+  `aws_vpc.main.id`, `data.aws_ami.x`, `module.vpc.id`, a `provider` alias and
+  `depends_on` reach the block they name, also inside `for_each`, `dynamic`
+  blocks, templates and heredocs. A name belongs to its own directory, so two
+  root modules with the same names stay apart. When a module's `source` is a
+  path in the tree, `module.m.id` also reaches its `output "id"`, and each
+  argument reaches the `variable` it sets. Terragrunt, Packer, Docker Bake and
+  `.tftest.hcl` references are read too. On terraform-aws-vpc the graph goes
+  from 0 to 4,687 edges.
+- **`.tofu` files are read**, and `.tofutest.hcl` files are test files.
+- **Terraform `locals` entries are nodes** (`local::name`).
+
+### Performance
+
+PERFORMANCE_TBD
+
+### Compatibility
+
+- **Default graphs change in Verilog and SystemVerilog**, and in VHDL trees
+  with components written in Verilog. Package functions and class methods are
+  named with their container (`p.f`, `p.c.m`, formerly `f` and `m`), and
+  functions in a named generate block with the block (`top.g.f`), so their
+  node ids change. `--dead-code` reports unused Verilog tasks it hid before.
+- Default graphs of HCL and Lean change: many new edges and nodes. A nested
+  Terraform block (`dynamic`, `provisioner`, `backend`) is no longer a node;
+  what it reads or runs belongs to the resource around it.
+- A Lean declaration written `_root_.A.f`, or with subscripts (`f₁`), now has
+  that name (`A.f`, `f₁`) and so another id.
+- Some C and C++ prototypes that were merged into another file's `static`
+  function are callables of their own now, and some repeated prototypes of one
+  function are one callable, so callable and edge counts move in repositories
+  with neither a lost nor a new call.
+- Dart and Swift files with syntax errors keep the old receiver guess: a
+  function there may be a method whose type the parser lost.
+
 ## [0.22.13] - 2026-12-27
 
 Bug fixes for code that spans libraries and languages, several of them reported
