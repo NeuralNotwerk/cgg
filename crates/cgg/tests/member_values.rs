@@ -436,6 +436,7 @@ object Top {
   trait Many { def go[A](a: A): Unit = {} }
   class H(go: Seq[Int]) extends Many { def r() = go(1) ; def s() = go.size }
   trait Decl { def name: String ; def go: Int }
+  object Decl { val other = 1 }
   class I(val name: String, val go: Int) extends Decl { def r = name + go }
 }
 ",
@@ -532,4 +533,28 @@ fn a_method_whose_type_a_syntax_error_hides_is_still_reached() {
     ]);
     let want = ["load -> refresh high", "use -> refresh medium"];
     assert_eq!(got.iter().map(String::as_str).collect::<Vec<_>>(), want);
+}
+
+#[test]
+fn a_scala_value_leads_to_the_declaration_of_another_file_it_implements() {
+    assert_edges(
+        &[
+            (
+                "t.scala",
+                "package p
+trait Has[T] { def client: T ; def full: Int = 1 }
+object Has { def make = 1 }
+",
+            ),
+            (
+                "c.scala",
+                "package p
+class C(val client: Int, override val full: Int) extends Base with Has[Int] {
+  def r() = client + full
+}
+",
+            ),
+        ],
+        &["C::r -> Has::client high"],
+    );
 }

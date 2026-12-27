@@ -102,6 +102,7 @@ type Placed = (String, (FileId, u32));
 
 /// What a Scala type has under the name of a value ([`Types::lent_method`]).
 enum Lent {
+    /// A method the resolver may choose instead.
     Overload,
     Declared(Vec<Placed>),
 }
@@ -218,9 +219,12 @@ impl<'a> Types<'a> {
             }
             for s in &f.member_scopes {
                 let path = path(f, &s.owner);
-                let of = t.by_stem.entry(type_stem(&s.owner)).or_default();
-                if !of.contains(&path) {
-                    of.push(path.clone());
+                // Nothing extends a Scala object (`Owner$`).
+                if !s.owner.ends_with('$') {
+                    let of = t.by_stem.entry(type_stem(&s.owner)).or_default();
+                    if !of.contains(&path) {
+                        of.push(path.clone());
+                    }
                 }
                 t.scopes.entry(path).or_default().push((fi, s));
             }
@@ -394,7 +398,19 @@ impl<'a> Types<'a> {
                     continue;
                 }
                 for (i, b) in self.bodies(&p, fi, &f.language) {
-                    next.extend(b.bases.iter().filter_map(|b| self.base(i, &p, b)));
+                    for b in &b.bases {
+                        let Some(base) = self.base(i, &p, b) else {
+                            // One of several types, any of which may declare it.
+                            let named = self.by_stem.get(type_stem(b)).into_iter();
+                            if named.flatten().any(|p| {
+                                self.bodyless.contains_key(&(p.clone(), r.name.as_str()))
+                            }) {
+                                return Some(Lent::Overload);
+                            }
+                            continue;
+                        };
+                        next.push(base);
+                    }
                 }
                 let at = (p, r.name.as_str());
                 if !r.paren_less && self.taking.contains(&at) {

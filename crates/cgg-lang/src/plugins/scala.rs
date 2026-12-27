@@ -823,7 +823,8 @@ impl<'a> ScalaWalker<'a> {
                 node,
                 super::attrs::collect_with_preceding(node, self.source),
             ),
-            has_body: node.kind() == "function_definition",
+            has_body: variant != DefVariant::Constructor
+                && node.kind() == "function_definition",
             ..Default::default()
         });
     }
