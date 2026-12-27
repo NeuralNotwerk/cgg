@@ -16,6 +16,8 @@ use cgg_core::graph::{CallableNode, Graph};
 use cgg_core::ids::{CallableId, FileId};
 use cgg_core::{CallableKind, CppUsing, FileFacts};
 
+use cgg_lang::member_values::DEPENDENT;
+
 use crate::cross_file::cpp_class_name;
 
 /// The C++ classes of the run, read once and shared by the same-file and
@@ -49,6 +51,19 @@ pub struct CppBases {
     /// Class path → the bare names of its bases that a scope around it, or
     /// a `using` of the tree, places in the tree.
     settled: HashMap<String, Vec<String>>,
+    /// Class path → its bases.
+    placed: HashMap<String, Vec<Base>>,
+}
+
+/// A base as a class writes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Base {
+    name: String,
+    /// The class of the tree it is; `None` where that is not certain.
+    path: Option<String>,
+    /// A template parameter is in it (`Box<T>`): a bare name is not looked
+    /// up there.
+    dependent: bool,
 }
 
 impl CppBases {
@@ -144,6 +159,45 @@ impl CppBases {
                 }
             }
         }
+        for s in facts
+            .iter()
+            .filter(|f| f.language == "cpp")
+            .flat_map(|f| &f.member_scopes)
+        {
+            let class = named_scopes(&s.owner);
+            let from = scope_of(&class).unwrap_or("");
+            let bases = s.bases.iter().map(|b| {
+                let inner = b.strip_prefix(DEPENDENT);
+                let written = inner.unwrap_or(b).trim();
+                let rooted = written.starts_with("::");
+                let base = named_scopes(written.trim_start_matches("::"));
+                let name = last_segment(&base).to_string();
+                let near = prefixes(if rooted { "" } else { from })
+                    .map(|p| join(p, &base))
+                    .find(|p| classes.contains(p));
+                // Through a `using namespace`.
+                let below = || {
+                    let mut ending = by_name
+                        .get(name.as_str())?
+                        .iter()
+                        .filter(|c| c.ends_with(&format!("::{base}")));
+                    let one = ending.next()?;
+                    ending.next().is_none().then(|| one.to_string())
+                };
+                Base {
+                    path: near.or_else(below),
+                    dependent: inner.is_some(),
+                    name,
+                }
+            });
+            let bases: Vec<Base> = bases.collect();
+            let slot = t.placed.entry(class).or_default();
+            for b in bases {
+                if !slot.contains(&b) {
+                    slot.push(b);
+                }
+            }
+        }
         // Keyed by bare name, as the chains it is asked about are.
         let mut bare: HashMap<String, Vec<String>> = HashMap::new();
         for (class, bases) in t.settled.drain() {
@@ -166,6 +220,31 @@ impl CppBases {
         path.split_once("::").is_some_and(|(head, _)| {
             !self.scopes.contains(head) && head.chars().any(|c| c.is_ascii_lowercase())
         })
+    }
+
+    /// Whether `class` has every base of its chain in the tree, and the class
+    /// `owner` is none of them (paths).
+    fn misses(&self, class: &str, owner: &str) -> bool {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut open = vec![class];
+        while let Some(c) = open.pop() {
+            if c == owner {
+                return false;
+            }
+            if !seen.insert(c) {
+                continue;
+            }
+            let Some(bases) = self.placed.get(c) else {
+                return false;
+            };
+            for b in bases {
+                let Some(path) = &b.path else {
+                    return false;
+                };
+                open.push(path);
+            }
+        }
+        true
     }
 
     /// Whether `class` reaches `ancestor` through settled bases (bare
@@ -391,6 +470,15 @@ impl CppScope<'_> {
         cids.iter().copied().filter(member).collect()
     }
 
+    /// Whether none of `cids` is a member, by what the tree declares or as
+    /// it is written (`void K::f() {…}`).
+    pub(crate) fn are_free(&self, cids: &[CallableId]) -> bool {
+        cids.iter().all(|c| {
+            self.member_of(*c).is_none()
+                && self.node(*c).is_some_and(|n| !defined_out_of_line(n))
+        })
+    }
+
     /// Whether `owner`, the class path a member is written under, is the
     /// class `path`. A definition under a `using namespace` leaves scopes
     /// off, unless what it writes is a class of its own.
@@ -429,6 +517,52 @@ impl CppScope<'_> {
             .is_none_or(|n| self.inherits_settled(self.scope_path(n), hits))
     }
 
+    /// Whether `owner` only shares its bare name with a base of `class`
+    /// (`struct A : y::B`, and `owner` is `x::B`).
+    fn is_namesake(&self, owner: &str, class: &str) -> bool {
+        let several = self
+            .tables
+            .by_name
+            .get(cpp_class_name(owner))
+            .is_some_and(|named| named.len() > 1);
+        several && {
+            let owner = named_scopes(owner);
+            self.tables.classes.contains(&owner) && self.tables.read.misses(class, &owner)
+        }
+    }
+
+    /// Whether a bare name written in the class scopes of `path` finds
+    /// `hits` only through a base that depends on a template parameter,
+    /// where C++ does not look.
+    fn only_dependent(&self, path: &str, hits: &[CallableId]) -> bool {
+        let owners: Vec<&str> = hits.iter().filter_map(|c| self.member_of(*c)).collect();
+        let is_owner = |t: &str| owners.iter().any(|o| cpp_class_name(o) == t);
+        for scope in std::iter::successors(Some(path), |p| scope_of(p)) {
+            if owners.iter().any(|o| self.is_class(o, scope)) {
+                return false;
+            }
+            let bases = self.tables.read.placed.get(&named_scopes(scope));
+            let mut dependent = false;
+            for b in bases.into_iter().flatten() {
+                let mut reached = is_owner(&b.name);
+                if !reached {
+                    self.walk_bases(&b.name, |t| {
+                        reached |= is_owner(t);
+                        Vec::new()
+                    });
+                }
+                if reached && !b.dependent {
+                    return false;
+                }
+                dependent |= reached;
+            }
+            if dependent {
+                return true;
+            }
+        }
+        false
+    }
+
     /// The candidates the class scopes of `path` declare or inherit: those
     /// of the innermost one that has any.
     fn class_hits(&self, path: &str, cids: &[CallableId]) -> Option<Vec<CallableId>> {
@@ -449,10 +583,12 @@ impl CppScope<'_> {
             if !own.is_empty() {
                 return Some(own);
             }
+            let class = named_scopes(path);
             let inherited = self.walk_bases(cpp_class_name(path), |t| {
                 owners
                     .iter()
                     .filter(|(_, o)| cpp_class_name(o) == t)
+                    .filter(|(_, o)| !self.is_namesake(o, &class))
                     .map(|(c, _)| *c)
                     .collect()
             });
@@ -749,7 +885,28 @@ impl CppScope<'_> {
             let free = |c: &CallableId| self.member_of(*c).is_none();
             return found(cids.iter().copied().filter(free).collect(), true, false);
         }
-        if let Some(mut hits) = self.class_hits(path, cids) {
+        // A function around the caller that takes the arguments.
+        let free_around = || {
+            cids.iter().any(|c| {
+                self.member_of(*c).is_none()
+                    && self.takes(*c, call.arity)
+                    && encloses(&self.home(*c), &within)
+            })
+        };
+        // `using Box<T>::f;` in the class brings it all the same.
+        let brought = || {
+            call.using.iter().any(|u| {
+                !u.directive
+                    && u.block.is_none()
+                    && last_segment(&u.path) == name
+                    && encloses(&named_scopes(&u.within), &within)
+                    && self.tables.classes.contains(&named_scopes(&u.within))
+            })
+        };
+        if let Some(mut hits) = self
+            .class_hits(path, cids)
+            .filter(|h| !(self.only_dependent(path, h) && free_around() && !brought()))
+        {
             // `using Base::f;` beside the class's own `f`: one set.
             let homes: Vec<String> = hits.iter().map(|h| self.home(*h)).collect();
             for u in call
@@ -1099,7 +1256,8 @@ impl CppScope<'_> {
             .is_some_and(|n| n.signature_hint.trim_end().ends_with(';'))
     }
 
-    fn takes(&self, c: CallableId, arity: Option<u32>) -> bool {
+    /// Whether `c` can be called with `arity` arguments, as far as known.
+    pub(crate) fn takes(&self, c: CallableId, arity: Option<u32>) -> bool {
         self.node(c).is_none_or(|n| {
             arity.is_none_or(|a| {
                 crate::type_hints::accepts_arity(&n.signature_hint, a) != Some(false)
@@ -1164,7 +1322,7 @@ fn misread_name(qn: &str) -> bool {
 
 /// Whether a definition names the scope it belongs to (`void K::f() {…}`).
 fn defined_out_of_line(n: &CallableNode) -> bool {
-    n.signature_hint.contains(&format!("::{}", n.simple_name))
+    cgg_lang::c_units::names_scope(&n.signature_hint, &n.simple_name)
 }
 
 /// `path` without its last segment, template arguments skipped:

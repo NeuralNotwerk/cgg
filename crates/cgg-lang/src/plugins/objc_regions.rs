@@ -149,8 +149,6 @@ pub(super) fn merge_cpp(
     }
     let read = plugin.extract(ctx, file, path, &tree, &out);
     facts.member_scopes = read.member_scopes;
-    // The members only: a call of a namespace's function is found by its
-    // bare name, which is how the Objective-C plugin records one.
     let (mut found, rest): (Vec<DefRecord>, Vec<DefRecord>) = read
         .definitions
         .into_iter()
@@ -158,7 +156,7 @@ pub(super) fn merge_cpp(
         .partition(|d| {
             d.qualified_name.contains("::")
                 && (d.class_member
-                    || d.signature_hint.contains(&format!("::{}", d.simple_name)))
+                    || crate::c_units::names_scope(&d.signature_hint, &d.simple_name))
         });
     for d in &mut found {
         d.cpp_member = true;
@@ -180,14 +178,14 @@ pub(super) fn merge_cpp(
         let inside = i > 0 && d.end_byte <= bodies[i - 1].1;
         !inside && !starts.contains(&d.start_byte)
     });
-    let free = |d: &DefRecord| {
-        d.has_body
-            && !d.class_member
+    let function = |d: &DefRecord| {
+        !d.class_member
             && matches!(
                 d.variant,
                 cgg_core::DefVariant::FreeFunction | cgg_core::DefVariant::InherentMethod
             )
     };
+    let free = |d: &DefRecord| d.has_body && function(d);
     // The Objective-C grammar reads a class before an unnamed namespace, and
     // all up to the next function, as that function's return type.
     for d in rest.iter().filter(|d| free(d)) {
@@ -199,6 +197,26 @@ pub(super) fn merge_cpp(
         }) {
             (o.start_byte, o.start_line) = (d.start_byte, d.start_line);
             o.signature_hint = d.signature_hint.clone();
+        }
+    }
+    // A function of a namespace, which the Objective-C grammar reads through,
+    // or its prototype.
+    // Where the two end it apart, the C++ grammar is right.
+    let mut scoped: std::collections::HashMap<(u32, &str, bool), &DefRecord> =
+        std::collections::HashMap::new();
+    for d in rest.iter().filter(|d| function(d)) {
+        scoped.insert((d.start_byte, &d.simple_name, d.has_body), d);
+        scoped.insert((d.end_byte, &d.simple_name, d.has_body), d);
+    }
+    for o in &mut facts.definitions {
+        if o.variant == cgg_core::DefVariant::FreeFunction
+            && let Some(d) = scoped
+                .get(&(o.end_byte, &o.simple_name, o.has_body))
+                .or_else(|| scoped.get(&(o.start_byte, &o.simple_name, o.has_body)))
+        {
+            o.qualified_name.clone_from(&d.qualified_name);
+            o.declared_return.clone_from(&d.declared_return);
+            (o.end_byte, o.end_line) = (d.end_byte, d.end_line);
         }
     }
     // A function whose return type (`std::map<A, B>`) the Objective-C
@@ -219,16 +237,21 @@ pub(super) fn merge_cpp(
         })
         .collect();
     for d in &mut lost {
-        d.qualified_name = d.simple_name.clone();
         d.variant = cgg_core::DefVariant::FreeFunction;
     }
-    // The head of one of these, read as a call of it.
+    // The head of one of these, or of a member, read as a call of it.
+    let named = |d: &DefRecord, r: &cgg_core::RefRecord, len: usize| {
+        d.simple_name.trim_start_matches('~') == r.name
+            && (d.start_byte..d.start_byte + len as u32).contains(&r.site_byte)
+    };
     facts.references.retain(|r| {
-        !lost.iter().any(|d| {
-            d.simple_name == r.name
-                && (d.start_byte..d.start_byte + d.signature_hint.len() as u32)
-                    .contains(&r.site_byte)
-        })
+        let i = found.partition_point(|d| d.start_byte <= r.site_byte);
+        let head = |d: &DefRecord| {
+            let sig = &d.signature_hint;
+            named(d, r, sig.find('(').unwrap_or(sig.len()))
+        };
+        let in_head = i > 0 && head(&found[i - 1]);
+        !in_head && !lost.iter().any(|d| named(d, r, d.signature_hint.len()))
     });
     facts.definitions.extend(found);
     facts.definitions.extend(lost);
@@ -292,6 +315,13 @@ fn blank_objc_tokens(code: &[u8], out: &mut [u8]) {
                         blank(out, i, end, b"0");
                         end
                     }
+                    b"synchronized" | b"catch" => {
+                        let open = after
+                            + code[after..].iter().take_while(|b| **b == b' ').count();
+                        let end = past(open).unwrap_or(after);
+                        blank(out, i, end, b"");
+                        end
+                    }
                     // `@"…"`, `@[…]`, `@autoreleasepool {`, `@try {`.
                     _ => {
                         blank(out, i, after, b"");
@@ -316,6 +346,22 @@ fn blank_objc_tokens(code: &[u8], out: &mut [u8]) {
                 let end = i + word(i);
                 if QUALIFIERS.contains(&&code[i..end]) || alone(i, end) {
                     blank(out, i, end, b"");
+                } else if &code[i..end] == b"for" {
+                    // `for (id x in xs)`
+                    let open = end
+                        + code[end..]
+                            .iter()
+                            .take_while(|b| b.is_ascii_whitespace())
+                            .count();
+                    let head = past(open).map_or(&[][..], |to| &code[open..to]);
+                    if let Some(p) = head.windows(4).position(|w| {
+                        w[0].is_ascii_whitespace()
+                            && &w[1..3] == b"in"
+                            && !(w[3].is_ascii_alphanumeric() || w[3] == b'_')
+                    }) && !head.contains(&b';')
+                    {
+                        blank(out, open + p + 1, open + p + 3, b":");
+                    }
                 }
                 end
             }

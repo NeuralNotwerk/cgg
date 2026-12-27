@@ -578,3 +578,50 @@ fn a_static_prototype_is_its_own_files() {
         ]
     );
 }
+
+/// `STATIC int f()` with `#define STATIC static`, in the file or a header it
+/// includes, is that file's own function; a macro that is empty in one
+/// branch, or that nothing here defines, says nothing.
+#[test]
+fn a_macro_for_static_is_read() {
+    for ext in ["c", "cpp", "m"] {
+        let (a, b, c) = (format!("a.{ext}"), format!("b.{ext}"), format!("c.{ext}"));
+        let got = edges(&[
+            (
+                "d.h",
+                "#define local static\n#define SINL static inline /* x */\n\
+                 #ifdef TEST\n#define MAYBE\n#else\n#define MAYBE static\n#endif\n",
+            ),
+            (
+                a.as_str(),
+                "#include \"d.h\"\n#define OWN static\n\
+                 local int f1(int a) { return a; }\n\
+                 SINL int f2(int a) { return a; }\n\
+                 OWN int f3(int a) { return a; }\n\
+                 MAYBE int f4(int a) { return a; }\n\
+                 int ua(void) { return f1(1) + f2(2) + f3(3); }\n",
+            ),
+            (c.as_str(), "local int f5(int a) { return a; }\n"),
+            (
+                b.as_str(),
+                "int f1(int a);\nint f2(int a);\nint f3(int a);\nint f4(int a);\n\
+                 int f5(int a);\n\
+                 int ub(void) { return f1(1) + f2(2) + f3(3) + f4(4) + f5(5); }\n",
+            ),
+        ]);
+        assert_eq!(
+            got,
+            [
+                format!("ua:7 -> f1@{a} high"),
+                format!("ua:7 -> f2@{a} high"),
+                format!("ua:7 -> f3@{a} high"),
+                format!("ub:6 -> f1@{b} high"),
+                format!("ub:6 -> f2@{b} high"),
+                format!("ub:6 -> f3@{b} high"),
+                format!("ub:6 -> f4@{a} high"),
+                format!("ub:6 -> f5@{c} high"),
+            ],
+            "{ext}"
+        );
+    }
+}

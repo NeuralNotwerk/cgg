@@ -138,7 +138,7 @@ pub fn prune(all_facts: &mut [FileFacts]) {
     let members = own(members);
     // Erlang: the arities of every clause by qualified name (`m:f`), for
     // the strict arity check below.
-    // Objective-C: the C functions of the tree (no `Class::` owner). A
+    // Objective-C: the functions of the tree, a namespace's included. A
     // bare value in a `.m` file names one of them, never a method — a
     // variable, a property or an ivar shares a method's name far more
     // often than it is the method.
@@ -146,7 +146,7 @@ pub fn prune(all_facts: &mut [FileFacts]) {
         .iter()
         .filter(|f| f.language == "objc")
         .flat_map(|f| f.definitions.iter())
-        .filter(|d| !d.qualified_name.contains("::"))
+        .filter(|d| d.variant == cgg_core::DefVariant::FreeFunction)
         .map(|d| d.simple_name.as_str())
         .collect();
     let objc_functions: HashSet<String> =

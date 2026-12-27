@@ -397,6 +397,11 @@ impl<'a> CppWalker<'a> {
             "preproc_def" | "preproc_call" => {
                 if node.kind() == "preproc_def" {
                     self.record_object_macro(node);
+                    super::c_family::record_specifier_macro(
+                        node,
+                        self.source,
+                        self.facts,
+                    );
                 }
                 if let Some(d) = super::c_macro::non_function_directive(node, self.source)
                 {
@@ -964,6 +969,15 @@ impl<'a> CppWalker<'a> {
             "call_expression" => field("function").and_then(|f| match f.kind() {
                 "identifier" | "qualified_identifier" => {
                     Some(format!("{}()", self.text(f)))
+                }
+                // `this->make()`
+                "field_expression" => {
+                    let part = |n: &str| f.child_by_field_name(n);
+                    part("argument")
+                        .filter(|a| a.kind() == "this")
+                        .and_then(|_| part("field"))
+                        .filter(|m| m.kind() == "field_identifier")
+                        .map(|m| format!("this->{}()", self.text(m)))
                 }
                 "template_function" => {
                     let cast = f.child_by_field_name("name").is_some_and(|n| {
@@ -1675,6 +1689,19 @@ impl<'a> CppWalker<'a> {
                         {
                             Some(v)
                         }
+                        // `T x = 3;`
+                        Some(v) if is_literal(v) => {
+                            let ty = type_name.clone();
+                            self.facts.constructions.push(cgg_core::Construction {
+                                type_name: ty,
+                                site_line: (d.start_position().row as u32) + 1,
+                                site_byte: d.start_byte() as u32,
+                                arity: 1,
+                                braced: false,
+                                literal: true,
+                            });
+                            continue;
+                        }
                         _ => continue,
                     }
                 }
@@ -1703,6 +1730,10 @@ impl<'a> CppWalker<'a> {
             site_byte: at.start_byte() as u32,
             arity: args.map_or(0, super::arg_count),
             braced: args.is_some_and(|a| a.kind() == "initializer_list"),
+            literal: args
+                .filter(|a| a.named_child_count() == 1)
+                .and_then(|a| a.named_child(0))
+                .is_some_and(is_literal),
         });
     }
 
@@ -2451,6 +2482,24 @@ fn immediate_class(qual: Node, source: &[u8]) -> Option<String> {
     }
 }
 
+/// Whether an expression is a constant of a built-in type.
+fn is_literal(e: Node) -> bool {
+    match e.kind() {
+        "unary_expression" => e.child_by_field_name("argument").is_some_and(is_literal),
+        k => matches!(
+            k,
+            "number_literal"
+                | "string_literal"
+                | "raw_string_literal"
+                | "concatenated_string"
+                | "char_literal"
+                | "true"
+                | "false"
+                | "null"
+        ),
+    }
+}
+
 /// Drop a C-family prototype when the tree also contains its body.
 ///
 /// Header `void Robot::on_gcode_received(void*);` and `Robot.cpp`'s
@@ -2485,7 +2534,12 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
                 DefVariant::FreeFunction | DefVariant::InherentMethod
             )
     };
-    let mut made_static: Vec<(usize, usize)> = Vec::new();
+    // `STATIC int f(void)`.
+    let mut made_static: Vec<(usize, usize)> = units.static_by_macro();
+    let by_macro: HashSet<(usize, usize)> = made_static.iter().copied().collect();
+    let is_static = |file: usize, i: usize, d: &DefRecord| {
+        says_static(&d.signature_hint) || by_macro.contains(&(file, i))
+    };
     let mut bodies: std::collections::HashMap<String, Vec<Body>> =
         std::collections::HashMap::new();
     for (file_idx, facts) in files.iter().enumerate() {
@@ -2497,10 +2551,11 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
         let declared_static: HashSet<(&str, String)> = facts
             .definitions
             .iter()
-            .filter(|d| {
-                unit && !d.has_body && is_free(d) && says_static(&d.signature_hint)
+            .enumerate()
+            .filter(|(i, d)| {
+                unit && !d.has_body && is_free(d) && is_static(file_idx, *i, d)
             })
-            .filter_map(|d| {
+            .filter_map(|(_, d)| {
                 Some((d.qualified_name.as_str(), overload_key(&d.signature_hint)?))
             })
             .collect();
@@ -2513,7 +2568,7 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
             };
             let is_macro = def.attributes.iter().any(|a| a == "macro");
             let mut private = unit && is_free(def) && !is_macro;
-            if private && !says_static(&def.signature_hint) {
+            if private && !is_static(file_idx, def_idx, def) {
                 private = !declared_static.is_empty()
                     && declared_static
                         .contains(&(def.qualified_name.as_str(), key.clone()));
@@ -2580,7 +2635,9 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
             });
             // Nor is a `static` prototype of a source file one of a
             // function of another.
-            if units.is_unit(file_idx) && is_free(def) && says_static(&def.signature_hint)
+            if units.is_unit(file_idx)
+                && is_free(def)
+                && is_static(file_idx, def_idx, def)
             {
                 hits.retain(|b| b.file == file_idx || units.reaches(file_idx, b.file));
             }

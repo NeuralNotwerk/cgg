@@ -649,3 +649,165 @@ template <typename Args> void base(int n) { struct Mine : public Args { int k; }
         ]
     );
 }
+
+/// A member a base declares in a header, its body outside the tree, hides a
+/// free function of the name from a bare call and from `this->f()`; not
+/// where the class's own chain has no such member, where the member takes
+/// other arguments, or where C++ does not look (`::f()`, a base that depends
+/// on a template parameter, a block's `using`).
+#[test]
+fn a_member_only_a_header_declares_hides_a_free_function() {
+    let base = "namespace x { struct B { void hook(); void loc(); }; }\n\
+                namespace y { struct B { int z; }; }\n\
+                struct Two { void hook(int, int); };\n\
+                template <class T> struct TB { void hook(); };\n";
+    let calls = "#include \"b.h\"\n\
+                 void hook() {}\n\
+                 void loc() {}\n\
+                 struct A : x::B { void run(); };\n\
+                 void A::run() { hook(); }\n\
+                 struct A1 : A { void run() { hook(); } };\n\
+                 struct A2 : A { void run() { this->hook(); } };\n\
+                 struct A3 : A { struct In { void run() { hook(); } }; };\n\
+                 struct A4 : TB<int> { void run() { hook(); } };\n\
+                 struct N1 : A { void run() { ::hook(); } };\n\
+                 struct N2 : y::B { void run() { hook(); } };\n\
+                 struct N3 : Two { void run() { hook(); } };\n\
+                 struct N4 { x::B b; void run() { hook(); } };\n\
+                 struct N5 : Outside { void run() { hook(); } };\n\
+                 template <class T> struct N6 : TB<T> { void run() { hook(); } };\n\
+                 struct N7 : A { void run() { using ::loc; loc(); } };\n\
+                 void run() { hook(); }\n";
+    let got = edges(&[("b.h", base), ("a.cpp", calls)]);
+    assert_eq!(
+        got,
+        [
+            "A1::run:6 -> x::B::hook high",
+            "A2::run:7 -> x::B::hook high",
+            "A3::In::run:8 -> x::B::hook high",
+            "A4::run:9 -> TB::hook high",
+            "A::run:5 -> x::B::hook high",
+            "N1::run:10 -> hook high",
+            "N2::run:11 -> hook high",
+            "N3::run:12 -> hook high",
+            "N4::run:13 -> hook high",
+            "N5::run:14 -> hook high",
+            "N6::run:15 -> hook high",
+            "N7::run:16 -> loc medium out-of-scope",
+            "run:17 -> hook high",
+        ]
+    );
+}
+
+/// Of two classes with one bare name, a base is the one its path names, also
+/// where the member has a body.
+#[test]
+fn a_base_is_not_a_class_that_shares_its_name() {
+    let src = "namespace x { struct B { void hook() {} }; }\n\
+               namespace y { struct B {}; struct C : B { void run() { hook(); } }; }\n\
+               void hook() {}\n\
+               struct D : y::B { void run() { hook(); } };\n\
+               struct E : x::B { void run() { hook(); } };\n\
+               namespace z { using namespace x; struct F : B { void run() { hook(); } }; }\n";
+    assert_eq!(
+        edges(&[("a.cpp", src)]),
+        [
+            "D::run:4 -> hook high",
+            "E::run:5 -> x::B::hook high",
+            "y::C::run:2 -> hook high",
+            "z::F::run:6 -> x::B::hook high",
+        ]
+    );
+}
+
+/// `using Box<T>::go;` in a class brings the member of a base that depends
+/// on a template parameter.
+#[test]
+fn a_using_of_a_dependent_bases_member_is_followed() {
+    let src = "template <class T> struct Box { void go() {} void stay() {} };\n\
+               void go() {}\n\
+               void stay() {}\n\
+               template <class T> struct Y : Box<T> {\n\
+               using Box<T>::go;\n\
+               void a() { go(); }\n\
+               void b() { stay(); }\n\
+               void c() { this->stay(); }\n\
+               };\n";
+    assert_eq!(
+        edges(&[("a.cpp", src)]),
+        [
+            "Y::a:6 -> Box::go high",
+            "Y::b:7 -> stay high",
+            "Y::c:8 -> Box::stay high",
+        ]
+    );
+}
+
+/// `this->make().f()` and `auto x = this->make(); x.f();` are typed by the
+/// member's declared result, the class's own or a base's, and never by a
+/// function or an unrelated class's member of the name.
+#[test]
+fn a_member_called_on_this_types_its_result() {
+    let src = "struct Q { void f() {} };\n\
+               struct R { void f() {} };\n\
+               R mine();\n\
+               struct Base { std::unique_ptr<Q> up() { return nullptr; } };\n\
+               struct Other { Q* layout() { return nullptr; } };\n\
+               struct Y : Base {\n\
+               Q mine() { return Q(); }\n\
+               Q* ptr(int a) { return nullptr; }\n\
+               void y1() { this->mine().f(); }\n\
+               void y2() { auto w = this->mine(); w.f(); }\n\
+               void y3() { this->ptr(1)->f(); }\n\
+               void y4() { this->up()->f(); }\n\
+               };\n\
+               struct W : ext::Widget {\n\
+               void w1() { this->layout()->f(); }\n\
+               void w2() { layout()->f(); }\n\
+               };\n";
+    let got = edges(&[("a.cpp", src)]);
+    let to_f: Vec<&str> = got
+        .iter()
+        .filter(|e| e.contains("::f "))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        to_f,
+        [
+            "W::w1:15 -> Q::f medium candidates",
+            "W::w1:15 -> R::f medium candidates",
+            "W::w2:16 -> Q::f medium candidates",
+            "W::w2:16 -> R::f medium candidates",
+            "Y::y1:9 -> Q::f high",
+            "Y::y2:10 -> Q::f high",
+            "Y::y3:11 -> Q::f high",
+            "Y::y4:12 -> Q::f high",
+        ]
+    );
+}
+
+/// `T x = 3;` runs a constructor, and a constant is never copied: a copy or
+/// move constructor is no candidate. A variable or a user-defined literal
+/// may be one.
+#[test]
+fn a_constant_constructs_without_the_copy_constructor() {
+    let src = "struct T { T(int a) {}\n\
+               T(const T& o) {}\n\
+               T(T&& o) {} };\n\
+               typedef int Num;\n\
+               void a() { T x = 3; }\n\
+               void b() { T x(-3); }\n\
+               void c() { T x{3}; }\n\
+               void d() { T x(5_km); }\n\
+               void e(T y) { T x = y; }\n\
+               void f() { Num n = 3; }\n";
+    assert_eq!(
+        edges(&[("a.cpp", src)]),
+        [
+            "a:5 -> T::T high",
+            "b:6 -> T::T high",
+            "c:7 -> T::T high",
+            "d:8 -> T::T medium candidates",
+        ]
+    );
+}

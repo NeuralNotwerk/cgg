@@ -16,6 +16,32 @@ use cgg_core::DefVariant;
 use cgg_core::stdlib::{FnMacroNaming, fn_defining_macro};
 use tree_sitter::Node;
 
+/// Records the `#define` `node` in [`cgg_core::FileFacts::specifier_macros`]
+/// when its replacement is words alone or empty.
+pub(super) fn record_specifier_macro(
+    node: Node,
+    source: &[u8],
+    facts: &mut cgg_core::FileFacts,
+) {
+    let text = |field: &str| {
+        node.child_by_field_name(field)
+            .and_then(|n| n.utf8_text(source).ok())
+            .unwrap_or("")
+    };
+    let value = text("value");
+    let value = value.split("/*").next().unwrap_or(value);
+    let value = value.split("//").next().unwrap_or(value);
+    let mut is_static = false;
+    for w in value.split_whitespace() {
+        if !w.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+            return;
+        }
+        is_static |= w == "static";
+    }
+    let name = text("name").to_string();
+    facts.specifier_macros.push((name, is_static));
+}
+
 /// Longest attribute text kept (as `attrs.rs`).
 const MAX_ATTR: usize = 512;
 

@@ -17,8 +17,22 @@ pub fn is_source_file(path: &Path) -> bool {
 
 /// Whether the head of a function's signature says `static`.
 pub fn says_static(signature: &str) -> bool {
+    head_words(signature).any(|w| w == "static")
+}
+
+/// Whether the signature of `name` writes the scope it belongs to
+/// (`int K::f() {…}`); `std::optional<int> opt()` does not.
+pub fn names_scope(signature: &str, name: &str) -> bool {
+    let word = format!("::{name}");
+    signature.match_indices(&word).any(|(i, _)| {
+        !signature[i + word.len()..]
+            .starts_with(|c: char| c.is_alphanumeric() || c == '_')
+    })
+}
+
+fn head_words(signature: &str) -> impl Iterator<Item = &str> {
     let head = signature.split('(').next().unwrap_or(signature);
-    head.split_whitespace().any(|w| w == "static")
+    head.split_whitespace()
 }
 
 fn last(path: &str) -> &str {
@@ -104,6 +118,61 @@ impl<'a> Units<'a> {
             .copied()
             .filter(|i| self.files[*i].path.ends_with(&tail))
             .collect()
+    }
+
+    /// The functions of source files that a macro makes `static`: file and
+    /// definition. The macro is the file's own, else what its includes
+    /// bring, and each of its definitions has to say `static`: one empty in
+    /// a test build opens the function to other files.
+    pub(crate) fn static_by_macro(&mut self) -> Vec<(usize, usize)> {
+        let files = self.files.clone();
+        let macros = || {
+            let numbered = files.iter().enumerate();
+            numbered.flat_map(|(i, f)| f.specifier_macros.iter().map(move |m| (i, m)))
+        };
+        let mut defined: HashMap<&str, Vec<(usize, bool)>> = HashMap::new();
+        for (_, (name, is_static)) in macros() {
+            if *is_static {
+                defined.insert(name, Vec::new());
+            }
+        }
+        if defined.is_empty() {
+            return Vec::new();
+        }
+        for (i, (name, is_static)) in macros() {
+            if let Some(at) = defined.get_mut(name.as_str()) {
+                at.push((i, *is_static));
+            }
+        }
+        let mut out = Vec::new();
+        for (i, f) in files.iter().enumerate() {
+            if !cgg_core::same_family(&f.language, "c") || !self.is_unit(i) {
+                continue;
+            }
+            let mut read: HashMap<&str, bool> = HashMap::new();
+            for (di, d) in f.definitions.iter().enumerate() {
+                let by_macro = head_words(&d.signature_hint)
+                    .filter(|w| *w != d.simple_name)
+                    .any(|w| {
+                        let Some((name, at)) = defined.get_key_value(w) else {
+                            return false;
+                        };
+                        *read.entry(name).or_insert_with(|| {
+                            let mut here: Vec<bool> =
+                                at.iter().filter(|m| m.0 == i).map(|m| m.1).collect();
+                            if here.is_empty() {
+                                let brought = at.iter().filter(|m| self.reaches(i, m.0));
+                                here = brought.map(|m| m.1).collect();
+                            }
+                            !here.is_empty() && here.iter().all(|s| *s)
+                        })
+                    });
+                if by_macro {
+                    out.push((i, di));
+                }
+            }
+        }
+        out
     }
 
     /// Whether the includes of the file `from` reach the file `to`.

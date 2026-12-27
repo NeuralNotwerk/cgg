@@ -4539,7 +4539,7 @@ pub fn resolve(
                     if lang == "cpp"
                         && !macro_body
                         && !rooted
-                        && is_bare_call(r)
+                        && (is_bare_call(r) || r.receiver_hint == "this")
                         && direct_imports.contains_key(&r.name)
                         && let Some(bound) = cpp_intra.get(&(src, r.site_byte))
                     {
@@ -4568,7 +4568,14 @@ pub fn resolve(
                                         })
                                 }),
                         );
-                        if all.len() > hidden.len()
+                        if r.receiver_hint == "this" {
+                            // `this->f()` runs no function that is no member.
+                            hiding = cpp_scope
+                                .of_this(src, &all)
+                                .filter(|_| cpp_scope.are_free(&hidden))
+                                .filter(|m| !hidden.iter().any(|c| m.contains(c)))
+                                .unwrap_or_default();
+                        } else if all.len() > hidden.len()
                             && let Some(found) = cpp_scope.lookup(
                                 &crate::cpp_scope::NameCall {
                                     caller: src,
@@ -4580,8 +4587,14 @@ pub fn resolve(
                             )
                             && !found.doubt
                             // What was bound may be its definition, read
-                            // in the wrong scope (`#if` around a brace).
-                            && !found.cids.iter().all(|c| cpp_scope.is_bodiless(*c))
+                            // in the wrong scope (`#if` around a brace). A
+                            // member's names its class wherever it stands.
+                            && (!found.cids.iter().all(|c| cpp_scope.is_bodiless(*c))
+                                || found.in_class
+                                    && cpp_scope.are_free(&hidden)
+                                    && found.cids.iter().any(|c| {
+                                        cpp_scope.takes(*c, r.arity)
+                                    }))
                             && !hidden.iter().any(|c| found.cids.contains(c))
                         {
                             hiding = found.cids;
@@ -5392,6 +5405,19 @@ pub fn resolve(
                 };
                 // C++: the scopes around the caller decide which of the
                 // names the include closure brings is meant.
+                if !hiding.is_empty() && r.receiver_hint == "this" {
+                    module_certain = hiding.len() == 1
+                        && enclosing
+                            .is_some_and(|src| cpp_scope.this_settled(src, &hiding))
+                        && import_binding_certain(
+                            graph,
+                            hiding[0],
+                            facts.file,
+                            &qn_collisions,
+                            &by_simple,
+                            &file_mods,
+                        );
+                }
                 let mut adl_open = false;
                 let resolved =
                     if !hiding.is_empty() {
@@ -15090,10 +15116,10 @@ fn try_resolve_ref(
                 v.iter()
                     .copied()
                     .filter(|c| {
-                        graph
-                            .callables
-                            .get(c)
-                            .is_some_and(|n| n.qualified_name.contains("::"))
+                        graph.callables.get(c).is_some_and(|n| {
+                            n.qualified_name.contains("::")
+                                && n.kind != CallableKind::Function
+                        })
                     })
                     .collect()
             })
