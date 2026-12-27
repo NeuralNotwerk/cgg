@@ -2141,7 +2141,6 @@ pub fn resolve(
         .collect();
     let replaced_shell_fns = crate::shell_defs::hidden_from_others(facts);
     let export_lists = ExportLists::build(facts);
-    let lean_imports = LeanImports::build(facts);
     let mut multi_file_qns: std::collections::HashSet<(String, String)> =
         std::collections::HashSet::new();
     // Functions nested in another function, in the languages whose bare
@@ -3206,6 +3205,8 @@ pub fn resolve(
     let _sp_loop = cgg_core::profile::span("xfile::parallel-loop");
     let sql_routines = crate::sql_names::SqlRoutines::build(facts, &callables_by_span);
     let vhdl_units = crate::vhdl::VhdlUnits::build(facts, &callables_by_span);
+    let lean_names = crate::lean_names::LeanNames::build(facts, &callables_by_span);
+    let hcl_modules = crate::hcl_refs::HclModules::build(facts, &callables_by_span);
     let verilog_units = crate::verilog::VerilogUnits::build(facts, &callables_by_span);
     let jvm_names = jvm_declared_names(facts);
     let jvm_scope = crate::jvm_calls::JvmScope::build(facts);
@@ -3219,6 +3220,9 @@ pub fn resolve(
                 &callables_by_span,
                 fanout_cap,
             );
+        }
+        if facts.language == "lean" {
+            return crate::lean_names::resolve_file(facts, &lean_names, fanout_cap);
         }
         if facts.verilog.is_some() {
             return crate::verilog::resolve_file(
@@ -3241,6 +3245,15 @@ pub fn resolve(
             let _sp_file = cgg_core::profile::span("xfile::per-file");
             let mut out = CrossFileOutput::default();
             let lang = facts.language.clone();
+            if lang == "hcl" {
+                crate::hcl_refs::resolve_file(
+                    &mut out,
+                    facts,
+                    &hcl_modules,
+                    &callables_by_span,
+                    fanout_cap,
+                );
+            }
             let mut built_fields: HashMap<&str, Vec<&cgg_core::BuiltField>> =
                 HashMap::new();
             for b in &facts.built_fields {
@@ -4023,10 +4036,6 @@ pub fn resolve(
                                         .push(path.to_string());
                                 }
                             }
-                            // Lean `import A.B` loads a file, opening no
-                            // namespace (`open` does): its declarations are
-                            // in reach (`LeanImports`), not bare names.
-                            "lean" => {}
                             "haskell" | "erlang" | "elixir" | "fsharp" | "ocaml" => {
                                 // Elixir `import M, only: [f: 1]`: the
                                 // module is what precedes the options.
@@ -4278,8 +4287,6 @@ pub fn resolve(
                 } else {
                     Default::default()
                 };
-            // Lean: the files this one's `import`s reach, transitively.
-            let lean_reach = (lang == "lean").then(|| lean_imports.reach(facts.file));
             let locals = &heads.locals;
             let scala_wild = if lang == "scala" {
                 with_ancestors(
@@ -5567,33 +5574,6 @@ pub fn resolve(
                     })
                 } else {
                     resolved
-                };
-                // Lean: a declaration of another file is in scope only
-                // through the `import` chain (`B.foo` with no `import B`
-                // is no call of `B.foo`).
-                let resolved = match &lean_reach {
-                    Some(reach) => resolved.and_then(|cids| {
-                        let (kept, hidden): (Vec<CallableId>, Vec<CallableId>) =
-                            cids.into_iter().partition(|c| {
-                                graph
-                                    .callables
-                                    .get(c)
-                                    .is_none_or(|n| reach.contains(&n.file))
-                            });
-                        if kept.is_empty() {
-                            refused_module = hidden.first().and_then(|c| {
-                                graph
-                                    .callables
-                                    .get(c)
-                                    .and_then(|n| lean_imports.module_of(n.file))
-                            });
-                            module_certain = false;
-                            None
-                        } else {
-                            Some(kept)
-                        }
-                    }),
-                    None => resolved,
                 };
                 // Scala: a bare call never reaches a member of the
                 // calling class's companion object (or, from the object,
@@ -12997,77 +12977,6 @@ pub(crate) fn one_method(graph: &Graph, cids: &[CallableId], fanout_cap: usize) 
                     && n.qualified_name == first.qualified_name
             })
         })
-}
-
-/// Lean's import graph: each `.lean` file's module name (its path, `/`
-/// as `.`, less `.lean`) and the files its `import`s name, a module
-/// matched as a suffix of a path on a segment boundary (the package root
-/// is not read).
-#[derive(Default)]
-struct LeanImports {
-    modules: HashMap<FileId, String>,
-    edges: HashMap<FileId, Vec<FileId>>,
-}
-
-impl LeanImports {
-    fn build(facts: &[FileFacts]) -> Self {
-        let lean: Vec<&FileFacts> =
-            facts.iter().filter(|f| f.language == "lean").collect();
-        let mut out = Self::default();
-        if lean.is_empty() {
-            return out;
-        }
-        let mut by_suffix: HashMap<String, Vec<FileId>> = HashMap::new();
-        for f in &lean {
-            let stem = f.path.with_extension("");
-            let segs: Vec<String> = stem
-                .components()
-                .filter_map(|c| match c {
-                    std::path::Component::Normal(s) => {
-                        Some(s.to_string_lossy().into_owned())
-                    }
-                    _ => None,
-                })
-                .collect();
-            for i in 0..segs.len() {
-                by_suffix
-                    .entry(segs[i..].join("."))
-                    .or_default()
-                    .push(f.file);
-            }
-            out.modules.insert(f.file, segs.join("."));
-        }
-        for f in &lean {
-            let mut to: Vec<FileId> = f
-                .imports
-                .iter()
-                .filter(|i| i.kind == "import")
-                .flat_map(|i| by_suffix.get(i.path.trim()).into_iter().flatten().copied())
-                .collect();
-            to.sort();
-            to.dedup();
-            out.edges.insert(f.file, to);
-        }
-        out
-    }
-
-    /// `file` and every file its imports reach.
-    fn reach(&self, file: FileId) -> std::collections::HashSet<FileId> {
-        let mut seen = std::collections::HashSet::from([file]);
-        let mut stack = vec![file];
-        while let Some(f) = stack.pop() {
-            for &g in self.edges.get(&f).map(Vec::as_slice).unwrap_or(&[]) {
-                if seen.insert(g) {
-                    stack.push(g);
-                }
-            }
-        }
-        seen
-    }
-
-    fn module_of(&self, file: FileId) -> Option<String> {
-        self.modules.get(&file).cloned()
-    }
 }
 
 /// What a module lets an importing file see, read run-wide: Perl

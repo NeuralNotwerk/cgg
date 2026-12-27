@@ -73,6 +73,9 @@ pub const DEFAULT_EXPORT_ATTR: &str = "default-export";
 /// object may call the function, and no call names it.
 pub const HELD_OBJECT_ATTR: &str = "held-object";
 
+/// The attribute of the word a Lean `macro`, `elab` or `notation` defines.
+pub const LEAN_SYNTAX_ATTR: &str = "syntax";
+
 /// The attribute of a SQL trigger: the database fires it, and no call names
 /// it.
 pub const SQL_TRIGGER_ATTR: &str = "trigger";
@@ -2084,6 +2087,12 @@ pub struct FileFacts {
     /// What only the VHDL linker reads (see [`VhdlFacts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vhdl: Option<Box<VhdlFacts>>,
+    /// What the Lean linker reads (see [`crate::LeanFacts`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lean: Option<Box<crate::LeanFacts>>,
+    /// What the HCL linker reads (see [`HclFacts`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hcl: Option<Box<HclFacts>>,
     /// What only the Verilog linker reads (see [`crate::VerilogFacts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verilog: Option<Box<crate::VerilogFacts>>,
@@ -3168,6 +3177,33 @@ pub struct ErlangImport {
     pub complete: bool,
 }
 
+/// What one HCL file names, for `cgg_resolve::hcl_refs`. A block goes by
+/// its labels joined with `::`, type first (`variable::region`), and a
+/// `locals` entry by `local::name`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HclFacts {
+    pub refs: Vec<HclRef>,
+    /// `(block, source)` of the `module` blocks, and of the `run` blocks
+    /// of a test, that write a `source`.
+    pub sources: Vec<(String, String)>,
+    /// `(start byte, alias)` of the `provider` blocks that write an
+    /// `alias`: several blocks share the name `provider::aws`.
+    pub aliases: Vec<(u32, String)>,
+}
+
+/// One name an HCL expression reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HclRef {
+    pub line: u32,
+    pub byte: u32,
+    /// The blocks it may name, the first declared one being meant. A
+    /// provider's alias follows its name (`provider::aws.west`).
+    pub targets: Vec<String>,
+    /// The block whose module declares the target (`module::vpc` for the
+    /// `id` of `module.vpc.id`); empty for the file's own module.
+    pub through: String,
+}
+
 /// `DefRecord::attributes` entry of a SystemVerilog interface: it is
 /// elaborated with the design that names it as a port or a virtual
 /// interface, so no instance need name it.
@@ -3851,6 +3887,8 @@ impl FileFacts {
             erlang: None,
             haskell: None,
             vhdl: None,
+            hcl: None,
+            lean: None,
             verilog: None,
             keyed_objects: Vec::new(),
             py: None,

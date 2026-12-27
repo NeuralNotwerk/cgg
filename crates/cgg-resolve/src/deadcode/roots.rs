@@ -132,6 +132,18 @@ const IMPLICIT_RUST_TRAITS: &[&str] = &[
     "MapAccess",
 ];
 
+/// The HCL blocks that do nothing unless something reads them.
+const HCL_READ_ONLY: &[&str] = &[
+    "variable",
+    "local",
+    "data",
+    "ephemeral",
+    "dependency",
+    "feature",
+    "function",
+    "source",
+];
+
 /// Lifecycle hooks a framework or runtime invokes directly.
 const LIFECYCLE: &[(&str, &[&str])] = &[
     // `<clinit>`/`<instance-init>`: initializer blocks, which the JVM runs
@@ -1547,6 +1559,23 @@ pub(crate) fn discover_with(
                 RootKind::LifecycleCallback,
                 "sql:trigger",
                 "fired by the database".to_string(),
+                &mut seen,
+            );
+            continue;
+        }
+
+        // Terraform applies every resource and prints every output; only
+        // what exists to be read can be unused.
+        if lang == "hcl"
+            && !HCL_READ_ONLY
+                .contains(&node.qualified_name.split("::").next().unwrap_or_default())
+        {
+            set.push(
+                graph,
+                *id,
+                RootKind::LifecycleCallback,
+                "hcl:applied",
+                "applied by the tool that reads the file".to_string(),
                 &mut seen,
             );
             continue;

@@ -52,6 +52,8 @@ pub mod kotlin;
 mod kotlin_headers;
 mod kotlin_values;
 pub mod lean;
+mod lean_read;
+mod lean_tokens;
 pub mod lua;
 mod lua_tables;
 pub(crate) mod manifest;

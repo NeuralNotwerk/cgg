@@ -1256,6 +1256,12 @@ pub trait LanguagePlugin: Send + Sync + fmt::Debug {
         None
     }
 
+    /// Whether [`Self::extract`] reads the tree. When it does not, a run
+    /// without `--externals` (whose side channels do) parses a blank file.
+    fn reads_tree(&self) -> bool {
+        true
+    }
+
     fn ts_language(&self) -> tree_sitter::Language;
 
     /// The grammar to parse one file with. Defaults to [`Self::ts_language`];

@@ -225,8 +225,8 @@ pub fn classify_test_file(path: &Path, language: &str) -> Option<TestFileReason>
         "clojure" => ["_test.clj", "_test.cljs", "_test.cljc"]
             .iter()
             .any(|s| lower.ends_with(s)),
-        // `terraform test`.
-        "hcl" => lower.ends_with(".tftest.hcl"),
+        // `terraform test`, `tofu test`.
+        "hcl" => lower.ends_with(".tftest.hcl") || lower.ends_with(".tofutest.hcl"),
         // shUnit2's `*_test.sh` and the `test_*.sh`/`*_tests.sh` suites
         // shell projects run (`.bash` alike); bats-core runs `*.bats` and
         // its `setup_suite.bash`.

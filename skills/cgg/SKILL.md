@@ -650,11 +650,11 @@ Common reasons calls don't resolve:
 
 - Dynamic dispatch through generics or trait objects
 - Reflection / eval / dynamic require
-- Languages that yield no cross-file edges at all — HCL and Assembly. Most
-  other languages *do* have it (Bash `source`, Clojure `:require`, Elixir
-  `alias`, Erlang `-include`, Fortran `use`, Julia `using`, …); see the
-  project README's language table for the per-language matrix and the
-  benchmark table for how much of it lands in practice.
+- Assembly, the one language with no cross-file edges at all. The others
+  *do* have them (Bash `source`, Clojure `:require`, Elixir `alias`, Erlang
+  `-include`, Fortran `use`, Julia `using`, …); see the project README's
+  language table for the per-language matrix and the benchmark table for how
+  much of it lands in practice.
 
 This is a feature: cgg records what it doesn't know rather than
 silently guessing.
