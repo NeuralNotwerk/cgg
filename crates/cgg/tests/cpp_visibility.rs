@@ -470,3 +470,111 @@ fn files_of_a_unity_build_see_each_other() {
         Vec::<String>::new()
     );
 }
+
+/// A prototype is never another source file's `static` function: with no
+/// other body the call stays at the declaration.
+#[test]
+fn a_prototype_alone_is_not_a_static_functions() {
+    let own = "int helper(void) { return 1; }\nint one(void) { return helper(); }\n";
+    let hidden = format!("static {own}");
+    let user = "int helper(void);\nint two(void) { return helper(); }\n";
+    for ext in ["c", "cpp", "mm"] {
+        let (a, b, c) = (format!("a.{ext}"), format!("b.{ext}"), format!("c.{ext}"));
+        let in_a = format!("one:2 -> helper@{a} high");
+        let run = |files: &[(&str, &str)]| -> Vec<String> {
+            edges(files).into_iter().filter(|e| *e != in_a).collect()
+        };
+        let to = |file: &str| vec![format!("two:2 -> helper@{file} high")];
+        assert_eq!(run(&[(&a, &hidden), (&b, user)]), to(&b));
+        // A prototype of a header, and a `static` told by the prototype only.
+        assert_eq!(
+            run(&[
+                (&a, &hidden),
+                ("h.h", "int helper(void);\n"),
+                (&b, "#include \"h.h\"\nint two(void) { return helper(); }\n"),
+            ]),
+            to("h.h")
+        );
+        let by_prototype = format!("static int helper(void); {own}");
+        assert_eq!(run(&[(&a, &by_prototype), (&b, user)]), to(&b));
+        // The file that defines it for the program, and one that includes it.
+        assert_eq!(
+            run(&[
+                (&a, &hidden),
+                (&b, user),
+                (&c, "int helper(void) { return 1; }\n")
+            ]),
+            to(&c)
+        );
+        let includes = format!("#include \"{a}\"\n{user}");
+        assert_eq!(
+            run(&[(&a, &hidden), (&b, &includes)]),
+            [format!("two:3 -> helper@{a} high")]
+        );
+        let unity = format!("#include \"{a}\"\n#include \"{b}\"\n");
+        assert_eq!(run(&[(&a, &hidden), (&b, user), (&c, &unity)]), to(&a));
+    }
+}
+
+/// Nor is one of a namespace. One whose own file includes the prototype is
+/// `static` in some builds only, and another file reaches it.
+#[test]
+fn a_static_function_of_a_namespace_and_one_a_header_declares() {
+    assert_eq!(
+        edges(&[
+            (
+                "a.cpp",
+                "namespace n { static int h() { return 1; }\nint one() { return h(); } }\n"
+            ),
+            (
+                "b.cpp",
+                "namespace n { int h();\nint two() { return h(); } }\n"
+            ),
+        ]),
+        ["one:2 -> n::h@a.cpp high", "two:2 -> n::h@b.cpp high"]
+    );
+    assert_eq!(
+        edges(&[
+            ("k.h", "int probe(int a);\n"),
+            (
+                "a.c",
+                "#include \"k.h\"\n#ifndef TEST\nstatic\n#endif\nint probe(int a) { return a; }\nint s(void) { return probe(1); }\n",
+            ),
+            (
+                "b.c",
+                "#include \"k.h\"\nint t(void) { return probe(1); }\n"
+            ),
+        ]),
+        ["s:6 -> probe@a.c high", "t:2 -> probe@a.c high"]
+    );
+}
+
+/// A `static` prototype is its own file's body's, whatever way that is
+/// written, and a header's `static inline` body every includer's.
+#[test]
+fn a_static_prototype_is_its_own_files() {
+    assert_eq!(
+        edges(&[
+            (
+                "a.c",
+                "static void enc(unsigned char *, int);\nvoid go(void) { enc(0, 1); }\nstatic void enc(out, n) unsigned char *out; int n; {}\n",
+            ),
+            (
+                "b.c",
+                "static int alt(void);\nint run(void) { return alt(); }\n#if A\nstatic int alt(void) { return 1; }\n#else\nstatic int alt(void) { return 2; }\n#endif\n",
+            ),
+            (
+                "d.c",
+                "static int alt2(void);\nint run2(void) { return alt2(); }\n#if A\nstatic int alt2(void) { return 1; }\n#endif\n#if B\nstatic int alt2(void) { return 2; }\n#endif\n",
+            ),
+            ("h.h", "static inline int inl(void) { return 1; }\n"),
+            ("c.c", "#include \"h.h\"\nint use(void) { return inl(); }\n"),
+        ]),
+        [
+            "go:2 -> enc@a.c high",
+            "run2:2 -> alt2@d.c medium",
+            "run:2 -> alt@b.c medium",
+            "use:2 -> inl@h.h high",
+        ]
+    );
+}

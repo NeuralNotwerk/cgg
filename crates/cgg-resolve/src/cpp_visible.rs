@@ -11,6 +11,7 @@
 use std::collections::{HashMap, HashSet};
 
 use cgg_core::{CallableId, DefVariant, FileFacts, FileId};
+use cgg_lang::c_units::{is_source_file, says_static};
 
 use crate::cpp_scope::{last_segment, named_scopes, scope_of};
 use crate::modules::FileModules;
@@ -71,22 +72,6 @@ pub(crate) type Closure = (Vec<FileId>, HashSet<FileId>);
 
 fn is_c_family(f: &FileFacts) -> bool {
     matches!(f.language.as_str(), "c" | "cpp" | "objc")
-}
-
-/// A file compiled by itself, by its extension.
-fn is_source_file(path: &std::path::Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-        matches!(
-            e.to_ascii_lowercase().as_str(),
-            "c" | "cc" | "cpp" | "cxx" | "c++" | "cu" | "hip" | "m" | "mm"
-        )
-    })
-}
-
-/// Whether the head of a function's signature says `static`.
-fn says_static(signature: &str) -> bool {
-    let head = signature.split('(').next().unwrap_or(signature);
-    head.split_whitespace().any(|w| w == "static")
 }
 
 /// What the bases of the tree's C++ classes declare, by bare class name.
@@ -229,7 +214,8 @@ impl CppVisibility {
                 if unit {
                     let unnamed = scope.is_some_and(|s| s.contains("(anonymous)"));
                     let free = !d.class_member && d.variant != DefVariant::Constructor;
-                    let internal = free && says_static(&d.signature_hint);
+                    let internal =
+                        free && (d.declared_static || says_static(&d.signature_hint));
                     if declared_here.is_some() || unnamed || internal {
                         let derived = declared_here
                             .filter(|has_base| **has_base)
@@ -387,8 +373,10 @@ impl CppVisibility {
         &'a self,
         caller: &'a FileFacts,
         mods: &'a FileModules,
+        twins: &'a HashMap<CallableId, Vec<CallableId>>,
     ) -> CppView<'a> {
         CppView {
+            twins,
             table: self,
             caller: caller.file,
             mods,
@@ -409,6 +397,9 @@ pub(crate) struct CppView<'a> {
     table: &'a CppVisibility,
     caller: FileId,
     mods: &'a FileModules,
+    /// Each definition with the others of its name and file, when each sits
+    /// under a condition of its own.
+    twins: &'a HashMap<CallableId, Vec<CallableId>>,
     active: bool,
     instantiated: bool,
     /// A C file: `ops->close(f)` calls whatever the field holds, and that is
@@ -418,6 +409,24 @@ pub(crate) struct CppView<'a> {
 }
 
 impl CppView<'_> {
+    /// Whether `cids` are the calling file's own definitions of one name, each
+    /// under a condition of its own: no include is needed to see them.
+    pub(crate) fn are_own_alternatives(
+        &self,
+        graph: &cgg_core::Graph,
+        cids: &[CallableId],
+    ) -> bool {
+        cids.first().is_some_and(|first| {
+            graph
+                .callables
+                .get(first)
+                .is_some_and(|n| n.file == self.caller)
+                && self.twins.get(first).is_some_and(|set| {
+                    set.len() == cids.len() && cids.iter().all(|c| set.contains(c))
+                })
+        })
+    }
+
     fn sees(&self, f: FileId) -> bool {
         f == self.caller || self.mods.includes.contains_key(&f) || self.around_holds(f)
     }

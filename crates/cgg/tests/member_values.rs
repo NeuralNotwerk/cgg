@@ -1,6 +1,8 @@
-//! A bare call of a field that holds a function (C#, Dart, Swift, Groovy)
-//! reaches no function of the name declared further out, and a Kotlin
-//! built-in type no class of its name in a package the file does not open.
+//! A bare call of a field that holds a function (C#, Dart, Swift, Groovy,
+//! Scala, C++) reaches no function of the name declared further out, a call
+//! on a receiver no top-level function (Dart, Swift, Kotlin `this`), and a
+//! Kotlin built-in type no class of its name in a package the file does not
+//! open.
 
 use assert_cmd::Command;
 use std::collections::BTreeSet;
@@ -337,5 +339,261 @@ class Outer { class Result { fun ok() {} }
             "t.a -> q.Pair.swap high",
             "u.Outer.a -> u.Outer.Result.ok high",
         ],
+    );
+}
+
+#[test]
+fn a_cpp_data_member_is_what_a_bare_call_runs() {
+    let held = "#include <functional>
+void hook() {} void far() {}
+struct Base { std::function<void()> hook; };
+struct A { void (*hook)(int), (*far)(int); void m() { hook(1); far(1); this->hook(1); }
+  void out(); struct In { void in() { hook(1); } }; };
+void A::out() { hook(1); [&] { hook(1); }(); }
+struct B : Base { void m() { hook(); } };
+template <class T> struct TB { T hook; void m() { hook(); } };
+template <class T> struct D : TB<T> { void m() { this->hook(); } };
+struct U { union { void (*hook)(); int x; }; void m() { hook(); } };
+";
+    for file in ["a.cpp", "a.mm"] {
+        assert_edges(&[(file, held)], &[]);
+    }
+}
+
+#[test]
+fn a_cpp_call_that_is_not_the_data_members_keeps_its_function() {
+    assert_edges(
+        &[(
+            "a.cpp",
+            "#include <functional>
+void hook() {}
+namespace far { void hook() {} }
+struct A { std::function<void()> hook; void q() { ::hook(); }
+  void u() { using far::hook; hook(); } };
+template <class T> struct TB { std::function<void()> hook; };
+template <class T> struct D : TB<T> { void m() { hook(); } };
+struct Out : Unknown { void m() { hook(); } };
+struct Other { void m() { hook(); } };
+void plain(A& a) { hook(); }
+",
+        )],
+        &[
+            "A::q -> hook high",
+            "A::u -> far::hook high",
+            "D::m -> hook high",
+            "Out::m -> hook high",
+            "Other::m -> hook high",
+            "plain -> hook high",
+        ],
+    );
+}
+
+#[test]
+fn a_scala_value_is_what_a_bare_call_runs() {
+    assert_edges(
+        &[(
+            "a.scala",
+            "package p
+object Top {
+  def go(): Unit = {}
+  trait TV { val go: () => Unit }
+  trait Mid extends TV
+  class A { val go = () => () ; def r() = go() ; class In { def i() = go() } }
+  class B(go: () => Unit) { def r() = go() }
+  class C extends Mid { def r() = go() }
+  class PV(val go: () => Unit)
+  class D extends PV(null) { def r() = go() }
+  class E { self: TV => def r() = go() }
+  object F { lazy val go = () => () ; def r() = go() }
+  trait Conc { def go: () => Unit = null }
+  class G(override val go: () => Unit) extends Conc { def r() = go() }
+}
+",
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn a_scala_call_out_of_the_values_reach_keeps_its_method() {
+    assert_edges(
+        &[(
+            "a.scala",
+            "package p
+object Top {
+  def go(): Unit = {}
+  class PB(go: () => Unit)
+  class A extends PB(null) { def r() = go() }
+  class Q { private val go = () => () }
+  class B extends Q { def r() = go() }
+  class C { def r() = go() }
+  object C { val go = () => () }
+  class D { val go = () => () ; def r() = { import Top.go ; go() } }
+  class E extends Lib { def r() = go() }
+  class F { def go(): Unit = {} ; def r() = go() }
+  trait Has { val go: () => Unit }
+  def g() = new Has(go()) { val go = () => () }
+  trait Many { def go[A](a: A): Unit = {} }
+  class H(go: Seq[Int]) extends Many { def r() = go(1) ; def s() = go.size }
+  trait Decl { def name: String ; def go: Int }
+  object Decl { val other = 1 }
+  class I(val name: String, val go: Int) extends Decl { def r = name + go }
+}
+",
+        )],
+        &[
+            "Top::A::r -> Top::go high",
+            "Top::B::r -> Top::go high",
+            "Top::C::r -> Top::go high",
+            "Top::D::r -> Top::go high",
+            "Top::E::r -> Top::go high",
+            "Top::F::r -> Top::F::go high",
+            "Top::H::r -> Top::Many::go high",
+            "Top::I::r -> Top::Decl::go high",
+            "Top::I::r -> Top::Decl::name high",
+            "Top::g -> Top::go high",
+        ],
+    );
+}
+
+#[test]
+fn a_kotlin_call_on_this_reaches_no_top_level_function() {
+    assert_edges(
+        &[(
+            "a.kt",
+            "fun hook() {}
+class A { val hook: () -> Unit = {}
+  fun r() { this.hook() }
+  fun l() { \"\".apply { this@A.hook() } }
+}
+class E { fun m() { this.ee(); this.hook(); this.own() } ; fun own() {} ; fun b() { hook() } }
+fun E.ee() {}
+",
+        )],
+        &["E.m -> ee medium", "E.m -> E.own high", "E.b -> hook high"],
+    );
+}
+
+#[test]
+fn a_receiver_reaches_no_top_level_dart_or_swift_function() {
+    assert_edges(
+        &[
+            (
+                "a.dart",
+                "import 'b.dart' as b;
+void onTap() {}
+class S { dynamic w; void t() { w.onTap(); this.onTap(); w?.x.onTap(); }
+  void bare() { onTap(); } void lib() { b.top(); } }
+",
+            ),
+            ("b.dart", "void top() {}\n"),
+            (
+                "a.swift",
+                "func onTap() {}
+extension Int { func ex() {} }
+class S2 { var w: Any
+  func t() { w.onTap(); self.onTap(); foo.bar().onTap() }
+  func bare() { onTap() }
+  func ext(x: Int) { x.ex() } }
+",
+            ),
+        ],
+        &[
+            "S::bare -> onTap high",
+            "S::lib -> top high",
+            "S2.bare -> onTap high",
+            "S2.ext -> Int.ex high",
+        ],
+    );
+}
+
+/// The parser loses the type around an error, and its methods then read as
+/// functions of the file's own level: calls on a receiver still reach them.
+#[test]
+fn a_method_whose_type_a_syntax_error_hides_is_still_reached() {
+    let got = edges(&[
+        (
+            "a.swift",
+            "actor Store: Base {
+  func load() { self.refresh() }
+  func refresh() async throws {
+    do {
+    } catch E.a, E.b {
+  ) async throws {
+    }
+      }
+    }
+    if !done {
+      let t = make(
+  }
+}
+",
+        ),
+        ("b.swift", "func use() { let s = make(); s.refresh() }\n"),
+    ]);
+    let want = ["load -> refresh high", "use -> refresh medium"];
+    assert_eq!(got.iter().map(String::as_str).collect::<Vec<_>>(), want);
+}
+
+#[test]
+fn a_scala_value_leads_to_the_declaration_of_another_file_it_implements() {
+    assert_edges(
+        &[
+            (
+                "t.scala",
+                "package p
+trait Has[T] { def client: T ; def full: Int = 1 }
+object Has { def make = 1 }
+",
+            ),
+            (
+                "c.scala",
+                "package p
+class C(val client: Int, override val full: Int) extends Base with Has[Int] {
+  def r() = client + full
+}
+",
+            ),
+        ],
+        &["C::r -> Has::client high"],
+    );
+}
+
+/// `Mid` is one of two types, so what the class inherits is not known.
+#[test]
+fn a_scala_value_past_a_base_of_several_types_keeps_the_declaration() {
+    assert_edges(
+        &[
+            ("t.scala", "package t\ntrait Tree { def children: Int }\n"),
+            (
+                "m.scala",
+                "package m\nimport t.Tree\ntrait Mid extends Tree\n",
+            ),
+            ("n.scala", "package n\ntrait Mid\n"),
+            (
+                "c.scala",
+                "package c
+import m._
+class C(val children: Int) extends Mid { def r() = children }
+",
+            ),
+        ],
+        &["C::r -> Tree::children high"],
+    );
+}
+
+#[test]
+fn a_scala_method_with_an_empty_list_is_an_overload_of_the_value() {
+    assert_edges(
+        &[(
+            "c.scala",
+            "class B { def cols() = 1 ; def fun(): Int = 1 }
+class C(cols: Int, fun: Int => Int) extends B {
+  def r() = cols()
+  def s() = fun(1) + cols
+}
+",
+        )],
+        &["C::r -> B::cols high"],
     );
 }

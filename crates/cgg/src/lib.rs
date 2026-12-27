@@ -675,6 +675,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                     // it; the settle passes look for `helpers/` and
                     // `templates/` directories).
                     f.tree_path = stable_ids::tree_path(&cand.path, &id_roots);
+                    f.parse_errors = status == "error";
                     f.root_path = stable_ids::root_relative(&cand.path, &id_roots)
                         .to_string_lossy()
                         .into_owned();

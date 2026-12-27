@@ -13,6 +13,7 @@
 //! the tree. Otherwise every call binds to the empty prototype and the
 //! body — which holds the outgoing edges — has no callers.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use cgg_core::{
@@ -22,6 +23,7 @@ use cgg_core::{
 use tree_sitter::{Node, Tree};
 
 use crate::LanguagePlugin;
+use crate::c_units::says_static;
 
 #[derive(Debug)]
 pub struct CppPlugin;
@@ -282,6 +284,32 @@ impl<'a> CppWalker<'a> {
                         base_types: class_bases.clone(),
                         line: node.start_position().row as u32 + 1,
                     });
+                    // A base with a template parameter in it is not looked
+                    // into for a bare name.
+                    let bases: Vec<String> = class_bases
+                        .iter()
+                        .map(|b| {
+                            let args = b.split_once('<').map_or("", |(_, a)| a);
+                            let dependent = args
+                                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                                .filter(|w| !w.is_empty())
+                                .any(|w| self.is_template_parameter(node, w));
+                            if dependent {
+                                format!("{}{b}", crate::member_values::DEPENDENT)
+                            } else {
+                                b.clone()
+                            }
+                        })
+                        .collect();
+                    let owner = self.qn(&name);
+                    crate::member_values::record(
+                        "cpp",
+                        node,
+                        self.source,
+                        owner,
+                        &bases,
+                        self.facts,
+                    );
                 }
                 if !name.is_empty() {
                     self.scope.push(name.clone());
@@ -2436,7 +2464,8 @@ fn immediate_class(qual: Node, source: &[u8]) -> Option<String> {
 /// bodies of one signature (a test stub beside the real definition)
 /// both stay; only the prototype goes. Anonymous-namespace definitions
 /// are per translation unit, so a body there absorbs a prototype only
-/// in the same file.
+/// in the same file. So is a `static` function: a prototype of another
+/// file is one of it only where the two files are compiled together.
 pub fn unify_declarations(files: &mut [&mut FileFacts]) {
     struct Body {
         file: usize,
@@ -2444,13 +2473,37 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
         key: String,
         /// Where the body is, as `UnifiedDecl::bodies` records it.
         at: (std::path::PathBuf, u32),
+        /// A function no file but its own can name.
+        private: bool,
     }
+    let mut units = crate::c_units::Units::of(files.iter().map(|f| &**f).collect());
+    // One of a namespace is recorded as an inherent method.
+    let is_free = |d: &DefRecord| {
+        !d.class_member
+            && matches!(
+                d.variant,
+                DefVariant::FreeFunction | DefVariant::InherentMethod
+            )
+    };
+    let mut made_static: Vec<(usize, usize)> = Vec::new();
     let mut bodies: std::collections::HashMap<String, Vec<Body>> =
         std::collections::HashMap::new();
     for (file_idx, facts) in files.iter().enumerate() {
         if !cgg_core::same_family(&facts.language, "c") {
             continue;
         }
+        let unit = units.is_unit(file_idx);
+        // `static int f(void);` before `int f(void) { … }`.
+        let declared_static: HashSet<(&str, String)> = facts
+            .definitions
+            .iter()
+            .filter(|d| {
+                unit && !d.has_body && is_free(d) && says_static(&d.signature_hint)
+            })
+            .filter_map(|d| {
+                Some((d.qualified_name.as_str(), overload_key(&d.signature_hint)?))
+            })
+            .collect();
         for (def_idx, def) in facts.definitions.iter().enumerate() {
             if !def.has_body {
                 continue;
@@ -2458,6 +2511,16 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
             let Some(key) = overload_key(&def.signature_hint) else {
                 continue;
             };
+            let is_macro = def.attributes.iter().any(|a| a == "macro");
+            let mut private = unit && is_free(def) && !is_macro;
+            if private && !says_static(&def.signature_hint) {
+                private = !declared_static.is_empty()
+                    && declared_static
+                        .contains(&(def.qualified_name.as_str(), key.clone()));
+                if private {
+                    made_static.push((file_idx, def_idx));
+                }
+            }
             bodies
                 .entry(strip_template_args(&def.qualified_name))
                 .or_default()
@@ -2466,6 +2529,7 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
                     def_idx,
                     key,
                     at: (facts.path.clone(), def.start_byte),
+                    private,
                 });
         }
     }
@@ -2508,6 +2572,27 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
             let mut hits: Vec<_> = candidates.iter().filter(|b| b.key == key).collect();
             if def.qualified_name.contains("(anonymous)") {
                 hits.retain(|b| b.file == file_idx);
+            }
+            // A header that the body's own file includes declares it for
+            // others: the `static` is one build's (`#ifndef TEST`).
+            hits.retain(|b| {
+                !b.private || b.file == file_idx || units.reaches(b.file, file_idx)
+            });
+            // Nor is a `static` prototype of a source file one of a
+            // function of another.
+            if units.is_unit(file_idx) && is_free(def) && says_static(&def.signature_hint)
+            {
+                hits.retain(|b| b.file == file_idx || units.reaches(file_idx, b.file));
+            }
+            // C has no overloads: a body of the name in this very file is
+            // the prototype's, however either writes the parameters
+            // (`f(int [4])`, `f(a) int a[4];`).
+            if facts.language == "c" && hits.iter().all(|b| b.file != file_idx) {
+                let own = candidates.iter().filter(|b| b.file == file_idx);
+                let own: Vec<_> = own.collect();
+                if !own.is_empty() {
+                    hits = own;
+                }
             }
             if hits.is_empty() {
                 continue;
@@ -2582,6 +2667,9 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
             }
             drop_at.push((file_idx, def_idx));
         }
+    }
+    for (file, def_idx) in made_static {
+        files[file].definitions[def_idx].declared_static = true;
     }
     for Merge {
         file,

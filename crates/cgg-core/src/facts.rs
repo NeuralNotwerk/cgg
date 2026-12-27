@@ -511,8 +511,8 @@ pub struct DefRecord {
     /// nothing in the tree defines it — stays, with this flag false. The
     /// C, C++ and Objective-C plugins set it from the grammar node;
     /// `..Default::default()` leaves it false and the prototype is never
-    /// absorbed. Not copied onto the graph. On a Scala constructor: the
-    /// class body's own code is part of it.
+    /// absorbed. Not copied onto the graph. Scala: a `def` with a body; on a
+    /// constructor, that the class body's own code is part of it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_body: bool,
 
@@ -565,6 +565,12 @@ pub struct DefRecord {
     /// node is a `cpp` one, so C++ files and headers find it.
     #[serde(skip)]
     pub cpp_member: bool,
+
+    /// C family: a body whose own file declares it `static` in a prototype
+    /// only (`static int f(void); int f(void) { … }`): no other file can
+    /// name it. In-memory only.
+    #[serde(skip)]
+    pub declared_static: bool,
 
     /// Rust: the generic parameters of the `impl` block the method is
     /// written in, with their bounds and the block's `where` clause
@@ -1592,6 +1598,11 @@ pub struct FileFacts {
     /// directories above the root cannot change the graph.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tree_path: String,
+    /// Whether the file has syntax errors. A type around an error may be
+    /// lost, and its methods then read as functions of the file's own
+    /// level. Set by the driver. In-memory only.
+    #[serde(skip)]
+    pub parse_errors: bool,
     /// The path below the analysis root, with nothing of the root itself
     /// (`pkg/mod.py`): what a decision about a file's *role* reads (a
     /// test, template, helper or route directory), since neither the
@@ -1885,7 +1896,7 @@ pub struct FileFacts {
     /// In-memory only.
     #[serde(skip)]
     pub ns_calls: HashMap<usize, NsCall>,
-    /// C#, Dart, Swift, Groovy: the types the file declares or extends,
+    /// C#, Dart, Swift, Groovy, Scala, C++: the types the file declares or extends,
     /// with the values each declares, read once before linking
     /// (`cgg_resolve::member_values`). In-memory only.
     #[serde(skip)]
@@ -3789,6 +3800,7 @@ impl FileFacts {
             file,
             path,
             tree_path: String::new(),
+            parse_errors: false,
             root_path: String::new(),
             language: language.into(),
             definitions: Vec::new(),
