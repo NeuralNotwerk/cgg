@@ -1796,7 +1796,12 @@ pub fn link_file_in(
         if facts.language == "vhdl" && rref.paren_less {
             continue;
         }
-        if matches!(facts.language.as_str(), "sql" | "vhdl") {
+        // Lean's names depend on namespaces and imports (`lean_names`), which
+        // also binds what an attribute names.
+        if facts.language == "lean" && rref.value_ref {
+            continue;
+        }
+        if matches!(facts.language.as_str(), "sql" | "vhdl" | "lean") {
             out.unresolved.push(AuditUnresolvedCall::new(
                 src.or(module_src),
                 facts.file,

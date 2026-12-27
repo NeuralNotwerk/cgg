@@ -49,6 +49,7 @@ pub mod jvm_calls;
 pub mod kotlin_operators;
 pub mod kotlin_scope;
 pub mod kotlin_types;
+mod lean_names;
 mod libscope;
 pub mod lua_tables;
 pub mod member_types;

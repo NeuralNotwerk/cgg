@@ -35,7 +35,7 @@ pub fn hcl_kind(path: &Path) -> HclKind {
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().to_lowercase());
     let ends = |all: &[&str]| all.iter().any(|e| name.ends_with(e));
-    if ends(&[".tf", ".tofu", ".tfvars"]) {
+    if ends(&[".tf", ".tofu", ".tfvars", ".tfquery.hcl"]) {
         HclKind::Module
     } else if ends(&[".tftest.hcl", ".tofutest.hcl"]) {
         HclKind::Test
@@ -505,7 +505,7 @@ impl<'a> HclWalker<'a> {
                 through_output = parts.get(2);
                 vec![format!("{first}::{second}")]
             }
-            "data" | "ephemeral" => match part(2) {
+            "data" | "ephemeral" | "list" | "action" => match part(2) {
                 Some(third) => vec![format!("{first}::{second}::{third}")],
                 None => return,
             },

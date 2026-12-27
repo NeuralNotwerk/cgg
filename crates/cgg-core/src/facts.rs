@@ -73,6 +73,9 @@ pub const DEFAULT_EXPORT_ATTR: &str = "default-export";
 /// object may call the function, and no call names it.
 pub const HELD_OBJECT_ATTR: &str = "held-object";
 
+/// The attribute of the word a Lean `macro`, `elab` or `notation` defines.
+pub const LEAN_SYNTAX_ATTR: &str = "syntax";
+
 /// The attribute of a SQL trigger: the database fires it, and no call names
 /// it.
 pub const SQL_TRIGGER_ATTR: &str = "trigger";
@@ -2084,6 +2087,9 @@ pub struct FileFacts {
     /// What only the VHDL linker reads (see [`VhdlFacts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vhdl: Option<Box<VhdlFacts>>,
+    /// What the Lean linker reads (see [`crate::LeanFacts`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lean: Option<Box<crate::LeanFacts>>,
     /// What the HCL linker reads (see [`HclFacts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hcl: Option<Box<HclFacts>>,
@@ -3868,6 +3874,7 @@ impl FileFacts {
             haskell: None,
             vhdl: None,
             hcl: None,
+            lean: None,
             keyed_objects: Vec::new(),
             py: None,
             host_global_writes: Vec::new(),

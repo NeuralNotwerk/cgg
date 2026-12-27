@@ -30,6 +30,7 @@ pub mod graph;
 pub mod ids;
 pub mod kotlin;
 pub mod lang_family;
+pub mod lean;
 pub mod lua;
 pub mod nix;
 pub mod objc;
@@ -81,23 +82,23 @@ pub use facts::{
     HaskellExport, HaskellFacts, HaskellImport, HaskellTypeItem, HclFacts, HclRef,
     HeldTarget, INDEXER_NAME, ImportList, ImportRecord, InlineModule, JsFunctionForm,
     JsMember, JsMemberValue, JsObject, JsRead, JsWrite, JuliaCall, JuliaMethod,
-    JuliaModule, JuliaScopes, JuliaType, KeyedObject, LUA_KEYED_ATTR, LocalBinding,
-    LocalType, MODULE_SCOPE_ATTR, MODULE_SCOPE_DEF_INDEX, MacroAlias, MacroInvocation,
-    ManifestDeps, ManifestTarget, MarkupBinding, MemberAlias, MemberPtrTake, ModuleType,
-    NESTED_FN_ATTR, NIX_FILE_ATTR, NameMention, NsCall, NsHidden, OBJC_SELECTOR_RECEIVER,
-    OPERATOR_USE_CONTEXT, OPTION_PAYLOAD_SUFFIX, OcamlArg, OcamlBinding, OcamlBound,
-    OcamlFill, OcamlFillTo, OcamlInterface, OcamlLibrary, OcamlModuleExpr, OcamlRead,
-    OcamlSlot, OcamlUnit, OutsideReceiver, PARTIAL_DECLARATION, ParamField,
-    PropertyAccessor, PropertyUses, PyFacts, QUALIFIER_SLOT, REASSIGNED_LOCAL, RPackage,
-    RUST_FN_BASE, RUST_UNIT_BASE, RefRecord, RubyFacts, RubyIvar, RubyLevel, RubyMethod,
-    RubyMixin, RubyType, SQL_TRIGGER_ATTR, STRING_REF_HINT, ScopedType, SymbolLookup,
-    TestRole, TsHiding, TsMemberKind, TsScope, TsScopeMember, TypeSpan, UnifiedDecl,
-    UnreachableRegion, VALUE_REF_HINT, VHDL_ARCHITECTURE_ATTR, VHDL_PROCESS_ATTR,
-    ValueCopy, VhdlAlias, VhdlArg, VhdlBare, VhdlCall, VhdlExpr, VhdlFacts, VhdlObject,
-    VhdlParam, VhdlPart, VhdlSite, VhdlSubprogram, VhdlText, VhdlType, VhdlTypeDef,
-    VhdlUse, ViewRef, Vis, VuexCall, VuexFacts, VuexOn, ZigSite, ZigValue,
-    first_template_arg, is_declaration_file, last_scope_segment, looks_like_type_name,
-    template_pointee,
+    JuliaModule, JuliaScopes, JuliaType, KeyedObject, LEAN_SYNTAX_ATTR, LUA_KEYED_ATTR,
+    LocalBinding, LocalType, MODULE_SCOPE_ATTR, MODULE_SCOPE_DEF_INDEX, MacroAlias,
+    MacroInvocation, ManifestDeps, ManifestTarget, MarkupBinding, MemberAlias,
+    MemberPtrTake, ModuleType, NESTED_FN_ATTR, NIX_FILE_ATTR, NameMention, NsCall,
+    NsHidden, OBJC_SELECTOR_RECEIVER, OPERATOR_USE_CONTEXT, OPTION_PAYLOAD_SUFFIX,
+    OcamlArg, OcamlBinding, OcamlBound, OcamlFill, OcamlFillTo, OcamlInterface,
+    OcamlLibrary, OcamlModuleExpr, OcamlRead, OcamlSlot, OcamlUnit, OutsideReceiver,
+    PARTIAL_DECLARATION, ParamField, PropertyAccessor, PropertyUses, PyFacts,
+    QUALIFIER_SLOT, REASSIGNED_LOCAL, RPackage, RUST_FN_BASE, RUST_UNIT_BASE, RefRecord,
+    RubyFacts, RubyIvar, RubyLevel, RubyMethod, RubyMixin, RubyType, SQL_TRIGGER_ATTR,
+    STRING_REF_HINT, ScopedType, SymbolLookup, TestRole, TsHiding, TsMemberKind, TsScope,
+    TsScopeMember, TypeSpan, UnifiedDecl, UnreachableRegion, VALUE_REF_HINT,
+    VHDL_ARCHITECTURE_ATTR, VHDL_PROCESS_ATTR, ValueCopy, VhdlAlias, VhdlArg, VhdlBare,
+    VhdlCall, VhdlExpr, VhdlFacts, VhdlObject, VhdlParam, VhdlPart, VhdlSite,
+    VhdlSubprogram, VhdlText, VhdlType, VhdlTypeDef, VhdlUse, ViewRef, Vis, VuexCall,
+    VuexFacts, VuexOn, ZigSite, ZigValue, first_template_arg, is_declaration_file,
+    last_scope_segment, looks_like_type_name, template_pointee,
 };
 pub use fortran::{
     FortranArg, FortranBinding, FortranEntity, FortranFacts, FortranIndex, FortranScope,
@@ -115,6 +116,10 @@ pub use graph::{
 };
 pub use ids::{CallableId, FileId, ResolverId};
 pub use lang_family::{language_family, same_family};
+pub use lean::{
+    LeanDecl, LeanDeclKind, LeanExpr, LeanFacts, LeanHead, LeanOpen, LeanScope, LeanSite,
+    LeanType, LeanUse,
+};
 pub use lua::{LuaCall, LuaExpr, LuaFacts, LuaField};
 pub use nix::{NixExpr, NixFacts, NixSite};
 pub use r_facts::{
