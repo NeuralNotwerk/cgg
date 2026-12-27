@@ -199,17 +199,22 @@ pub(super) fn merge_cpp(
         }
     }
     // A function of a namespace, which the Objective-C grammar reads through.
-    let scoped: std::collections::HashMap<(u32, &str), &str> = rest
-        .iter()
-        .filter(|d| free(d) && d.qualified_name.contains("::"))
-        .map(|d| ((d.end_byte, &*d.simple_name), &*d.qualified_name))
-        .collect();
+    // Where the two end it apart, the C++ grammar is right.
+    let mut scoped: std::collections::HashMap<(u32, &str), &DefRecord> =
+        std::collections::HashMap::new();
+    for d in rest.iter().filter(|d| free(d)) {
+        scoped.insert((d.start_byte, &d.simple_name), d);
+        scoped.insert((d.end_byte, &d.simple_name), d);
+    }
     for o in &mut facts.definitions {
         if o.variant == cgg_core::DefVariant::FreeFunction
             && o.has_body
-            && let Some(q) = scoped.get(&(o.end_byte, &o.simple_name))
+            && let Some(d) = scoped
+                .get(&(o.end_byte, &o.simple_name))
+                .or_else(|| scoped.get(&(o.start_byte, &o.simple_name)))
         {
-            o.qualified_name = q.to_string();
+            o.qualified_name.clone_from(&d.qualified_name);
+            (o.end_byte, o.end_line) = (d.end_byte, d.end_line);
         }
     }
     // A function whose return type (`std::map<A, B>`) the Objective-C
@@ -312,6 +317,13 @@ fn blank_objc_tokens(code: &[u8], out: &mut [u8]) {
                         blank(out, i, end, b"0");
                         end
                     }
+                    b"synchronized" | b"catch" => {
+                        let open = after
+                            + code[after..].iter().take_while(|b| **b == b' ').count();
+                        let end = past(open).unwrap_or(after);
+                        blank(out, i, end, b"");
+                        end
+                    }
                     // `@"…"`, `@[…]`, `@autoreleasepool {`, `@try {`.
                     _ => {
                         blank(out, i, after, b"");
@@ -336,6 +348,22 @@ fn blank_objc_tokens(code: &[u8], out: &mut [u8]) {
                 let end = i + word(i);
                 if QUALIFIERS.contains(&&code[i..end]) || alone(i, end) {
                     blank(out, i, end, b"");
+                } else if &code[i..end] == b"for" {
+                    // `for (id x in xs)`
+                    let open = end
+                        + code[end..]
+                            .iter()
+                            .take_while(|b| b.is_ascii_whitespace())
+                            .count();
+                    let head = past(open).map_or(&[][..], |to| &code[open..to]);
+                    if let Some(p) = head.windows(4).position(|w| {
+                        w[0].is_ascii_whitespace()
+                            && &w[1..3] == b"in"
+                            && !(w[3].is_ascii_alphanumeric() || w[3] == b'_')
+                    }) && !head.contains(&b';')
+                    {
+                        blank(out, open + p + 1, open + p + 3, b":");
+                    }
                 }
                 end
             }
