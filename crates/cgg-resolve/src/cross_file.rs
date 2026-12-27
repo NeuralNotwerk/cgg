@@ -4936,12 +4936,22 @@ pub fn resolve(
                 // function the field holds, no method of the name. Nor does
                 // a Swift `hook?()`, or a bare call the nearest declaration
                 // of whose name is a field (`member_values`).
-                if matches!(lang.as_str(), "go" | "swift" | "csharp" | "dart" | "groovy")
-                    && facts.ns_calls.get(&ri).is_some_and(|c| c.defs.is_empty())
+                if matches!(
+                    lang.as_str(),
+                    "go" | "swift"
+                        | "csharp"
+                        | "dart"
+                        | "groovy"
+                        | "scala"
+                        | "cpp"
+                        | "objc"
+                ) && facts.ns_calls.get(&ri).is_some_and(|c| c.defs.is_empty())
                 {
-                    if by_simple
-                        .get(&(lang.clone(), r.name.clone()))
-                        .is_some_and(|c| !c.is_empty())
+                    // `hook` alone may only read the value.
+                    if !r.paren_less
+                        && by_simple
+                            .get(&(lang.clone(), r.name.clone()))
+                            .is_some_and(|c| !c.is_empty())
                     {
                         out.unresolved.push(AuditUnresolvedCall::new(
                             enclosing,
@@ -16482,7 +16492,10 @@ fn try_resolve_ref(
                 .get(&(lang.to_string(), r.name.clone()))
                 .is_some_and(|c| {
                     c.iter().all(|c| {
-                        graph.callables.get(c).is_some_and(|n| n.file == caller_file)
+                        graph
+                            .callables
+                            .get(c)
+                            .is_some_and(|n| n.file == caller_file)
                     })
                 });
         let sourced_elsewhere = !has_imports

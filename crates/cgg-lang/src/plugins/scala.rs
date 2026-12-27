@@ -345,6 +345,14 @@ impl<'a> ScalaWalker<'a> {
                         })
                         .map(|n| self.text(n).to_string())
                         .collect();
+                    crate::member_values::record(
+                        "scala",
+                        node,
+                        self.source,
+                        format!("new@{}", node.start_byte()),
+                        &bases,
+                        self.facts,
+                    );
                     self.facts.type_spans.push(cgg_core::TypeSpan {
                         name: String::new(),
                         start_byte: node.start_byte() as u32,
@@ -374,6 +382,21 @@ impl<'a> ScalaWalker<'a> {
                         path.push('.');
                     }
                     path.push_str(&name);
+                    // A class does not see its companion's members.
+                    let companion = if node.kind() == "object_definition" {
+                        "$"
+                    } else {
+                        ""
+                    };
+                    let self_types = self_type_names(node, self.source);
+                    crate::member_values::record(
+                        "scala",
+                        node,
+                        self.source,
+                        format!("{path}{companion}"),
+                        &[class_bases.as_slice(), &self_types].concat(),
+                        self.facts,
+                    );
                     self.facts.type_spans.push(cgg_core::TypeSpan {
                         name: path,
                         start_byte: node.start_byte() as u32,
@@ -381,7 +404,7 @@ impl<'a> ScalaWalker<'a> {
                         kind: node.kind().trim_end_matches("_definition").to_string(),
                         bases: class_bases.clone(),
                         package: self.package.clone(),
-                        self_types: self_type_names(node, self.source),
+                        self_types,
                         ..Default::default()
                     });
                 }

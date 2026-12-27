@@ -1,5 +1,5 @@
-//! The values the body of a type declares: C#, Dart, Swift and Groovy
-//! fields and properties, which a bare call may run instead of a function
+//! The values the body of a type declares: C#, Dart, Swift, Groovy, Scala
+//! and C++ fields and properties, which a bare call may run instead of a function
 //! of the name declared further out
 //! ([`cgg_core::FileFacts::member_scopes`]).
 
@@ -9,6 +9,10 @@ use tree_sitter::Node;
 
 /// Marks a [`ViewRef`] of a delegate type a C# file declares.
 pub const CS_DELEGATE_KIND: &str = "cs-delegate";
+
+/// Before a C++ base that depends on a template parameter (`Base<T>`,
+/// [`MemberScope::bases`]).
+pub const DEPENDENT: &str = "typename ";
 
 /// Records the type `node` declares or extends, `owner` being its path as
 /// its members' qualified names spell it.
@@ -24,8 +28,10 @@ pub(crate) fn record(
         src,
         found: Vec::new(),
     };
-    if lang == "csharp" {
-        out.primary_parameters(node);
+    match lang {
+        "csharp" => out.primary_parameters(node),
+        "scala" => out.scala_parameters(node),
+        _ => {}
     }
     // Dart: `extension type Id(Cb raw)`.
     if let Some(p) = node.child_by_field_name("representation")
@@ -33,13 +39,21 @@ pub(crate) fn record(
     {
         out.push(name, p, "", false);
     }
-    if let Some(body) = node.child_by_field_name("body") {
+    let mut c = node.walk();
+    let body = node.child_by_field_name("body").or_else(|| {
+        // Scala: `new T { … }`.
+        node.named_children(&mut c)
+            .find(|n| n.kind() == "template_body")
+    });
+    if let Some(body) = body {
         let mut c = body.walk();
         for m in body.named_children(&mut c) {
             match lang {
                 "csharp" => out.csharp(m),
                 "dart" => out.dart(m),
                 "swift" => out.swift(m),
+                "scala" => out.scala(m),
+                "cpp" => out.cpp(m),
                 _ => out.groovy(m),
             }
         }
@@ -237,6 +251,82 @@ impl<'s> Values<'s> {
         }
     }
 
+    /// `class A(hook: () => Unit)`: seen in the class's body alone, unless
+    /// it is a `val`, a `var` or a case class's.
+    fn scala_parameters(&mut self, node: Node) {
+        let case = self.modified(node, &["case"]);
+        let mut c = node.walk();
+        for list in node.children_by_field_name("class_parameters", &mut c) {
+            for p in list.named_children(&mut list.walk()) {
+                if p.kind() == "class_parameter"
+                    && let Some(name) = p.child_by_field_name("name")
+                {
+                    let member = self.modified(p, &["val", "var"]);
+                    let private = !case && !member || self.scala_private(p);
+                    self.push(name, p, "", private);
+                }
+            }
+        }
+    }
+
+    fn scala_private(&self, m: Node) -> bool {
+        let mut c = m.walk();
+        m.children(&mut c)
+            .filter(|n| n.kind() == "modifiers")
+            .any(|n| self.text(n).split_whitespace().any(|w| w == "private"))
+    }
+
+    fn scala(&mut self, m: Node) {
+        if !matches!(
+            m.kind(),
+            "val_definition" | "var_definition" | "val_declaration" | "var_declaration"
+        ) {
+            return;
+        }
+        let private = self.scala_private(m);
+        let named = m
+            .child_by_field_name("pattern")
+            .or_else(|| m.child_by_field_name("name"));
+        match named {
+            Some(n) if n.kind() == "identifier" => self.push(n, m, "", private),
+            // `val (a, b) = …`, `val a, b = …`.
+            Some(n) if matches!(n.kind(), "tuple_pattern" | "identifiers") => {
+                for n in n.named_children(&mut n.walk()) {
+                    if n.kind() == "identifier" {
+                        self.push(n, m, "", private);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A data member a call may run; one of a built-in type cannot be.
+    fn cpp(&mut self, m: Node) {
+        match m.kind() {
+            "field_declaration" if !m.has_error() => {
+                let built_in = m.child_by_field_name("type").is_none_or(|t| {
+                    matches!(t.kind(), "primitive_type" | "sized_type_specifier")
+                });
+                let mut c = m.walk();
+                for d in m.children_by_field_name("declarator", &mut c) {
+                    if let Some((name, pointer)) = cpp_member_name(d)
+                        && (pointer || !built_in)
+                    {
+                        self.push(name, m, "", false);
+                    }
+                }
+            }
+            k if k.starts_with("preproc_") => {
+                let mut c = m.walk();
+                for n in m.named_children(&mut c) {
+                    self.cpp(n);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn groovy(&mut self, m: Node) {
         if m.kind() != "field_declaration"
             || crate::locals::groovy_declaration_has_error(m)
@@ -250,6 +340,44 @@ impl<'s> Values<'s> {
             {
                 self.push(name, d, "", private);
             }
+        }
+    }
+}
+
+/// The name of the data member the C++ declarator `d` declares, and whether
+/// it is a pointer to a function (`void (*hook)(int)`); `None` for a member
+/// function.
+fn cpp_member_name(d: Node) -> Option<(Node, bool)> {
+    let mut n = d;
+    let mut called = false;
+    loop {
+        match n.kind() {
+            "field_identifier" => return Some((n, called)),
+            "function_declarator" => {
+                n = n.child_by_field_name("declarator")?;
+                let mut c = n.walk();
+                let points = n.kind() == "parenthesized_declarator"
+                    && n.named_children(&mut c).any(|k| {
+                        matches!(k.kind(), "pointer_declarator" | "reference_declarator")
+                    });
+                if !points {
+                    return None;
+                }
+                called = true;
+            }
+            "pointer_declarator"
+            | "reference_declarator"
+            | "parenthesized_declarator"
+            | "attributed_declarator" => {
+                let mut c = n.walk();
+                n = n.child_by_field_name("declarator").or_else(|| {
+                    n.named_children(&mut c).find(|k| {
+                        k.kind() == "field_identifier"
+                            || k.kind().ends_with("_declarator")
+                    })
+                })?;
+            }
+            _ => return None,
         }
     }
 }

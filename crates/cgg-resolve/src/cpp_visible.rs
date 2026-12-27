@@ -214,8 +214,8 @@ impl CppVisibility {
                 if unit {
                     let unnamed = scope.is_some_and(|s| s.contains("(anonymous)"));
                     let free = !d.class_member && d.variant != DefVariant::Constructor;
-                    let internal = free
-                        && (d.declared_static || says_static(&d.signature_hint));
+                    let internal =
+                        free && (d.declared_static || says_static(&d.signature_hint));
                     if declared_here.is_some() || unnamed || internal {
                         let derived = declared_here
                             .filter(|has_base| **has_base)

@@ -21,6 +21,7 @@ mod clojure_ns;
 mod cmake_files;
 pub mod components;
 mod cpp_construct;
+mod cpp_members;
 pub mod cpp_scope;
 pub mod cpp_types;
 mod cpp_visible;

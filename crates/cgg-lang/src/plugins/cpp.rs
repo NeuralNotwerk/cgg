@@ -284,6 +284,32 @@ impl<'a> CppWalker<'a> {
                         base_types: class_bases.clone(),
                         line: node.start_position().row as u32 + 1,
                     });
+                    // A base with a template parameter in it is not looked
+                    // into for a bare name.
+                    let bases: Vec<String> = class_bases
+                        .iter()
+                        .map(|b| {
+                            let args = b.split_once('<').map_or("", |(_, a)| a);
+                            let dependent = args
+                                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                                .filter(|w| !w.is_empty())
+                                .any(|w| self.is_template_parameter(node, w));
+                            if dependent {
+                                format!("{}{b}", crate::member_values::DEPENDENT)
+                            } else {
+                                b.clone()
+                            }
+                        })
+                        .collect();
+                    let owner = self.qn(&name);
+                    crate::member_values::record(
+                        "cpp",
+                        node,
+                        self.source,
+                        owner,
+                        &bases,
+                        self.facts,
+                    );
                 }
                 if !name.is_empty() {
                     self.scope.push(name.clone());
@@ -2451,7 +2477,8 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
         private: bool,
     }
     let mut units = crate::c_units::Units::of(files.iter().map(|f| &**f).collect());
-    let is_free = |d: &DefRecord| !d.class_member && d.variant == DefVariant::FreeFunction;
+    let is_free =
+        |d: &DefRecord| !d.class_member && d.variant == DefVariant::FreeFunction;
     let mut made_static: Vec<(usize, usize)> = Vec::new();
     let mut bodies: std::collections::HashMap<String, Vec<Body>> =
         std::collections::HashMap::new();
@@ -2541,9 +2568,7 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
                 hits.retain(|b| b.file == file_idx);
             }
             hits.retain(|b| {
-                !b.private
-                    || b.file == file_idx
-                    || units.reaches(b.file, file_idx)
+                !b.private || b.file == file_idx || units.reaches(b.file, file_idx)
             });
             // Nor is a `static` prototype of a source file one of a
             // function of another.

@@ -148,6 +148,7 @@ pub(super) fn merge_cpp(
         return;
     }
     let read = plugin.extract(ctx, file, path, &tree, &out);
+    facts.member_scopes = read.member_scopes;
     // The members only: a call of a namespace's function is found by its
     // bare name, which is how the Objective-C plugin records one.
     let (mut found, rest): (Vec<DefRecord>, Vec<DefRecord>) = read

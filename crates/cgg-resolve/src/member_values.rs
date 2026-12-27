@@ -1,5 +1,5 @@
-//! Bare calls that run the function a field holds: C#, Dart, Swift and
-//! Groovy.
+//! Bare calls that run the function a field holds: C#, Dart, Swift, Groovy
+//! and Scala, and C++ in [`crate::cpp_members`].
 //!
 //! `hook()` in a class whose field, property or primary constructor
 //! parameter `hook` holds a function calls that function, which no name in
@@ -20,6 +20,10 @@
 //!   names, then the properties, private ones of a base left out. In a
 //!   closure the methods of its delegate, which the tree does not show,
 //!   come before the properties too: such a call is left alone.
+//! * Scala: from the innermost type outward, the members of each, inherited
+//!   ones and those of a self-type included, and the parameters of its
+//!   constructor, which are not inherited unless they are `val`s. A class
+//!   does not see its companion's. An import inside the type is nearer.
 //!
 //! A type derived from the class may have a method of the name (in Dart a
 //! getter), which `this` then calls: that call is left alone too.
@@ -30,13 +34,13 @@
 use std::collections::{HashMap, HashSet};
 
 use cgg_core::facts::{MemberScope, MemberValue, NsCall};
-use cgg_core::{FileFacts, RefRecord};
+use cgg_core::{DefRecord, FileFacts, RefRecord};
 use cgg_lang::member_values::CS_DELEGATE_KIND;
 use rayon::prelude::*;
 
 use crate::dispatch::type_stem;
 
-const LANGS: &[&str] = &["csharp", "dart", "swift", "groovy"];
+const LANGS: &[&str] = &["csharp", "dart", "swift", "groovy", "scala"];
 
 /// How many classes up a chain of bases is followed.
 const DEPTH: usize = 8;
@@ -89,12 +93,27 @@ fn path(f: &FileFacts, owner: &str) -> String {
     }
 }
 
+/// The path of the type `d` is a member of.
+fn owner_of(f: &FileFacts, d: &DefRecord) -> Option<String> {
+    if f.language == "scala" {
+        // A class and its companion share their members' qualified names.
+        return f
+            .member_scopes
+            .iter()
+            .filter(|s| s.start_byte < d.start_byte && d.end_byte <= s.end_byte)
+            .min_by_key(|s| s.end_byte - s.start_byte)
+            .map(|s| s.owner.clone());
+    }
+    crate::names::split_last_segment(&d.qualified_name).map(|(owner, _)| path(f, owner))
+}
+
 /// Settles the calls of a value a class declares
 /// ([`FileFacts::ns_calls`]).
 pub fn settle(facts: &mut [FileFacts]) {
     let found: Vec<(usize, Vec<(usize, NsCall)>)> = LANGS
         .iter()
         .flat_map(|lang| settle_language(facts, lang))
+        .chain(crate::cpp_members::settle(facts))
         .collect();
     for (fi, calls) in found {
         for (ri, call) in calls {
@@ -177,10 +196,8 @@ impl<'a> Types<'a> {
             for d in &f.definitions {
                 if names.contains(d.simple_name.as_str())
                     && !d.is_nested_fn()
-                    && let Some((owner, _)) =
-                        crate::names::split_last_segment(&d.qualified_name)
+                    && let Some(path) = owner_of(f, d)
                 {
-                    let path = path(f, owner);
                     let name = d.simple_name.as_str();
                     if t.methods.entry(path.clone()).or_default().insert(name) {
                         t.declaring.entry(name).or_default().push(path);
@@ -252,16 +269,27 @@ impl<'a> Types<'a> {
             return false;
         }
         let dart = f.language == "dart";
+        let scala = f.language == "scala";
         if on_self || dart {
             around.truncate(1);
         }
         for s in around {
             let own = |v: &&MemberValue| v.name == r.name;
+            if scala
+                && f.imports.iter().any(|i| {
+                    (s.start_byte..s.end_byte).contains(&i.site_byte)
+                        && i.visible_at(site)
+                        && (i.alias == r.name || type_stem(&i.path) == r.name)
+                })
+            {
+                return false;
+            }
             // In its own declaration the name is something else.
-            if s.values
-                .iter()
-                .filter(own)
-                .any(|v| within(v.start_byte, v.end_byte))
+            if !scala
+                && s.values
+                    .iter()
+                    .filter(own)
+                    .any(|v| within(v.start_byte, v.end_byte))
             {
                 return false;
             }
@@ -272,7 +300,7 @@ impl<'a> Types<'a> {
             };
             if let Some(n) = nearest {
                 return n == Nearest::Value
-                    && (f.language == "csharp"
+                    && (matches!(f.language.as_str(), "csharp" | "scala")
                         || !self.overridden(&path(f, &s.owner), &r.name));
             }
         }
@@ -383,7 +411,11 @@ impl<'a> Types<'a> {
             fit.next().filter(|_| fit.next().is_none()).cloned()
         };
         // `A.Base`, and a class imported by name.
-        let name = written.split(['<', '(']).next().unwrap_or(written).trim();
+        let name = written
+            .split(['<', '(', '['])
+            .next()
+            .unwrap_or(written)
+            .trim();
         if name.contains('.') {
             let below = format!(".{name}");
             return only(&|p| p == name || p.ends_with(&below));
