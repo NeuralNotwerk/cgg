@@ -979,12 +979,13 @@ fn link_asm(
     out: &mut FfiOutput,
 ) {
     let graph = by_file_idx.graph;
-    let labels: HashSet<&str> = facts
-        .iter()
-        .filter(|f| f.language == "asm")
-        .flat_map(|f| f.definitions.iter().map(|d| d.simple_name.as_str()))
+    let labels: HashSet<&str> = graph
+        .callables
+        .values()
+        .filter(|c| c.language == "asm")
+        .map(|c| c.simple_name.as_str())
         .collect();
-    if !facts.iter().any(|f| f.language == "asm") {
+    if labels.is_empty() && !facts.iter().any(|f| f.language == "asm") {
         return;
     }
     let underscored: HashSet<&str> =
