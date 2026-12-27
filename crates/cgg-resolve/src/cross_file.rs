@@ -3206,6 +3206,7 @@ pub fn resolve(
     let _sp_loop = cgg_core::profile::span("xfile::parallel-loop");
     let sql_routines = crate::sql_names::SqlRoutines::build(facts, &callables_by_span);
     let vhdl_units = crate::vhdl::VhdlUnits::build(facts, &callables_by_span);
+    let hcl_modules = crate::hcl_refs::HclModules::build(facts, &callables_by_span);
     let jvm_names = jvm_declared_names(facts);
     let jvm_scope = crate::jvm_calls::JvmScope::build(facts);
     let jvm_members = jvm_members(graph);
@@ -3231,6 +3232,15 @@ pub fn resolve(
             let _sp_file = cgg_core::profile::span("xfile::per-file");
             let mut out = CrossFileOutput::default();
             let lang = facts.language.clone();
+            if lang == "hcl" {
+                crate::hcl_refs::resolve_file(
+                    &mut out,
+                    facts,
+                    &hcl_modules,
+                    &callables_by_span,
+                    fanout_cap,
+                );
+            }
             let mut built_fields: HashMap<&str, Vec<&cgg_core::BuiltField>> =
                 HashMap::new();
             for b in &facts.built_fields {

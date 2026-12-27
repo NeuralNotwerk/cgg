@@ -2084,6 +2084,9 @@ pub struct FileFacts {
     /// What only the VHDL linker reads (see [`VhdlFacts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vhdl: Option<Box<VhdlFacts>>,
+    /// What the HCL linker reads (see [`HclFacts`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hcl: Option<Box<HclFacts>>,
     /// The objects a file keeps in dicts it builds (see [`KeyedObject`]).
     /// Python only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3165,6 +3168,33 @@ pub struct ErlangImport {
     pub complete: bool,
 }
 
+/// What one HCL file names, for `cgg_resolve::hcl_refs`. A block goes by
+/// its labels joined with `::`, type first (`variable::region`), and a
+/// `locals` entry by `local::name`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HclFacts {
+    pub refs: Vec<HclRef>,
+    /// `(block, source)` of the `module` blocks, and of the `run` blocks
+    /// of a test, that write a `source`.
+    pub sources: Vec<(String, String)>,
+    /// `(start byte, alias)` of the `provider` blocks that write an
+    /// `alias`: several blocks share the name `provider::aws`.
+    pub aliases: Vec<(u32, String)>,
+}
+
+/// One name an HCL expression reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HclRef {
+    pub line: u32,
+    pub byte: u32,
+    /// The blocks it may name, the first declared one being meant. A
+    /// provider's alias follows its name (`provider::aws.west`).
+    pub targets: Vec<String>,
+    /// The block whose module declares the target (`module::vpc` for the
+    /// `id` of `module.vpc.id`); empty for the file's own module.
+    pub through: String,
+}
+
 /// The declarations of one VHDL file, for `cgg_resolve::vhdl`. Names are in
 /// lower case, as VHDL compares them. A *region* is the path of the entity
 /// (`top`), architecture (`top.rtl`), package, subprogram, process or
@@ -3837,6 +3867,7 @@ impl FileFacts {
             erlang: None,
             haskell: None,
             vhdl: None,
+            hcl: None,
             keyed_objects: Vec::new(),
             py: None,
             host_global_writes: Vec::new(),

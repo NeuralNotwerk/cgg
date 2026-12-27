@@ -39,6 +39,7 @@ pub mod go_fields;
 pub mod go_iface;
 pub mod handoffs;
 mod haskell_modules;
+mod hcl_refs;
 pub mod heads;
 pub mod intra_file;
 mod js_capitals;

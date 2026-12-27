@@ -342,8 +342,8 @@ const ROWS: &[Row] = &[
             "resource \"null_resource\" \"build\" {\n  provisioner \"local-exec\" {\n    command = \"make all\"\n  }\n}\nresource \"null_resource\" \"multi\" {\n  provisioner \"local-exec\" {\n    command = <<EOT\n      ./deploy.sh prod\n    EOT\n  }\n}\ndata \"external\" \"ver\" {\n  program = [\"python3\", \"${path.module}/v.py\"]\n}\n",
         )],
         expect: &[
-            ("deploy.sh", "local-exec", "provisioner::local-exec"),
-            ("make", "local-exec", "provisioner::local-exec"),
+            ("deploy.sh", "local-exec", "resource::null_resource::multi"),
+            ("make", "local-exec", "resource::null_resource::build"),
             ("python3", "external", "data::external::ver"),
         ],
         forbid: &[],
