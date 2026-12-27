@@ -7529,3 +7529,11 @@ mod marker_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn lean_common_members_are_sorted() {
+        assert!(super::LEAN_COMMON_MEMBERS.is_sorted());
+    }
+}
