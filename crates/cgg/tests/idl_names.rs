@@ -708,6 +708,15 @@ components:
         ],
     ),
     (
+        "openapi_escaped_slashes",
+        &[(
+            "a.json",
+            r##"{"openapi":"3.0.0","paths":{"\/a":{"get":{"responses":{"401":{"$ref":"#\/components\/responses\/401"}}}}},"components":{"responses":{"401":{"description":"x"}}}}
+"##,
+        )],
+        &[r#"a.json:GET /a -> a.json:401"#],
+    ),
+    (
         "asyncapi_2",
         &[(
             "a.yaml",

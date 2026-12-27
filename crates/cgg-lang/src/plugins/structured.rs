@@ -42,7 +42,12 @@ pub fn scalar_text(node: Node, src: &[u8]) -> String {
     if bytes.len() >= 2 {
         let (f, l) = (bytes[0], bytes[bytes.len() - 1]);
         if (f == b'\'' && l == b'\'') || (f == b'"' && l == b'"') {
-            return t[1..t.len() - 1].to_string();
+            let text = &t[1..t.len() - 1];
+            // Some writers of JSON escape every `/`.
+            if f == b'"' && !text.contains("\\\\") {
+                return text.replace("\\/", "/");
+            }
+            return text.to_string();
         }
     }
     t.to_string()
