@@ -8,6 +8,140 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.23.1] - 2026-12-28
+
+Bug fixes for Assembly, Kivy, QL and the interface languages, and for C, C++ and
+Objective-C++. Assembly files are read in full, with the functions their macros
+define; QL, Protobuf, Smithy, OpenAPI and AsyncAPI names are looked up as each
+language does, no longer by name alone; and a function in a namespace of a `.mm`
+file keeps its namespace. **Default graphs change in these languages**, and some
+Objective-C++ node ids do (see Compatibility).
+
+### Fixed
+
+- **An inherited C++ member that only a header declares hides a free
+  function.** With `struct B { void hook(); };` in a header, no body in the
+  tree and a free `hook` in the source file, `hook()` in a method of `A : B`
+  was bound to the free function at `high`. It now goes to the declared
+  member, and `this->hook()` never runs a free function. The free function
+  keeps the call when no such member takes the arguments, when it is
+  written `::hook()`, and when the base is a template of the class's own
+  parameter (`struct A : Box<T>`) with no `using Box<T>::hook;`.
+- **A C++ base class is the class its name means.** A class that only shares a
+  base's bare name (`x::Base` beside `y::Base`) is no longer searched for the
+  members a bare call inherits.
+- **A function in a namespace of an Objective-C++ file keeps its namespace.**
+  In a `.mm` file `n::f` was read as `f`, so callers in other files stopped at
+  the header's prototype and `--dead-code` listed what only `f` uses. The
+  function also keeps its declared result, and `@available(…)`,
+  `@synchronized(x)`, `@catch (…)` and `for (T x in xs)` no longer end the
+  namespace early.
+- **The head of a C++ constructor or destructor in a `.mm` file is no call.**
+  `X::~X() = default;` had a `high` edge to `X`'s constructor, and `X::X()`
+  one to itself.
+- **A macro for `static` is read (C, C++).** After `#define LOCAL static`,
+  `LOCAL int f(int a) {…}` is private to its file. A macro that some `#if`
+  branch leaves empty is not taken for `static`.
+- **C++: what a method called on `this` returns is typed.**
+  `this->make()->f()` and `auto x = this->make(); x->f()` reach the class the
+  member declares, its own or a base's. In a class, a bare `make()->f()` is no
+  longer typed by a member of a class it does not derive from.
+- **C++: `T x = 3;` calls the constructor**, and a constant argument
+  (`T x(3)`, `T x("a")`) no longer has the copy and move constructors among
+  its candidates, so such an edge is `high` when one constructor is left.
+- **Assembly functions defined by a macro are callables.** `SYM_FUNC_START(f)`,
+  `ENTRY(f)`, `WEAK(f)`, `LEAF(f)`, `FUNCTION(f)`, x86inc `cglobal f`,
+  `f PROC` and ca65 `.proc f` define `f`, and the calls in its body are its
+  own. They defined nothing before, and their calls were lost or given to the
+  function above. A `.macro`, `%macro`, `MACRO` or `#define` of the same file
+  is expanded where it is used, so `SYSCALL(fork)` defines `fork`.
+- **Assembly calls reach other assembly files.** A `call`, `bl` or `jal` to a
+  label another assembly file exports is an edge, at `medium`.
+- **Assembly lines the grammar cannot read.** `f: call g`, `call g; call h`,
+  `ENTRY(CNAME(f))` and a call to a label named like a register (`f1`) are
+  read; so are ARM conditional calls (`bleq f`), `b.w f`, `ldr pc, =f`,
+  PowerPC `beq+ f` and `call *f@GOTPCREL(%rip)`.
+- **Assembly and C are joined only where a linker could.** An assembly call no
+  longer reaches a `static` C function or a C++ member, `obj.start()` no
+  longer reaches a label `start`, and code under directories of two instruction
+  sets (`x86/`, `arm64/`) is not joined. Of several C functions with the name,
+  those in the caller's directory are taken.
+- **Assembly labels that are no function.** `END(f)`, `IF :DEF:X`, `SECTION`,
+  a register pair and the labels of a Go assembly file are not callables.
+- **Kivy `<A,B>:` rules after another rule.** Their handlers reach the methods
+  of `A` and of `B`; they reached none. `<-A>:` is read too.
+- **Kivy names.** `root.f()` reaches a method the class inherits, also through
+  `<Dyn@Base>:`. A widget id (`lst.f()`, `root.ids.lst.f()`) has the class of
+  its widget. A name from `#:import` reaches the function or method it
+  imports. `app.f()` reaches an app class with no `build` and one derived from
+  `MDApp`.
+- **Kivy guesses removed.** `open(x)`, `args[1].index(x)` and
+  `'{}'.format(x)` no longer reach a method that happens to have the name. Of
+  several classes with one name, only those nearest the `.kv` file are linked,
+  and test copies are left out.
+- **QL names are read through its modules.** A call names what the modules it
+  is written in, their imports and their aliases say it names:
+  `DataFlow::Node` handed on by a chain of imports, `module Flow = Make<Cfg>;`
+  at any depth and in another file, `import M as N`, `private` declarations,
+  class aliases, and members of the class's own bases. Two modules of one file
+  that alias one name (`module Flow = …;`) no longer share it, which used to
+  give a wrong `high` edge.
+- **A QL predicate parameter shadows only its own arity.** In
+  `module M<pick/1 q>`, `q(x, y)` reaches the tree's two-argument `q`.
+- **Protobuf types are looked up as protoc does**: from the message outwards
+  through the package, among the file's imports and their `import public`s.
+  Two packages that declare one name no longer get each other's edges.
+- **Smithy reads `use`, the namespace and absolute ids** (`ns#Shape`, in
+  `errors` and `operations` lists too), so a shape of another namespace with
+  the same name is not linked.
+- **OpenAPI and AsyncAPI follow a `$ref` to its file and JSON pointer.** A
+  schema `Error` and a response `Error` are told apart, a pointer to another
+  file does not reach this one's component of that name, and a `$ref` outside
+  the tree links to nothing. JSON that escapes `/` as `\/` is read, in paths
+  too.
+
+### Added
+
+- **Nested Protobuf messages and enums** are definitions of their own
+  (`pkg.Outer.Inner`), with edges from the fields that use them.
+- **GraphQL `extend`** (type, interface, input, enum, union) has edges to the
+  type it extends and to the types its fields name.
+- **More OpenAPI and AsyncAPI parts**: callbacks, path items, webhooks,
+  Swagger 2 `parameters` and `responses`, discriminator mappings; AsyncAPI
+  component channels, operations, replies and traits, and the message behind
+  `#/channels/c/messages/m`.
+- **smithy-rs operations link to their Rust handlers** (`medium`), by the
+  registration on the service's builder: `Pokemon::builder(cfg)
+  .get_species(handler)`.
+
+### Performance
+
+PERFORMANCE_TBD
+
+- Files with very many definitions link faster: the call sites of a file are
+  matched to its definitions by lookup, no longer by a scan of all of them. A
+  generated assembly file of 20,000 labels takes 0.7 s, was 3.9 s.
+
+### Compatibility
+
+- Free functions in a namespace of a `.mm` file have new names (`f` is `n::f`,
+  `(anonymous)::f` in an unnamed namespace) and so new node ids. A `--filter`
+  or a saved graph that names them by the bare name needs the new one.
+- The default graph changes for C++ and Objective-C++ trees, and for C trees
+  that write `static` through a macro.
+- Graphs of trees with `.s`, `.S`, `.asm` or `.kv` files change: assembly gains
+  callables and edges, and loses edges to C functions of other programs and
+  architectures. Trees with several same-named Kivy classes lose edges between
+  the copies. Other languages are unchanged.
+- `--dead-code` lists more assembly labels, because more labels are known. In a
+  tree where a quarter of the labels are now reachable, it also lists labels
+  called only from unreached ones.
+- The default graph changes for trees holding QL, `.proto`, `.graphql`,
+  `.smithy`, OpenAPI or AsyncAPI files. There are more definitions (nested
+  messages, extensions, components), more `high` edges, and fewer edges that
+  matched by name alone. A reference to something the tree does not declare is
+  now unresolved instead of linked to a namesake.
+
 ## [0.23.0] - 2026-12-27
 
 Verilog, SystemVerilog, HCL and Lean, which had few or no edges between

@@ -5,22 +5,23 @@ Each bullet says only what is left; finished items are deleted, and their
 record is `CHANGELOG.md` and the git history. When an item ships, delete
 its bullet here and describe it in `CHANGELOG.md`.
 
-The last round (0.23.0, 2026-12-27, `integrate/02214`) worked through Verilog,
-HCL, Lean and members that hold functions; the ones before it took C and C++
-calls into another library, foreign functions and fields that hold functions
-(0.22.13), Fortran, VHDL and Apex (0.22.12), CMake, Nix and Starlark
-(0.22.11), Clojure, Zig and Solidity (0.22.10), Perl, R and Julia (0.22.9),
-Haskell, F# and OCaml (0.22.8), Elixir, Lua and Erlang (0.22.7), Bash, SQL and
-Groovy (0.22.6), Ruby, Objective-C and PowerShell (0.22.5), Swift, Dart and
-Scala (0.22.4), Kotlin, Rust and PHP (0.22.3), C#, Go, C and C++ (0.22.2) and
-Python, JavaScript/TypeScript and Java (0.22.1). They closed most, narrowed
-the rest to what is written below, and added the gaps they found on the way.
-0.22.0 did the same for every item then listed as P0 or P1. Bullets none of
-them touched rest on the audit of 2026-12-21 against 0.20.2 (`330d1204`): code
-at HEAD plus a pinning test or a fixture run for each. "The P0 round" in a
-bullet means the one released in 0.21.0. Within each section the older bullets
-come first, most impactful first; the additions of the 0.22 rounds follow
-them.
+The last round (0.23.1, 2026-12-28, `integrate/0231`) worked through Assembly,
+Kivy, QL, the interface languages and leftovers in C, C++ and Objective-C++;
+the ones before it took Verilog, HCL, Lean and members that hold functions
+(0.23.0), C and C++ calls into another library, foreign functions and fields
+that hold functions (0.22.13), Fortran, VHDL and Apex (0.22.12), CMake, Nix
+and Starlark (0.22.11), Clojure, Zig and Solidity (0.22.10), Perl, R and Julia
+(0.22.9), Haskell, F# and OCaml (0.22.8), Elixir, Lua and Erlang (0.22.7),
+Bash, SQL and Groovy (0.22.6), Ruby, Objective-C and PowerShell (0.22.5),
+Swift, Dart and Scala (0.22.4), Kotlin, Rust and PHP (0.22.3), C#, Go, C and
+C++ (0.22.2) and Python, JavaScript/TypeScript and Java (0.22.1). They closed
+most, narrowed the rest to what is written below, and added the gaps they
+found on the way. 0.22.0 did the same for every item then listed as P0 or P1.
+Bullets none of them touched rest on the audit of 2026-12-21 against 0.20.2
+(`330d1204`): code at HEAD plus a pinning test or a fixture run for each. "The
+P0 round" in a bullet means the one released in 0.21.0. Within each section
+the older bullets come first, most impactful first; the additions of the 0.22
+rounds follow them.
 
 Versioning: a new grammar, parse mechanism or language is a minor release
 (`0.x.0`); a fix to an existing parser or resolver is a patch.
@@ -78,8 +79,9 @@ output, P1 or P2. New framework rows, new readers and other features wait.
 | 0.22.12 | Fortran, VHDL, Apex (done) |
 | 0.22.13 | C and C++ calls into another library, foreign functions and symbols looked up by name, fields that hold functions in C#, Dart, Swift and Groovy, two missing notes (done) |
 | 0.23.0 | Verilog, HCL, Lean; members that hold functions in C++ and Scala; a C prototype bound to another file's `static` function (done) |
-| next | Assembly and Kivy; QL; the interface languages (Smithy, Protobuf, GraphQL, OpenAPI, AsyncAPI) |
-| later | the other T3 and T4 languages, two or three at a time |
+| 0.23.1 | Assembly and Kivy; QL; the interface languages (Smithy, Protobuf, GraphQL, OpenAPI, AsyncAPI); C, C++ and Objective-C++ leftovers (done) |
+| next | T1 and T2 leftovers of P1: JavaScript/TypeScript, Java, Go, C# |
+| later | Verilog, Lean and Assembly leftovers; the other T3 and T4 languages, two or three at a time |
 
 A shared-code fix that also corrects another language ships with it. An
 analogue that needs its own work is written down for that language's group.
@@ -99,8 +101,8 @@ found; what is left of the C++ construction item is P1.
 - Go: Go values of a type parameter are untyped
 - C#: C# element reads have no edge
 - C++: C++ method results have no type; C++ constructions still without an
-  edge; An inherited member only a header declares loses to a free function (a wrong
-  `high`)
+  edge; a base named through a typedef is not searched for a bare call (a
+  wrong `high`)
 
 #### Core resolution, T3 and T4
 
@@ -1386,10 +1388,14 @@ Left for later releases:
 
 ### Objective-C
 
-- **Objective-C++: `@available` loses the namespace.** In a `.mm` file with
-  `namespace n { int f() { if (@available(macOS 10.11, *)) … } }`, `f` is read
-  as `f` and not `n::f`, so callers stop at the header's prototype and
-  `--dead-code` lists what only `f` uses (58 findings in flutter's Metal code).
+- **Objective-C++ gaps in C++ code.** The Objective-C grammar drops the calls
+  in a body with a range-`for`, in a function headed `API_AVAILABLE(…)`, and
+  of a template (`tf<int>()`). Two functions of one name in different
+  namespaces of one `.mm` file leave a bare call without an edge
+  (`ambiguous-in-file`), since namespaces are not looked up there. `new T(…)`
+  and calls through C++ objects in a `.mm` file give no edge, so `--dead-code`
+  lists constructors and members only such code uses (flutter's
+  `CommandBufferMTL`).
 - **UIKit and Cocoa delegate rows.** Add the UIScene set, view-controller hooks
   and delegate keywords, requiring a `:` for short keywords (prototype: Monal
   1,123 to 986, Hammerspoon 3,759 to 3,532).
@@ -1436,9 +1442,10 @@ Left for later releases:
   branches write differently (`memory_buf_t` in spdlog) types nothing.
 - **C++ constructions still without an edge.** Implicit constructors (there
   is no node to point at), a class's members constructed by its own
-  constructor, `T x = 3;` and `return {5};`. A copy or move constructor
-  stays among the candidates of a one-argument construction, so those are
-  `medium`.
+  constructor, and `return {5};`. A copy or move constructor stays among the
+  candidates of a one-argument construction whose argument is no constant, and
+  of `T(3)` and `new T(3)`, so those are `medium`. `explicit` constructors are
+  not ruled out for `T x = 3;`.
 - **doctest `TEST_CASE_CLASS`** is not entered. It stands in a class body,
   where the grammar reads `MACRO("name") {…}` as no function, so the body's
   calls have no caller. No corpus repository uses it.
@@ -1470,11 +1477,11 @@ Left for later releases:
   `medium`). Refusing it loses true edges: a parse error files methods as
   free functions. A base named through a class (`Traits::Base`) is not
   placed.
-- **C++ method results have no type.** `auto p = made(); p->f()` is typed by
-  `made`'s declared return, but `auto p = x.mk(); p->f()` and
-  `x.mk()->f()` are not: the call's receiver has to be typed first. A
-  function template called with two arguments (`cast<A, B>(x)`) is not
-  followed either.
+- **C++ method results have a type only on `this`.** `this->mk()->f()` and
+  `auto p = this->mk(); p->f()` are typed, but `x.mk()->f()` and
+  `auto p = x.mk(); p->f()` are not for a parameter, a field or a chain: the
+  call's receiver has to be typed first. A function template called with two
+  arguments (`cast<A, B>(x)`) is not followed either.
 - **C++ `auto z = &d;`** is not read as a pointer to the field `d`.
 - **C++ alias and class of one name are contested tree-wide.** An alias in a
   header the caller never includes still makes the class's calls `medium`;
@@ -1503,10 +1510,11 @@ Left for later releases:
 - **`a.hook(1)` on a C++ data member is a `medium` guess at a free `hook`.**
   Only bare calls and `this->` read the member; a receiver of a declared type
   whose member holds a function should bind nothing.
-- **An inherited member only a header declares loses to a free function.**
-  With `struct B { void hook(); };` in a header, no body in the tree, and a
-  free `hook` in the source file, `hook()` in a method of `A : B` binds the
-  free one at `high`.
+- **C++: a base named through a typedef is not searched for a bare call.**
+  With `typedef B TB; struct A : TB { void go() { hook(); } };`, where a header
+  declares `B::hook` with no body and the file has a free `hook`, the call
+  binds the free one at `high`. The same holds for a bare call in a member
+  written in a `.mm` file, whose bare calls are not looked up as C++ does.
 
 ### C
 
@@ -1541,9 +1549,6 @@ Left for later releases:
   macros a build defines, so the edge stays `medium`/`preprocessor`, as does
   one to each `#if` branch's definition of a macro or function. A logging
   macro of five branches makes five edges per call.
-- **A macro for `static` is not read (C, C++).** `#define STATIC static` and
-  `STATIC int f(int a) {…}` in `a.c` leave `f` a candidate of another file's
-  prototype, at `high`. Read object-like macros whose body is `static`.
 - **C sources joined only by a generated file.** kconfig's `zconf.y` includes
   `symbol.c` and `menu.c`, and yacc turns it into the file that is compiled,
   so `menu.c` calls `static` functions of `symbol.c` (`prop_add_env`,
@@ -2450,24 +2455,35 @@ Found writing `dev_docs/languages/apex.md` (2026-12-04).
   `Queries\X::__invoke`; ariadne `@query.field("x")` (verb `field`; Misago).
 - **GraphQL and gRPC server rows still missing.** Ruby gruf, Elixir Absinthe and
   elixir-grpc (`use GRPC.Server`), and Swift grpc-swift server rows.
-- **smithy-rs operation -> handler edge.** Link `ns#Op` to its Rust handler in
-  the descriptor linker (handlers are already live by value ref).
 - **Smithy `@http` operations as entries (downstream request, 2026-12-04).**
-  An operation carrying `@http(method: "GET", uri: "/x/{id}")` is a
-  `network` entry routed `GET /x/{id}`, reached by HTTP clients through the
-  existing `frameworks::http` matcher, and linked to the generated
-  server-SDK handler of the operation in every language Smithy generates
-  servers for (smithy-rs, smithy-typescript `*Handler`/`Operation`
-  implementations, smithy-java, smithy-kotlin). The smithy-rs edge above
-  is one case of it. Routes declared in an IDL rather than in code are
-  otherwise invisible.
+  An operation carrying `@http(method: "GET", uri: "/x/{id}")` is a `network`
+  entry routed `GET /x/{id}`, reached by HTTP clients through the existing
+  `frameworks::http` matcher, and linked to the generated server-SDK handler
+  of the operation in every language Smithy generates servers for (smithy-rs,
+  smithy-typescript `*Handler`/`Operation` implementations, smithy-java,
+  smithy-kotlin). smithy-rs is linked by its builder registration. Routes
+  declared in an IDL rather than in code are otherwise invisible.
+- **A Rust function passed under an alias has no reference edge.**
+  `use h::get as gs; reg(gs)` has no edge to `h::get`, so a smithy-rs handler
+  registered under an alias has no operation edge either.
+- **The vendored Smithy grammar fails on some models.** 633 of 6,837 shapes in
+  the protocol-tests corpus repo (199 files) are lost to parse errors, among
+  them large service models. References to them are unresolved.
+- **Files reached only by `$ref` are not read.** `$ref: 'schemas/Pet.yaml'` or
+  `'./x.yaml#/Foo'` names a file with no `openapi:`/`asyncapi:` key, which cgg
+  does not treat as a document.
+- **OpenAPI path-level `parameters` have no caller.**
+  `paths: {/p: {parameters: [{$ref: …}], get: …}}` gives no edge from the
+  operations under the path.
+- **Protobuf top-level `extend` and groups.** `extend Base { optional Leaf l =
+  100; }` has no node, so no edge to `Base` or `Leaf`; a `group` is not a
+  definition of its own.
+- **GraphQL `schema {}` and directive arguments.** `schema { query: Query }`
+  and `directive @auth(role: Role)` have no node to start an edge at.
 
 ### Assembly, HCL, Kivy, Lean and Verilog
 
 - **Swift capabilities.** Swift needs a `signals()` override.
-- **Assembly function macros.** A builtin table of function-defining macros
-  (`SYM_FUNC_START(x)`, `ENTRY(x)`, LK `FUNCTION(x)`, x86inc `cglobal x`) that
-  define a callable, so their bodies' calls are kept.
 - **HDL design tops named outside the source.** Read cocotb runner
   `toplevel=`/`hdl_toplevel=` to name the DUT. A top module with ports that
   nothing instantiates is still reported dead at `medium`.
@@ -2476,8 +2492,6 @@ Found writing `dev_docs/languages/apex.md` (2026-12-04).
   apply), and factory edges (`T::type_id::create`).
 - **KV in `Builder.load_string`.** Read Kivy KV embedded in
   `Builder.load_string("…")` Python strings (3 of 7 corpus Kivy apps, 40 files).
-- **Kivy `<A,B>:` after another rule.** A multi-class selector rule that follows
-  another rule links nothing; link its handlers to both classes.
 - **Lean APPS row.** app-pfr-lean is a formalization, not an app: pick a real
   Lean application for `APPS`, or record the exclusion in `APPS_UNVERIFIED`.
 - **Lake files, KV entries, `ENTRY()`.** `lakefile.lean` callables
@@ -2511,16 +2525,50 @@ Found writing `dev_docs/languages/apex.md` (2026-12-04).
 - **HCL references outside every labelled block have no edge.** `var.x` in a
   `terraform {}` block, or in the `inputs` of a `terragrunt.hcl`, has no node
   to start at. It does keep the variable out of the dead-code report.
+- **Assembly inner labels split a function.** In `f: … loop: call h; jne loop`
+  the call to `h` belongs to `loop`, a callable of its own, and nothing links
+  `f` to `loop` when control falls through. Give a private label with no
+  `call` to it to the function above, or add a fall-through edge. Hot path:
+  almost every `.S` file. Fixture: `f: nop` / `loop: call h` / `jne loop`.
+- **Go assembly functions.** `TEXT ·Foo(SB)` is no callable and a Go
+  declaration without a body has no edge to it. Fixture: `foo_amd64.s` with
+  `TEXT ·Foo(SB)` and `CALL ·bar(SB)`, `foo.go` with `func Foo()`.
+- **x86inc symbol prefix.** `cglobal add_px` makes the symbol
+  `<private_prefix>_add_px`, which C calls as `ff_add_px` or `x264_add_px`;
+  no edge joins them. Read `%define private_prefix` and the build's `-D`.
+- **Function macros of an included header.** A macro the file does not define
+  and the builtin table does not name (`#include "asm.h"`, `MYFUNC(f)`)
+  defines nothing. Expand `#define` and `.macro` of files reached by a
+  relative `#include`/`.include`.
+- **Assembly section stacks.** After `.pushsection .rodata` … `.previous` in
+  the middle of a function, the calls that follow have no caller.
+- **NASM `proc f`.** The NASM macro package's `proc f` defines nothing.
+- **Assembly `--fanout-cap` on `main`.** Startup files far from more than
+  five `main`s get no edge to any of them. Build files name the right one.
+- **Kivy receivers built in place.** `Factory.Popup().open()` and
+  `Popup().open()` have no type. Fixture: `on_press: Factory.Pop().open()`
+  with two classes that define `open`.
+- **Kivy `app.ctl.stop()`.** A field assigned in the app's `build` is not
+  read as the receiver's type when another class has a `stop`.
+- **Kivy `self.parent.f()`.** The parent widget in the rule tree is known and
+  not used.
+- **Nested Python class with the name of a KV rule.** `<A>:` links to
+  `A.f` and to `outer.A.f`, both `medium`; only a module-level class can be
+  the rule's.
+- **Large KV files are quadratic.** 5,000 rules (0.4 MB) take 9 s, before and
+  after 0.23.1.
 
 ### QL
 
-- **`DataFlow::Node` re-export gap.** Names a module re-exports through its
-  own imports (`DataFlow::Node`) are not always reached.
-- **QL module aliases are per file, and nested ones are ignored.** A
-  `module N = M<…>;` is read only in its file, and one written inside a
-  module is not recorded.
-- **Predicate-parameter shadowing ignores arity.** A predicate parameter
-  (`pick/1 q`) shadows every `q(…)` in its module, of any arity.
+- **A predicate passed as a module argument has no reference.** In
+  `MakeP<step/1>` nothing links to `step`.
+- **Members of a call's result are matched by name.** `x.getA().getB()` is
+  not typed from `getA`'s declared result; this is most of what is left
+  unresolved in QL (about 29,600 calls in the corpus repo, 25,000 of them over
+  the fan-out cap).
+- **A long chain of QL module imports uses gigabytes.** 20,000 modules in one
+  file, each importing the one before (`module M2 { import M1 … }`), take over
+  50 s and 12 GB, in 0.23.0 too.
 
 ## Client ↔ server links
 
