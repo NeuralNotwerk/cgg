@@ -15116,10 +15116,10 @@ fn try_resolve_ref(
                 v.iter()
                     .copied()
                     .filter(|c| {
-                        graph
-                            .callables
-                            .get(c)
-                            .is_some_and(|n| n.qualified_name.contains("::"))
+                        graph.callables.get(c).is_some_and(|n| {
+                            n.qualified_name.contains("::")
+                                && n.kind != CallableKind::Function
+                        })
                     })
                     .collect()
             })

@@ -708,3 +708,24 @@ fn a_prototype_in_a_namespace_of_an_mm_file_is_its_bodys_node() {
         ["(anonymous)::Handle high", "n::named high"]
     );
 }
+
+/// A namespace's function of an `.mm` file handed over as a value is used,
+/// and is no method that a selector names.
+#[test]
+fn a_namespace_function_of_an_mm_file_is_a_value_and_no_selector() {
+    let mm = "namespace {\nvoid Handle(bool handled) { }\nvoid tick() { }\n}\n\
+              @implementation R\n\
+              - (void)go { _send(1, Handle, 0); }\n\
+              - (void)arm { [t every:@selector(tick)]; }\n@end\n";
+    let o = run(&[("a.mm", mm)], |o| o.dead_code = true);
+    let es = edges_of(&o);
+    assert_eq!(from(&es, "R::arm"), Vec::<String>::new());
+    let report = o.dead_code.expect("report");
+    let dead: Vec<&str> = report
+        .findings
+        .iter()
+        .map(|f| f.qualified_name.as_str())
+        .collect();
+    assert!(!dead.contains(&"(anonymous)::Handle"), "{dead:?}");
+    assert!(dead.contains(&"(anonymous)::tick"), "{dead:?}");
+}
