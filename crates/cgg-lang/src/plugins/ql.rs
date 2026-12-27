@@ -81,6 +81,7 @@ impl LanguagePlugin for QlPlugin {
             predicate_params: Vec::new(),
             module: 0,
             class_index: None,
+            private_newtype: false,
             ql: QlFacts {
                 modules: vec![QlModule {
                     name: stem,
@@ -151,6 +152,8 @@ struct QlWalker<'a> {
     /// The module and the class being walked, by index in `ql`.
     module: u32,
     class_index: Option<u32>,
+    /// Inside a `private newtype`, whose branches are private too.
+    private_newtype: bool,
     ql: QlFacts,
 }
 
@@ -253,13 +256,19 @@ impl<'a> QlWalker<'a> {
                         module: self.module,
                         name,
                         bases: Vec::new(),
+                        instance_of: Vec::new(),
                         alias: false,
                         private: annotated(node, "private", self.source),
                         start_byte: node.start_byte() as u32,
                         end_byte: node.end_byte() as u32,
                     });
                 }
+                let outer = std::mem::replace(
+                    &mut self.private_newtype,
+                    annotated(node, "private", self.source),
+                );
                 self.walk_children(node);
+                self.private_newtype = outer;
             }
             // `signature predicate p(int x);` is a predicate type a module
             // parameter is declared with, never a predicate a call runs.
@@ -343,13 +352,19 @@ impl<'a> QlWalker<'a> {
         };
         let mut bases = Vec::new();
         let mut base_names = Vec::new();
+        let mut instance_of = Vec::new();
         for field in ["extends", "instanceof"] {
             let mut c = node.walk();
             for base in node.children_by_field_name(field, &mut c) {
                 if base.kind() == "typeExpr" {
                     let text = self.text(base).trim();
                     if !text.is_empty() {
-                        base_names.push(self.type_name(base));
+                        let to = if field == "extends" {
+                            &mut base_names
+                        } else {
+                            &mut instance_of
+                        };
+                        to.push(self.type_name(base));
                         bases.push(text.to_string());
                     }
                 }
@@ -374,6 +389,7 @@ impl<'a> QlWalker<'a> {
                 Some(target) => vec![target.clone()],
                 None => base_names,
             },
+            instance_of,
             private: annotated(node, "private", self.source),
             start_byte: node.start_byte() as u32,
             end_byte: node.end_byte() as u32,
@@ -426,6 +442,7 @@ impl<'a> QlWalker<'a> {
                 arity: arity as u32,
                 start_byte: node.start_byte() as u32,
                 private: annotated(node, "private", self.source)
+                    || node.kind() == "datatypeBranch" && self.private_newtype
                     // A `newtype` branch holds its annotations.
                     || first_child_of_kind(node, "annotation")
                         .is_some_and(|a| self.text(a) == "private"),

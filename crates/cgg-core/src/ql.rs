@@ -46,8 +46,12 @@ pub struct QlImport {
 pub struct QlClass {
     pub module: u32,
     pub name: String,
-    /// The supertypes as written, without arguments; for an alias, the type.
+    /// The types it `extends` as written, without arguments; for an alias,
+    /// the type it stands for.
     pub bases: Vec<String>,
+    /// The types it is an `instanceof`: `x.p()` does not reach their
+    /// members, `this.p()` in the characteristic predicate does.
+    pub instance_of: Vec<String>,
     pub alias: bool,
     pub private: bool,
     /// The span of its declaration.

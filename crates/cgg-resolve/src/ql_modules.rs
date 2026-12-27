@@ -382,8 +382,9 @@ impl<'a> Tree<'a> {
                 break;
             }
             let mut out = self.declared(m, name, true);
-            let brought = self.imported_named(m, name);
-            add(&mut out, &brought);
+            if out.is_empty() {
+                out = self.imported_named(m, name);
+            }
             if !out.is_empty() {
                 found = Found::These(Rc::new(out));
                 break;
@@ -497,11 +498,17 @@ impl<'a> Tree<'a> {
             if self.module(m).params.iter().any(|p| p == parameter) {
                 return Found::Parameter;
             }
+            // Its own before what its imports bring.
             let mut out = Vec::new();
-            let brought = self.brought(m);
-            for (holder, what, private) in declared {
-                if *holder == m || !private && has(&brought, *holder) {
-                    add(&mut out, &[*what]);
+            for (_, what, _) in declared.iter().filter(|(h, ..)| *h == m) {
+                add(&mut out, &[*what]);
+            }
+            if out.is_empty() {
+                let brought = self.brought(m);
+                for (holder, what, private) in declared {
+                    if !private && has(&brought, *holder) {
+                        add(&mut out, &[*what]);
+                    }
                 }
             }
             if !out.is_empty() {
@@ -599,6 +606,49 @@ impl<'a> Tree<'a> {
         out
     }
 
+    /// The classes `c` extends.
+    fn bases(&mut self, c: Class) -> Vec<Class> {
+        let of = self.class(c);
+        let mut out = Vec::new();
+        if !of.alias {
+            let m = self.first[&c.0] + of.module as usize;
+            for b in &of.bases {
+                let these = self.types(m, b, 0);
+                add(&mut out, &these);
+            }
+        }
+        out
+    }
+
+    /// The member predicates of the types `c` is an `instanceof`.
+    fn instance_member(&mut self, c: Class, name: &'a str, arity: u32) -> Rc<Vec<Def>> {
+        let of = self.class(c);
+        let m = self.first[&c.0] + of.module as usize;
+        let mut out = Vec::new();
+        for t in &of.instance_of {
+            for &base in self.types(m, t, 0).iter() {
+                let these = self.member(base, name, arity);
+                add(&mut out, &these);
+            }
+        }
+        Rc::new(out)
+    }
+
+    /// Every class above `c`.
+    fn above(&mut self, c: Class) -> HashSet<Class> {
+        let mut seen = HashSet::new();
+        let mut level = vec![c];
+        for _ in 0..MAX_DEPTH {
+            let mut next = Vec::new();
+            for c in level {
+                next.extend(self.bases(c).into_iter().filter(|b| seen.insert(*b)));
+            }
+            level = next;
+        }
+        seen.remove(&c);
+        seen
+    }
+
     /// The member predicates `x.name(…)` may run for an `x` of `class`: its
     /// own, else those of its nearest bases that declare one.
     fn member(&mut self, class: Class, name: &'a str, arity: u32) -> Rc<Vec<Def>> {
@@ -607,35 +657,37 @@ impl<'a> Tree<'a> {
         }
         let mut seen = HashSet::from([class]);
         let mut level = vec![class];
-        let mut out: Vec<Def> = Vec::new();
+        let mut found: Vec<(Class, Def)> = Vec::new();
         for _ in 0..MAX_DEPTH {
             for c in &level {
                 for p in self.members.get(c).into_iter().flatten() {
                     if p.name == name && p.arity == arity {
-                        add(&mut out, &[(c.0, p.start_byte)]);
+                        add(&mut found, &[(*c, (c.0, p.start_byte))]);
                     }
                 }
             }
-            if !out.is_empty() || level.is_empty() {
+            if !found.is_empty() || level.is_empty() {
                 break;
             }
             let mut next = Vec::new();
             for c in level {
-                let of = self.class(c);
-                if of.alias {
-                    continue;
-                }
-                let m = self.first[&c.0] + of.module as usize;
-                for b in &of.bases {
-                    for &base in self.types(m, b, 0).iter() {
-                        if seen.insert(base) {
-                            next.push(base);
-                        }
+                for base in self.bases(c) {
+                    if seen.insert(base) {
+                        next.push(base);
                     }
                 }
             }
             level = next;
         }
+        // Of two bases that declare it, one above the other is overridden.
+        if found.len() > 1 {
+            let above: HashSet<Class> =
+                found.iter().flat_map(|(c, _)| self.above(*c)).collect();
+            if found.iter().any(|(c, _)| !above.contains(c)) {
+                found.retain(|(c, _)| !above.contains(c));
+            }
+        }
+        let out: Vec<Def> = found.into_iter().map(|(_, d)| d).collect();
         let out = Rc::new(out);
         self.member_memo.insert((class, name, arity), out.clone());
         out
@@ -652,7 +704,10 @@ impl<'a> Tree<'a> {
         if hint.is_empty() || hint == "this" {
             // `p()` in a class is `this.p()` where the class has one.
             if let Some(c) = class {
-                let own = self.member(c, &r.name, arity);
+                let mut own = self.member(c, &r.name, arity);
+                if own.is_empty() {
+                    own = self.instance_member(c, &r.name, arity);
+                }
                 if !own.is_empty() || !hint.is_empty() {
                     return own.to_vec();
                 }
