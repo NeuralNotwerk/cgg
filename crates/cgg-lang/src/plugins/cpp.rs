@@ -1689,6 +1689,19 @@ impl<'a> CppWalker<'a> {
                         {
                             Some(v)
                         }
+                        // `T x = 3;`
+                        Some(v) if is_literal(v) => {
+                            let ty = type_name.clone();
+                            self.facts.constructions.push(cgg_core::Construction {
+                                type_name: ty,
+                                site_line: (d.start_position().row as u32) + 1,
+                                site_byte: d.start_byte() as u32,
+                                arity: 1,
+                                braced: false,
+                                literal: true,
+                            });
+                            continue;
+                        }
                         _ => continue,
                     }
                 }
@@ -1717,6 +1730,10 @@ impl<'a> CppWalker<'a> {
             site_byte: at.start_byte() as u32,
             arity: args.map_or(0, super::arg_count),
             braced: args.is_some_and(|a| a.kind() == "initializer_list"),
+            literal: args
+                .filter(|a| a.named_child_count() == 1)
+                .and_then(|a| a.named_child(0))
+                .is_some_and(is_literal),
         });
     }
 
@@ -2462,6 +2479,24 @@ fn immediate_class(qual: Node, source: &[u8]) -> Option<String> {
             return None;
         }
         return Some(last.to_string());
+    }
+}
+
+/// Whether an expression is a constant of a built-in type.
+fn is_literal(e: Node) -> bool {
+    match e.kind() {
+        "unary_expression" => e.child_by_field_name("argument").is_some_and(is_literal),
+        k => matches!(
+            k,
+            "number_literal"
+                | "string_literal"
+                | "raw_string_literal"
+                | "concatenated_string"
+                | "char_literal"
+                | "true"
+                | "false"
+                | "null"
+        ),
     }
 }
 

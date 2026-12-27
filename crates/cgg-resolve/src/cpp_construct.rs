@@ -120,7 +120,14 @@ impl Constructions<'_> {
                 .then_some((*id, sig))
             })
             .collect();
-        let fits = |sig: &str| crate::type_hints::accepts_arity(sig, c.arity);
+        // A constant is no object of the class to copy or move.
+        let copies_one = |sig: &str| c.literal && takes_a_reference_to(sig, name);
+        let fits = |sig: &str| {
+            if copies_one(sig) {
+                return Some(false);
+            }
+            crate::type_hints::accepts_arity(sig, c.arity)
+        };
         let taken: Vec<CallableId> = ctors
             .iter()
             .filter(|(_, sig)| {
@@ -244,6 +251,19 @@ impl Constructions<'_> {
         }
         (!decls.is_empty()).then_some(decls)
     }
+}
+
+/// Whether the first parameter of `sig` is `const Name&`, `Name&` or
+/// `Name&&`.
+fn takes_a_reference_to(sig: &str, name: &str) -> bool {
+    let list = crate::type_hints::param_list(sig).unwrap_or("");
+    let first = list.split(',').next().unwrap_or(list);
+    first.split_once('&').is_some_and(|(ty, _)| {
+        let ty = ty.trim();
+        let ty = ty.strip_prefix("const ").unwrap_or(ty);
+        let ty = ty.strip_suffix(" const").unwrap_or(ty);
+        crate::cross_file::cpp_class_name(ty.trim()) == name
+    })
 }
 
 /// The most arguments the constructor `c` takes (`Some(None)` when any

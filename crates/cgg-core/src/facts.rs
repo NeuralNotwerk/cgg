@@ -2959,6 +2959,10 @@ pub struct Construction {
     /// Written with braces: an `initializer_list` constructor takes any
     /// number of arguments.
     pub braced: bool,
+    /// Its one argument is a number, a string, a character, `true`, `false`
+    /// or `nullptr`: no copy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub literal: bool,
 }
 
 /// The names one TypeScript scope declares: the body of a `namespace` (or
