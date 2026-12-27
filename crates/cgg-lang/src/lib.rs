@@ -1059,6 +1059,12 @@ pub use tree_files::TreeFiles;
 /// scope evidence its reused short names cannot be told from functions.
 pub const MINIFIED_LINE_BYTES: usize = 2000;
 
+/// How deep a file may nest. The driver skips a deeper syntax tree, and a
+/// plugin that reads the source without one stops at blocks, brackets or
+/// local names nested past it (`FileFacts::too_deep`): what is kept per
+/// level would otherwise grow with the square of a hostile file's size.
+pub const MAX_NESTING: usize = 4000;
+
 /// One file's extraction scope for whole-source lookups the registrar
 /// code repeats per call: the string constant a route names
 /// (`r.GET(usersPath, h)`). Without it every `client.Get(ctx, id)` in a

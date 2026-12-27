@@ -409,22 +409,23 @@ pub(crate) struct CppView<'a> {
 }
 
 impl CppView<'_> {
-    /// Whether `cids` are the calling file's own definitions of one name, each
-    /// under a condition of its own: no include is needed to see them.
-    pub(crate) fn are_own_alternatives(
+    /// The calling file's own definitions among `cids`, all of one name, when
+    /// each is under a condition of its own: no include is needed to see
+    /// them, and another file's of the name are not meant.
+    pub(crate) fn own_alternatives(
         &self,
         graph: &cgg_core::Graph,
         cids: &[CallableId],
-    ) -> bool {
-        cids.first().is_some_and(|first| {
+    ) -> Option<Vec<CallableId>> {
+        let is_own = |c: &CallableId| {
             graph
                 .callables
-                .get(first)
+                .get(c)
                 .is_some_and(|n| n.file == self.caller)
-                && self.twins.get(first).is_some_and(|set| {
-                    set.len() == cids.len() && cids.iter().all(|c| set.contains(c))
-                })
-        })
+        };
+        let own: Vec<CallableId> = cids.iter().copied().filter(is_own).collect();
+        let set = self.twins.get(own.first()?)?;
+        (set.len() == own.len() && own.iter().all(|c| set.contains(c))).then_some(own)
     }
 
     fn sees(&self, f: FileId) -> bool {

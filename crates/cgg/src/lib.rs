@@ -161,7 +161,7 @@ const ANALYZE_STACK_SIZE: usize = 128 * 1024 * 1024;
 /// about double the depth that used to abort the process — while
 /// [`ANALYZE_STACK_SIZE`] leaves even a debug build's larger frames a
 /// wide margin under it.
-const MAX_TREE_DEPTH: usize = 4000;
+const MAX_TREE_DEPTH: usize = cgg_lang::MAX_NESTING;
 
 /// A line longer than this marks a minified or bundled file (WS14): no
 /// parameter/local scope evidence is collected for it.
@@ -993,6 +993,13 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                     }
                     f
                 });
+                // A plugin that reads the source itself has the same limit.
+                if facts.as_ref().is_some_and(|f| f.too_deep) {
+                    return FileOutcome::Skipped {
+                        path: cand.path.clone(),
+                        reason: SkipReason::TooDeep(MAX_TREE_DEPTH),
+                    };
+                }
                 (status.to_string(), out.parse_ms, facts)
             }
             Err(_) => ("error".to_string(), 0.0, None),

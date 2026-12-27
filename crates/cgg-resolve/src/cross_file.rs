@@ -16413,11 +16413,10 @@ fn try_resolve_ref(
         // production code.
         // C family: the file's own definitions of the name, each in an `#if`
         // of its own, need no include to be seen.
-        let own_alternatives = !has_imports
-            && cgg_core::same_family(lang, "c")
-            && by_simple
-                .get(&(lang.to_string(), r.name.clone()))
-                .is_some_and(|c| cpp_view.are_own_alternatives(graph, c));
+        let own_alternatives = (!has_imports && cgg_core::same_family(lang, "c"))
+            .then(|| by_simple.get(&(lang.to_string(), r.name.clone())))
+            .flatten()
+            .and_then(|c| cpp_view.own_alternatives(graph, c));
         let sourced_elsewhere = !has_imports
             && match lang {
                 "bash" => r.name.contains(['_', ':']),
@@ -16432,7 +16431,9 @@ fn try_resolve_ref(
                     c.len() == 1
                         && overrides_seen_from(graph, caller_file, c.clone()).len() == 1
                 });
-        if (has_imports || sourced_elsewhere || own_alternatives) && !r.paren_less {
+        if (has_imports || sourced_elsewhere || own_alternatives.is_some())
+            && !r.paren_less
+        {
             let is_stdlib = cgg_core::stdlib::stdlib_names(lang)
                 .is_some_and(|s| s.contains(r.name.as_str()));
             // Kotlin Multiplatform: one `expect` declaration and its
@@ -16441,7 +16442,8 @@ fn try_resolve_ref(
             // dispatch).
             let collapsed = by_simple
                 .get(&(lang.to_string(), r.name.clone()))
-                .and_then(|cids| crate::dispatch::kotlin_expect_of(graph, lang, cids));
+                .and_then(|cids| crate::dispatch::kotlin_expect_of(graph, lang, cids))
+                .or(own_alternatives);
             // CMake: of several commands of the name, those of the files
             // loaded with this one.
             let collapsed = if lang == "cmake" && !is_stdlib {

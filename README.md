@@ -379,7 +379,8 @@ source files
 ┌───────────────────────────────────────────────────────────┐
 │  cgg-walk      file discovery (.gitignore, deny-list)     │
 ├───────────────────────────────────────────────────────────┤
-│  cgg-lang      tree-sitter parse → extract callables      │
+│  cgg-lang      parse (tree-sitter; Lean and Verilog by    │
+│                cgg's own readers) → extract callables     │
 │                50 language plugins (+ .ipynb notebooks)   │
 ├───────────────────────────────────────────────────────────┤
 │  cgg-resolve   link calls to definitions                  │
@@ -563,7 +564,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Lua | require('mod'), pcall(require, 'mod') | locals, globals, table fields and `self`, by the table or function they hold (`require`, `setmetatable`, `T.new()`) | Colon method syntax; functions under string keys and in returned tables | `.lua` |
 | Dart | import 'file.dart', `as`, `show`/`hide`, exports | params, fields and locals, by annotation or value (`T()`, `make()`, `T.open()`) | cascades are calls; `@pragma('vm:entry-point')` is a dead-code root | `.dart` |
 | Scala | import pkg.Class, wildcards | params, fields and locals, by annotation or value (`new T`, `T(…)`, `make()`) | Object declarations; a class body calls from its constructor, an object body from `<clinit>` | `.scala` `.sc` |
-| HCL | module directory, local `source` paths | — | Labelled blocks and `locals` entries as definitions; references to variables, locals, resources, data sources, modules, outputs and providers as edges | `.tf` `.tofu` `.hcl` `.tfvars` |
+| HCL | module directory, local `source` paths | — | Labelled blocks and `locals` entries as definitions (one nested in a Terraform block, such as `dynamic` or `provisioner`, belongs to the block around it); references to variables, locals, resources, data sources, modules, outputs and providers as edges | `.tf` `.tofu` `.hcl` `.tfvars` |
 | Zig | @import("std") | params, locals, fields and captures, by annotation or value (`T{}`, `.init()`, `make()`, `gpa.create(T)`); `@This()`; values of a generic's instance (`List(u8){}`) | `export fn`, `build` in `build.zig` and the hooks `std` calls (`format`, `jsonParse`) are dead-code roots | `.zig` |
 | Groovy | import (`as`, `.*`, static) | params, closure params, `for (T x in …)`, `catch`, `try` resources, `x as T` | Closures, methods; a bare call is read in the scope of its class (an inherited method `high`, `medium` inside a closure); `@Delegate` and `@SelfType` members (`medium`); Jenkins shared-library steps (`vars/<step>.groovy`) | `.groovy` `.gradle` |
 | Julia | using, import, `include` inside a module, `Mod.f()` paths | `x::T` parameters, `m = T(…)` locals | Multiple dispatch, methods narrowed by argument count and certain types; `(m::T)(x)` callable values, macros, `\|>`, `∘`, `f.(xs)` | `.jl` |
@@ -593,7 +594,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(16498 callables, 54988 edges, 13082 cross-file, 5772ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(16503 callables, 54997 edges, 13086 cross-file, 3759ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -2778,10 +2779,13 @@ Kotlin and Groovy trees that call Scala or mix JVM languages, for
 0.22.12, which changes them in Fortran, VHDL and Apex, for
 0.22.13, which changes them in C, C++, Objective-C, C#, Dart, Swift, Groovy
 and Kotlin, and in Rust, Go, Python, JavaScript and TypeScript trees that call
-C, or for 0.23.0, which changes them in Verilog, HCL, Lean, C, C++ and Scala**:
+C, or for 0.23.0, which changes them in Verilog, HCL, Lean, C, C++,
+Objective-C++, Scala, Dart, Swift and Kotlin, and in VHDL trees with
+components written in Verilog**:
 with 0.22.0, edges on the whole
 UVVM repository (VHDL) go from 896 to 41,138, and on Alamofire from 9,700
-to 7,517.
+to 7,517. The terraform-vpc row's 0 edges is no longer true:
+0.23.0 draws HCL references as edges (4,687 there).
 
 | Project | Language | Callables | Edges | Cross-file | Time |
 | ------- | -------- | --------- | ----- | ---------- | ---- |
@@ -2951,7 +2955,10 @@ know](#adding-a-framework-cgg-does-not-know).
   2,000 nested calls, or 4,000 nested brackets or operators —
   machine-generated data, never hand-written code) is skipped and audited
   as `skip_reason: too-deep` instead of overflowing the stack and aborting
-  the process, which is what 0.8.4 and earlier did.
+  the process, which is what 0.8.4 and earlier did. Lean and Verilog, which
+  cgg reads itself, are skipped the same way when blocks, `ifdef`s or local
+  names nest past 4,000, or a Lean file has over 256 namespaces and `open`s
+  in force.
 - Source lines exceeding a per-grammar byte threshold are skipped before
   parsing (`skip_reason: long-line`). Some tree-sitter grammars (Kivy KV)
   parse in time quadratic in line length; the guard prevents a multi-second
@@ -3018,7 +3025,8 @@ know](#adding-a-framework-cgg-does-not-know).
   Python, JavaScript and TypeScript, path-insensitively, with the
   bounded JavaScript-family syntax set in its README.
 - Dead-code signal coverage is very uneven across languages. `visibility` is
-  extracted for 8 of 50 plugins, real attributes for 11, and value-reference
+  declared by 8 of 50 plugins (Lean records its `private` and `protected`
+  too), real attributes for 11, and value-reference
   capture for at least 32. Every report prints a per-language capability table
   so a "no" column is visible before the findings are.
 
@@ -3053,7 +3061,8 @@ flight.
   bounds, and bounds on `Self`.
 - **Visibility and attribute extraction beyond the current set.**
   `visibility` is extracted for rust, solidity, go, python, java,
-  csharp, kotlin and apex (typescript and javascript record class-member
+  csharp, kotlin and apex, and for lean's `private` and `protected`
+  (typescript and javascript record class-member
   visibility — `private`/`protected`/`#name` — but not module-level
   `export`, so they do not claim the signal); real attributes for rust,
   python, java, csharp, javascript, typescript, php, kotlin, swift, cpp

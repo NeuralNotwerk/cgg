@@ -91,6 +91,10 @@ Compatibility).
   the same file and a source file that another includes keep their edges, as
   does a `static` body whose own file includes the prototype (it is `static`
   in some builds only).
+- **C and C++: a function named at the top level of its file is not dead when
+  the file defines it once per `#if` branch.** `ERL_NIF_INIT(m, f, on_load, …)`
+  below two bodies of `on_load` left both, and what they call, reported as
+  unused.
 - **C++ members that hold a function hide a free function of the name.**
   `struct A { std::function<void()> hook; void run() { hook(); } };` had a
   `high` edge to a free `hook`. So did a function pointer, a member of a base,
@@ -146,6 +150,11 @@ PERFORMANCE_TBD
   function are callables of their own now, and some repeated prototypes of one
   function are one callable, so callable and edge counts move in repositories
   with neither a lost nor a new call.
+- Lean and Verilog files are now read without the grammar's syntax tree, and
+  cgg skips one as `too-deep` when its blocks, brackets, `` `ifdef ``s or local
+  names nest past 4,000 levels, or a Lean file has more than 256 namespaces and
+  `open`s in force. The corpus has no such file; the most any holds is under
+  200 local names and 30 `open`s.
 - Dart and Swift files with syntax errors keep the old receiver guess: a
   function there may be a method whose type the parser lost.
 

@@ -108,3 +108,87 @@ fn long_operator_chain_analyzes() {
         "the function wrapping a 3,000-term expression is found"
     );
 }
+
+/// Lean and Verilog are read without a syntax tree, so the readers hold the
+/// limit themselves. What they keep per level (block names, scopes, locals,
+/// the arms of an `` `ifdef ``) grew with the square of these files' size: a
+/// few hundred kilobytes took gigabytes.
+#[test]
+fn a_file_its_plugin_reads_itself_has_the_same_limit() {
+    let n = 20_000;
+    let cases = [
+        (
+            "blocks.sv",
+            "module m;\n".to_string()
+                + &"if (1) begin : a\nfunction g; endfunction\n".repeat(n),
+        ),
+        (
+            "ifdefs.sv",
+            "module m;\n".to_string() + &"`ifdef X\n( ".repeat(n),
+        ),
+        (
+            "opens.lean",
+            (0..n)
+                .map(|i| format!("open A{i}\ndef f{i} := g\n"))
+                .collect(),
+        ),
+        ("open_in.lean", "open A in\n".repeat(n) + "def f := g\n"),
+        (
+            "variable_in.lean",
+            "variable (x : A) in\n".repeat(n) + "def f := g\n",
+        ),
+        (
+            "namespaces.lean",
+            "namespace A\n".repeat(n) + "def f := g\n",
+        ),
+        (
+            "binders.lean",
+            "def f :=\n".to_string() + &"  fun x =>\n".repeat(n) + "  g\n",
+        ),
+        (
+            "wheres.lean",
+            "def f := h0\nwhere\n".to_string()
+                + &(0..n)
+                    .map(|i| format!("  h{i} := h0\n"))
+                    .collect::<String>(),
+        ),
+    ];
+    for (name, src) in cases {
+        let tmp = TempDir::new().unwrap();
+        let out = analyze_one(&tmp, name, &src);
+        assert_eq!(out.metrics.files_skipped, 1, "{name} is skipped");
+        let deep = out.events.iter().any(|e| {
+            matches!(e, cgg_core::audit::AuditEvent::FileSkipped { reason, .. }
+                if reason.slug() == "too-deep")
+        });
+        assert!(deep, "{name}: the audit names the reason");
+    }
+}
+
+/// Far more scopes than anyone writes, and still under the limits.
+#[test]
+fn a_nested_lean_or_verilog_file_under_the_limit_is_read() {
+    let cases = [
+        (
+            "a.lean",
+            "open A\n".repeat(100)
+                + "def g := 1\ndef f :=\n"
+                + &"  fun x =>\n".repeat(2_000)
+                + "  g\n",
+        ),
+        (
+            "a.sv",
+            "module m;\nfunction g; endfunction\ninitial\n".to_string()
+                + &"begin\n".repeat(150)
+                + "g();\n"
+                + &"end\n".repeat(150)
+                + "endmodule\n",
+        ),
+    ];
+    for (name, src) in cases {
+        let tmp = TempDir::new().unwrap();
+        let out = analyze_one(&tmp, name, &src);
+        assert_eq!(out.metrics.files_analyzed, 1, "{name}");
+        assert_eq!(out.graph.edges.len(), 1, "{name}: the call to `g` is found");
+    }
+}

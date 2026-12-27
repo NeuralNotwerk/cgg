@@ -2489,6 +2489,10 @@ Found writing `dev_docs/languages/apex.md` (2026-12-04).
   `constraint k { x < lim(); }` give no edge, so the callee is reported dead.
 - **DPI imports.** `import "DPI-C" function int cf(input int a);` and a C
   `int cf(int a)`: `cf(1)` in Verilog gives no edge to the C function.
+- **Thousands of same-named Verilog definitions are slow.** 5,000 copies of
+  `module m` in one file take 2 s and 20,000 over 10 s (as in 0.22.13); so do
+  as many nested `function f` or a chain of as many classes. Generated cell
+  libraries use distinct names and are not affected.
 - **Checkers and `config` units.** `checker ck(...)` is no callable, and its
   instances have no edge.
 - **Lean members of untyped receivers.** A `match`, `obtain` or `intro` name has

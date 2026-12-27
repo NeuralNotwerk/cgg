@@ -978,7 +978,17 @@ pub(crate) fn discover_with(
         }
     }
 
-    if !own_file_sites.is_empty() {
+    // A top-level C or C++ call or macro argument that may mean either of the
+    // file's definitions of a name (one per `#if` branch) uses them all.
+    let own_choice = |u: &AuditUnresolvedCall| {
+        u.src.is_none()
+            && u.reason == UnresolvedReason::AmbiguousInFile
+            && graph
+                .files
+                .get(&u.file)
+                .is_some_and(|f| cgg_core::same_family(&f.language, "c"))
+    };
+    if !own_file_sites.is_empty() || graph.unresolved.iter().any(own_choice) {
         let mut by_file_name: HashMap<(cgg_core::FileId, &str), Vec<CallableId>> =
             HashMap::new();
         for (id, node) in &graph.callables {
@@ -990,11 +1000,12 @@ pub(crate) fn discover_with(
             }
         }
         for u in graph.unresolved.iter().filter(|u| {
-            matches!(
-                u.reason,
-                UnresolvedReason::NoEnclosingCallable
-                    | UnresolvedReason::ValueRefNoEnclosing
-            ) && own_file(u)
+            own_choice(u)
+                || matches!(
+                    u.reason,
+                    UnresolvedReason::NoEnclosingCallable
+                        | UnresolvedReason::ValueRefNoEnclosing
+                ) && own_file(u)
         }) {
             let Some(ids) = by_file_name.get(&(u.file, u.name.as_str())) else {
                 continue;

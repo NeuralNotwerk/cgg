@@ -486,3 +486,39 @@ fn a_contract_the_tree_declares_is_not_an_outside_contract() {
         "{roots:?}"
     );
 }
+
+/// `ERL_NIF_INIT(m, f, on_load, …)` below two bodies of `on_load`, one per
+/// `#if` branch, uses both, whatever other files of the tree name theirs.
+#[test]
+fn a_top_level_c_use_reaches_each_branch_of_its_own_file() {
+    let src = "\
+#ifndef ENABLE
+static int on_load(E* env) { return 1; }
+#else
+static int on_load(E* env);
+static void used(void);
+static int on_load(E* env) { used(); return 0; }
+static void used(void) {}
+#endif
+ERL_NIF_INIT(m, f, on_load, NULL, NULL, NULL)
+";
+    for files in [&["a.c"][..], &["a.c", "b.c"]] {
+        let tmp = TempDir::new().unwrap();
+        for f in files {
+            write(tmp.path(), f, src);
+        }
+        let out = cgg()
+            .args(["--dead-code", "--dead-code-format", "json", "--no-graph"])
+            .args(["--dead-code-confidence", "low", "--jobs", "1"])
+            .arg(tmp.path())
+            .assert()
+            .success();
+        let doc: serde_json::Value =
+            serde_json::from_slice(&out.get_output().stdout).expect("json report");
+        assert_eq!(
+            doc["findings"].as_array().unwrap().len(),
+            0,
+            "{files:?}: {doc}"
+        );
+    }
+}

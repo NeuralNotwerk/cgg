@@ -1603,6 +1603,11 @@ pub struct FileFacts {
     /// level. Set by the driver. In-memory only.
     #[serde(skip)]
     pub parse_errors: bool,
+    /// A plugin that reads the source itself found it nested past
+    /// `cgg_lang::MAX_NESTING` and stopped: the driver skips the file as
+    /// `too-deep`. In-memory only.
+    #[serde(skip)]
+    pub too_deep: bool,
     /// The path below the analysis root, with nothing of the root itself
     /// (`pkg/mod.py`): what a decision about a file's *role* reads (a
     /// test, template, helper or route directory), since neither the
@@ -3801,6 +3806,7 @@ impl FileFacts {
             path,
             tree_path: String::new(),
             parse_errors: false,
+            too_deep: false,
             root_path: String::new(),
             language: language.into(),
             definitions: Vec::new(),

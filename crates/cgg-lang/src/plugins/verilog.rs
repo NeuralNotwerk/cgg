@@ -774,8 +774,9 @@ fn free_names(src: &[u8], toks: &mut [Token]) {
 }
 
 /// For each bracket, the index of the one that closes it, or 0. Where the
-/// arms of an `` `ifdef `` each close one, the last.
-fn mates(toks: &[Token], directives: &[(usize, Directive)]) -> Vec<u32> {
+/// arms of an `` `ifdef `` each close one, the last. `None` when brackets or
+/// `` `ifdef ``s nest past [`crate::MAX_NESTING`].
+fn mates(toks: &[Token], directives: &[(usize, Directive)]) -> Option<Vec<u32>> {
     let mut mate = vec![0u32; toks.len()];
     let mut open: Vec<(u8, u32)> = Vec::new();
     let mut saved: Vec<Vec<(u8, u32)>> = Vec::new();
@@ -790,6 +791,9 @@ fn mates(toks: &[Token], directives: &[(usize, Directive)]) -> Vec<u32> {
                 }
                 Directive::Include(..) => {}
             }
+        }
+        if open.len() > crate::MAX_NESTING || saved.len() > crate::MAX_NESTING {
+            return None;
         }
         match t.t {
             T::Punct(c @ (b'(' | b'[' | b'{')) => open.push((c, i as u32)),
@@ -807,7 +811,7 @@ fn mates(toks: &[Token], directives: &[(usize, Directive)]) -> Vec<u32> {
             _ => {}
         }
     }
-    mate
+    Some(mate)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -869,7 +873,10 @@ impl<'a> Reader<'a> {
         if old {
             free_names(src, &mut toks);
         }
-        let mate = mates(&toks, &directives);
+        let mate = mates(&toks, &directives).unwrap_or_else(|| {
+            facts.too_deep = true;
+            Vec::new()
+        });
         let out = VerilogFacts {
             scopes: vec![VerilogScope::default()],
             ..Default::default()
@@ -1534,7 +1541,8 @@ impl<'a> Reader<'a> {
     fn run(mut self) {
         let mut saved: Vec<(Vec<Block>, bool, bool)> = Vec::new();
         let (mut i, mut d) = (0, 0);
-        while i < self.toks.len() {
+        while i < self.toks.len() && !self.facts.too_deep {
+            self.facts.too_deep = self.stack.len() > crate::MAX_NESTING;
             while let Some((at, directive)) = self.directives.get(d).copied()
                 && at <= i
             {
@@ -2309,10 +2317,14 @@ impl<'a> Reader<'a> {
                 self.name(j + 2).to_string()
             };
             let entry = (scope, package, name);
-            if export {
-                self.out.exports.push(entry);
+            let list = if export {
+                &mut self.out.exports
             } else {
-                self.out.imports.push(entry);
+                &mut self.out.imports
+            };
+            // An import repeated before each use says nothing new.
+            if !list.iter().rev().take(16).any(|e| *e == entry) {
+                list.push(entry);
             }
             j += 3 + usize::from(self.is(j + 3, b','));
         }

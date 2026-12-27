@@ -12,6 +12,7 @@ use cgg_core::{
 };
 
 use super::lean_tokens::{Kind, Token, tokens};
+use crate::MAX_NESTING;
 
 /// Words of the syntax itself, never the name of a declaration.
 const KEYWORDS: &[&str] = &[
@@ -337,9 +338,15 @@ pub(super) struct Reader<'a, 'f> {
     vars: Vec<Local>,
     group: u32,
     mutual: Option<u32>,
+    /// How many `open … in` and the like stand before this command.
+    after: usize,
 }
 
-/// Read `src` into `facts`.
+/// How many `open`s and namespaces may be in force at once. Every
+/// declaration's scope lists them, and hand-written files stay under 30.
+const MAX_AROUND: usize = 256;
+
+/// Read `src` into `facts`, or say that it nests too deep.
 pub(super) fn read(src: &str, reference_sites: bool, facts: &mut FileFacts) {
     let mut r = Reader {
         t: tokens(src),
@@ -352,10 +359,15 @@ pub(super) fn read(src: &str, reference_sites: bool, facts: &mut FileFacts) {
         vars: Vec::new(),
         group: 0,
         mutual: None,
+        after: 0,
     };
     let mut i = 0;
-    while i < r.t.len() {
+    while i < r.t.len() && !r.facts.too_deep {
         i = r.command(i).max(i + 1);
+        let names: usize = r.frames.iter().map(|f| f.names.len()).sum();
+        if r.opens.len() > MAX_AROUND || names > MAX_AROUND {
+            r.facts.too_deep = true;
+        }
     }
     let out = r.out;
     facts.lean = Some(Box::new(out));
@@ -692,7 +704,15 @@ impl Reader<'_, '_> {
     fn command_after(&mut self, i: usize, col: u32) -> usize {
         let own = self.t[i].col;
         self.t[i].col = own.min(col).max(if self.t[i].first { 0 } else { col });
-        self.command(i).max(i + 1)
+        self.after += 1;
+        self.facts.too_deep |= self.after > MAX_AROUND;
+        let next = if self.facts.too_deep {
+            self.t.len()
+        } else {
+            self.command(i).max(i + 1)
+        };
+        self.after -= 1;
+        next
     }
 
     fn push_frame(&mut self, names: Vec<String>, mutual: bool) {
@@ -1019,6 +1039,10 @@ impl Reader<'_, '_> {
             for (a, b) in self.items(w + 1, end) {
                 if let Some(d) = self.helper_name(a, b, ctx) {
                     ctx.locals.push(d);
+                }
+                if ctx.locals.len() > MAX_NESTING {
+                    self.facts.too_deep = true;
+                    return;
                 }
             }
         }
@@ -1905,7 +1929,8 @@ impl Reader<'_, '_> {
         // The kind and depth of each open bracket.
         let mut brackets: Vec<&str> = Vec::new();
         let mut i = a;
-        while i < b {
+        while i < b && !self.facts.too_deep {
+            self.facts.too_deep = ctx.locals.len() > MAX_NESTING;
             let t = self.t[i];
             if t.first {
                 self.new_line(&t, ctx);
