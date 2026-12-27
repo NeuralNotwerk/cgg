@@ -7,20 +7,24 @@
 //!
 //! Definitions:
 //! * every reusable component — `components/schemas`, `parameters`,
-//!   `requestBodies`, `responses`, `headers` (OpenAPI 3) and top-level
-//!   `definitions` (Swagger 2);
+//!   `requestBodies`, `responses`, `headers`, `callbacks`, `pathItems`
+//!   (OpenAPI 3) and top-level `definitions`, `parameters` and `responses`
+//!   (Swagger 2);
+//! * every entry of `webhooks` (OpenAPI 3.1);
 //! * every operation under `paths/<path>/<method>` (named by its
 //!   `operationId`, falling back to `"<METHOD> <path>"`).
 //!
 //! References: every `$ref` pointer, attributed by byte containment to the
 //! component or operation it sits inside — yielding operation → schema and
-//! schema → schema edges (the API's request/response/model topology).
+//! schema → schema edges (the API's request/response/model topology). A
+//! `discriminator`'s `mapping` names schemas too. What a pointer names is
+//! looked up by `cgg_resolve::idl_names`.
 
 use crate::LanguagePlugin;
 use crate::plugins::structured;
 use cgg_core::{FileFacts, ids::FileId};
 use std::path::Path;
-use tree_sitter::Tree;
+use tree_sitter::{Node, Tree};
 
 /// Attribute on every operation definition, which the descriptor linker
 /// and the dead-code roots read (schemas and other components carry none).
@@ -73,7 +77,11 @@ impl LanguagePlugin for OpenApiPlugin {
             (&["components", "requestBodies"][..], "requestBody"),
             (&["components", "responses"][..], "response"),
             (&["components", "headers"][..], "header"),
-            (&["definitions"][..], "schema"), // Swagger 2.0
+            (&["components", "callbacks"][..], "callback"),
+            // Swagger 2.0
+            (&["definitions"][..], "schema"),
+            (&["parameters"][..], "parameter"),
+            (&["responses"][..], "response"),
         ] {
             structured::add_section_defs(top, section, kind, source, &mut facts);
         }
@@ -104,7 +112,7 @@ impl LanguagePlugin for OpenApiPlugin {
                     structured::push_def(
                         &mut facts,
                         &op_id,
-                        &op_id,
+                        &["paths", &path_str, &method],
                         op,
                         format!("operation {op_id}"),
                     );
@@ -115,8 +123,47 @@ impl LanguagePlugin for OpenApiPlugin {
             }
         }
 
+        // OpenAPI 3.1: requests the API sends (`webhooks`), and reusable
+        // path items. Neither is a route the document says is served.
+        for (section, kind) in [
+            (&["webhooks"][..], "webhook"),
+            (&["components", "pathItems"][..], "pathItem"),
+        ] {
+            structured::add_section_defs(top, section, kind, source, &mut facts);
+        }
+
         structured::collect_refs(root, source, &mut facts);
+        collect_mappings(root, source, &mut facts);
         facts
+    }
+}
+
+/// A `discriminator`'s `mapping` values name schemas: by pointer, or by the
+/// schema's bare name.
+fn collect_mappings(node: Node, source: &[u8], facts: &mut FileFacts) {
+    if matches!(node.kind(), "block_mapping_pair" | "flow_pair")
+        && let Some(k) = node.child_by_field_name("key")
+        && structured::scalar_text(k, source) == "discriminator"
+        && let Some(v) = node.child_by_field_name("value")
+        && let Some(mapping) = structured::get(v, &["mapping"], source)
+    {
+        for (_, target) in structured::mapping_entries(mapping, source) {
+            let mut written = structured::scalar_text(target, source);
+            if !written.contains(['/', '#', '.']) {
+                written = format!("#/components/schemas/{written}");
+            }
+            structured::push_ref(target, written, facts);
+        }
+        return;
+    }
+    let mut c = node.walk();
+    if c.goto_first_child() {
+        loop {
+            collect_mappings(c.node(), source, facts);
+            if !c.goto_next_sibling() {
+                break;
+            }
+        }
     }
 }
 

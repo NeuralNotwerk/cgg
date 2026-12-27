@@ -1962,6 +1962,14 @@ pub struct FileFacts {
     /// Starlark: what the file's names hold (`cgg_resolve::starlark_names`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starlark: Option<Box<crate::starlark::StarlarkFacts>>,
+    /// Protobuf, GraphQL, Smithy, OpenAPI, AsyncAPI: the exact names
+    /// (`cgg_resolve::idl_names`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idl: Option<Box<crate::idl::IdlFacts>>,
+    /// QL: the file's modules, imports and declarations
+    /// (`cgg_resolve::ql_modules`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ql: Option<Box<crate::ql::QlFacts>>,
     /// Nix: what the file's names and attribute sets hold
     /// (`cgg_resolve::nix_sets`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3875,6 +3883,8 @@ impl FileFacts {
             ruby: None,
             lua: None,
             starlark: None,
+            idl: None,
+            ql: None,
             nix: None,
             fortran: None,
             r_package: None,

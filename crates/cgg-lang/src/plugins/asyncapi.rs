@@ -4,7 +4,9 @@
 //! `.yaml` / `.yml` / `.json` files, parsed with the YAML grammar.
 //!
 //! Definitions:
-//! * reusable components — `components/schemas`, `messages`, `parameters`;
+//! * reusable components — `components/schemas`, `messages`, `parameters`,
+//!   `channels`, `operations`, `replies` and the message and operation
+//!   traits;
 //! * every `channels/<name>` (both AsyncAPI 2 and 3);
 //! * every `operations/<name>` (AsyncAPI 3).
 //!
@@ -55,6 +57,11 @@ impl LanguagePlugin for AsyncApiPlugin {
             (&["components", "schemas"][..], "schema"),
             (&["components", "messages"][..], "message"),
             (&["components", "parameters"][..], "parameter"),
+            (&["components", "channels"][..], "channel"),
+            (&["components", "operations"][..], "operation"),
+            (&["components", "replies"][..], "reply"),
+            (&["components", "messageTraits"][..], "messageTrait"),
+            (&["components", "operationTraits"][..], "operationTrait"),
         ] {
             structured::add_section_defs(top, section, kind, source, &mut facts);
         }

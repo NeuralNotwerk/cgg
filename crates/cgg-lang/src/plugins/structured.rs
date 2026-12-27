@@ -10,6 +10,7 @@
 //! range of the shape that contains it, the standard byte-span resolvers
 //! attribute every edge correctly with no descriptor-specific linking.
 
+use cgg_core::idl::{IdlName, IdlRef};
 use cgg_core::{DefRecord, DefVariant, FileFacts, RefRecord};
 use tree_sitter::Node;
 
@@ -100,6 +101,13 @@ pub fn document_root(root: Node) -> Option<Node> {
     doc.named_children(&mut c2).find(|n| n.kind() != "comment")
 }
 
+/// A JSON pointer to the entry `keys` names, from the document's root.
+pub fn pointer(keys: &[&str]) -> String {
+    keys.iter()
+        .map(|k| format!("/{}", k.replace('~', "~0").replace('/', "~1")))
+        .collect()
+}
+
 /// Simple name of a JSON-pointer `$ref` (last `/`-separated segment).
 /// `#/components/schemas/Pet` → `Pet`, `common.yaml#/Foo` → `Foo`.
 pub fn ref_simple_name(pointer: &str) -> &str {
@@ -108,19 +116,25 @@ pub fn ref_simple_name(pointer: &str) -> &str {
 
 /// Push a definition spanning `value`'s byte range, so every `$ref`
 /// nested inside it resolves to this definition via byte containment.
+/// `at` is the keys that lead to it in the document: what a `$ref` names.
 pub fn push_def(
     facts: &mut FileFacts,
     name: &str,
-    qualified: &str,
+    at: &[&str],
     value: Node,
     sig: String,
 ) {
     if name.is_empty() {
         return;
     }
+    facts.idl.get_or_insert_default().names.push(IdlName {
+        name: pointer(at),
+        start_byte: value.start_byte() as u32,
+        extends: false,
+    });
     facts.definitions.push(DefRecord {
         simple_name: name.to_string(),
-        qualified_name: qualified.to_string(),
+        qualified_name: name.to_string(),
         variant: DefVariant::FreeFunction,
         start_line: (value.start_position().row as u32) + 1,
         end_line: (value.end_position().row as u32) + 1,
@@ -146,7 +160,8 @@ pub fn add_section_defs(
         return;
     };
     for (name, value) in mapping_entries(container, src) {
-        push_def(facts, &name, &name, value, format!("{kind} {name}"));
+        let at: Vec<&str> = section.iter().copied().chain([name.as_str()]).collect();
+        push_def(facts, &name, &at, value, format!("{kind} {name}"));
     }
 }
 
@@ -157,17 +172,7 @@ pub fn collect_refs(node: Node, src: &[u8], facts: &mut FileFacts) {
         && scalar_text(k, src) == "$ref"
         && let Some(v) = node.child_by_field_name("value")
     {
-        let name = ref_simple_name(&scalar_text(v, src)).to_string();
-        if !name.is_empty() {
-            let vn = unwrap(v);
-            facts.references.push(RefRecord {
-                name,
-                receiver_hint: String::new(),
-                site_line: (vn.start_position().row as u32) + 1,
-                site_byte: vn.start_byte() as u32,
-                ..Default::default()
-            });
-        }
+        push_ref(v, scalar_text(v, src), facts);
     }
     let mut c = node.walk();
     if c.goto_first_child() {
@@ -178,4 +183,29 @@ pub fn collect_refs(node: Node, src: &[u8], facts: &mut FileFacts) {
             }
         }
     }
+}
+
+/// Record the reference the scalar `at` writes as the pointer `written`. A
+/// mapping is no pointer: a property may be called `$ref`.
+pub fn push_ref(at: Node, written: String, facts: &mut FileFacts) {
+    let vn = unwrap(at);
+    if is_mapping(vn.kind()) || matches!(vn.kind(), "block_sequence" | "flow_sequence") {
+        return;
+    }
+    let name = ref_simple_name(&written).to_string();
+    if name.is_empty() {
+        return;
+    }
+    facts.idl.get_or_insert_default().refs.push(IdlRef {
+        at: facts.references.len(),
+        written,
+        scope: String::new(),
+    });
+    facts.references.push(RefRecord {
+        name,
+        receiver_hint: String::new(),
+        site_line: (vn.start_position().row as u32) + 1,
+        site_byte: vn.start_byte() as u32,
+        ..Default::default()
+    });
 }

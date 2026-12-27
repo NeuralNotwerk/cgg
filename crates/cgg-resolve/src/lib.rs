@@ -42,6 +42,7 @@ pub mod handoffs;
 mod haskell_modules;
 mod hcl_refs;
 pub mod heads;
+pub mod idl_names;
 pub mod intra_file;
 mod js_capitals;
 pub mod js_objects;
