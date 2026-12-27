@@ -527,9 +527,8 @@ fn tokens(src: &[u8]) -> (Vec<Token>, Vec<(usize, Directive)>) {
                 };
                 match name {
                     "define" | "undef" | "default_nettype" | "begin_keywords"
-                    | "timescale" | "line" | "pragma" | "unconnected_drive" => {
-                        skip(line_end(end))
-                    }
+                    | "timescale" | "line" | "pragma" | "unconnected_drive" | "error"
+                    | "warning" => skip(line_end(end)),
                     "ifdef" | "ifndef" | "elsif" => {
                         directives.push((
                             n,
@@ -1047,11 +1046,24 @@ impl<'a> Reader<'a> {
         }
         let mut r = self.reference(i, &last.name);
         r.receiver_hint = hint;
-        // What tells a call from an instance (`externals`).
-        r.arity = Some(0);
+        // An instance has none (`externals`).
+        r.arity = Some(self.arguments(i + 1));
         r.paren_less = bare;
         self.facts.references.push(r);
         self.site(i, VerilogSiteKind::Call, path.to_vec());
+    }
+
+    /// How many arguments the bracket group at `i` holds.
+    fn arguments(&self, i: usize) -> u32 {
+        let Some(end) = self.past(i).filter(|e| *e > i + 2) else {
+            return 0;
+        };
+        let (mut j, mut n) = (i + 1, 1);
+        while j < end - 1 {
+            n += u32::from(self.is(j, b','));
+            j = self.past(j).unwrap_or(j + 1);
+        }
+        n
     }
 
     fn system(&mut self, i: usize) {
@@ -1190,7 +1202,7 @@ impl<'a> Reader<'a> {
         }
         let mut r = self.reference(i, "new");
         r.receiver_hint = path.last().map_or(String::new(), |p| p.name.clone());
-        r.arity = Some(0);
+        r.arity = Some(self.arguments(i + 1));
         // Most classes declare none.
         r.paren_less = true;
         self.facts.references.push(r);
@@ -1605,6 +1617,22 @@ impl<'a> Reader<'a> {
                     self.begin_statement();
                 }
                 i + 1
+            }
+            // A module begins one wherever a line above it lost its `;`.
+            T::Keyword
+                if matches!(
+                    self.word(i),
+                    "module"
+                        | "macromodule"
+                        | "primitive"
+                        | "package"
+                        | "function"
+                        | "task"
+                ) =>
+            {
+                self.begin_statement();
+                self.start = false;
+                self.statement(i)
             }
             T::Keyword => self.structure(i).unwrap_or_else(|| self.operand(i, false)),
             _ => self.operand(i, false),

@@ -119,6 +119,8 @@ struct Unit<'a> {
     id: FileId,
     path: &'a Path,
     facts: &'a VerilogFacts,
+    /// Whether the file is test code.
+    test: bool,
     /// The callable of each scope that is one.
     callables: Vec<Option<CallableId>>,
 }
@@ -176,9 +178,13 @@ pub(crate) struct VerilogUnits<'a> {
     /// What files declare outside every module and package.
     outer: FxHashMap<&'a str, Vec<Thing>>,
     includes: FxHashMap<At, Vec<usize>>,
+    /// What the files a scope includes, and the ones those include, declare.
+    text: FxHashMap<At, FxHashMap<&'a str, Vec<Thing>>>,
+    /// The files each file includes, and the ones those include.
+    reached: FxHashMap<usize, BTreeSet<usize>>,
     /// Where each file is included.
     included: Vec<Vec<At>>,
-    /// Scope → its `import`s and `export`s.
+    /// Scope → its `import`s and `export`s, those of its includes with them.
     imports: FxHashMap<At, Vec<(&'a str, &'a str)>>,
     exports: FxHashMap<At, Vec<(&'a str, &'a str)>>,
     /// Bodies written outside their class, by class and name, and the class
@@ -248,6 +254,11 @@ impl<'a> VerilogUnits<'a> {
                 id: f.file,
                 path: &f.path,
                 facts: v,
+                test: cgg_core::classify_test_file(
+                    Path::new(&*f.path_below_root()),
+                    "verilog",
+                )
+                .is_some(),
                 callables,
             });
         }
@@ -271,6 +282,7 @@ impl<'a> VerilogUnits<'a> {
             ix.declare(file);
         }
         ix.link_includes();
+        ix.read_includes();
         ix.place_bodies();
         ix
     }
@@ -398,6 +410,64 @@ impl<'a> VerilogUnits<'a> {
         }
     }
 
+    /// Give each scope what the text it includes declares and imports.
+    fn read_includes(&mut self) {
+        let mut inner: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
+        for (at, files) in &self.includes {
+            if at.scope == 0 {
+                inner.insert(at.file, files.clone());
+            }
+        }
+        let closure = |from: &[usize]| {
+            let mut seen: BTreeSet<usize> = from.iter().copied().collect();
+            let mut queue: Vec<usize> = from.to_vec();
+            while let Some(f) = queue.pop() {
+                for g in inner.get(&f).into_iter().flatten() {
+                    if seen.insert(*g) {
+                        queue.push(*g);
+                    }
+                }
+            }
+            seen
+        };
+        let mut found: Vec<(At, BTreeSet<usize>)> = self
+            .includes
+            .iter()
+            .map(|(at, files)| (*at, closure(files)))
+            .collect();
+        found.sort_by_key(|(at, _)| *at);
+        let (imports, exports) = (self.imports.clone(), self.exports.clone());
+        for (at, mut files) in found {
+            files.remove(&at.file);
+            let mut text: FxHashMap<&'a str, Vec<Thing>> = FxHashMap::default();
+            for f in &files {
+                let v: &'a VerilogFacts = self.units[*f].facts;
+                let file = At { file: *f, scope: 0 };
+                for (from, into) in
+                    [(&imports, &mut self.imports), (&exports, &mut self.exports)]
+                {
+                    if let Some(list) = from.get(&file) {
+                        into.entry(at).or_default().extend(list);
+                    }
+                }
+                let names = &self.names[*f];
+                let scopes = v.scopes.iter().skip(1).filter(|s| s.around == 0);
+                let objects = v.objects.iter().filter(|o| o.scope == 0);
+                let declared: BTreeSet<&'a str> = scopes
+                    .map(|s| s.name.as_str())
+                    .chain(objects.map(|o| o.name.as_str()))
+                    .collect();
+                for name in declared {
+                    if let Some(things) = names.get(&(0, name)) {
+                        text.entry(name).or_default().extend(things);
+                    }
+                }
+            }
+            self.reached.entry(at.file).or_default().extend(&files);
+            self.text.insert(at, text);
+        }
+    }
+
     fn place_bodies(&mut self) {
         let mut placed: Vec<(At, &'a str, At)> = Vec::new();
         for file in 0..self.units.len() {
@@ -461,12 +531,8 @@ impl<'a> VerilogUnits<'a> {
         if let Some(bodies) = self.bodies.get(&(at, name)) {
             out.extend(bodies.iter().map(|b| Thing::Scope(*b)));
         }
-        for file in self.includes.get(&at).into_iter().flatten() {
-            let inner = At {
-                file: *file,
-                scope: 0,
-            };
-            self.here(inner, name, s, out);
+        if let Some(things) = self.text.get(&at).and_then(|t| t.get(name)) {
+            out.extend(things);
         }
     }
 
@@ -564,26 +630,7 @@ impl<'a> VerilogUnits<'a> {
 
     /// What the imports of scope `at` make of `name`.
     fn imported(&self, at: At, name: &str, s: &mut Search) -> Option<Vec<Thing>> {
-        let mut scopes = vec![at];
-        let mut k = 0;
-        while k < scopes.len() && scopes.len() < 256 {
-            for file in self.includes.get(&scopes[k]).into_iter().flatten() {
-                let inner = At {
-                    file: *file,
-                    scope: 0,
-                };
-                if !scopes.contains(&inner) {
-                    scopes.push(inner);
-                }
-            }
-            k += 1;
-        }
-        let imports: Vec<(&str, &str)> = scopes
-            .iter()
-            .filter_map(|a| self.imports.get(a))
-            .flatten()
-            .copied()
-            .collect();
+        let imports = self.imports.get(&at)?;
         for (package, _) in imports.iter().filter(|(_, n)| *n == name) {
             let found = self.package(at, package, s);
             // Named from a package: nothing further out is meant.
@@ -692,23 +739,10 @@ impl<'a> VerilogUnits<'a> {
         let Some(all) = self.modules.get(name) else {
             return Vec::new();
         };
-        if !all.iter().any(|a| a.file == at.file) {
+        if !all.iter().any(|a| a.file == at.file)
+            && let Some(files) = self.reached.get(&at.file)
+        {
             // A module of a file this one includes.
-            let mut files = BTreeSet::from([at.file]);
-            let mut queue = vec![at.file];
-            while let Some(file) = queue.pop() {
-                for (scope, _) in &self.units[file].facts.includes {
-                    let key = At {
-                        file,
-                        scope: *scope,
-                    };
-                    for f in self.includes.get(&key).into_iter().flatten() {
-                        if files.insert(*f) {
-                            queue.push(*f);
-                        }
-                    }
-                }
-            }
             let own: Vec<At> = all
                 .iter()
                 .copied()
@@ -1065,10 +1099,7 @@ impl<'a> VerilogUnits<'a> {
                     file,
                     scope: i as u32,
                 };
-                if scope.kind != VerilogScopeKind::Routine
-                    || scope.name == "new"
-                    || scope.fixed
-                {
+                if scope.kind != VerilogScopeKind::Routine || scope.fixed {
                     continue;
                 }
                 let Some(class) = self
@@ -1093,7 +1124,11 @@ impl<'a> VerilogUnits<'a> {
                     };
                     let mut found = Vec::new();
                     self.here(base, &scope.name, &mut s, &mut found);
-                    if let Some(m) = self.routines(&found).first() {
+                    // A constructor overrides none, but an outside base's
+                    // factory may run it.
+                    if scope.name != "new"
+                        && let Some(m) = self.routines(&found).first()
+                    {
                         let nearest = *declared.get_or_insert(*m);
                         // Virtual once, virtual in every class below.
                         if self.scope(*m).dynamic {
@@ -1207,7 +1242,11 @@ pub(crate) fn resolve_file(
             VerilogSiteKind::Call => ix.callables(&ix.call(at, &site.path, &mut s)),
             VerilogSiteKind::New => ix.callables(&ix.constructor(at, &site.path, &mut s)),
             VerilogSiteKind::Instance | VerilogSiteKind::Bind(_) => {
-                ix.callables(&ix.module(at, &r.name, &mut s))
+                let modules = ix.module(at, &r.name, &mut s);
+                // A model among the tests stands in for a part the design
+                // takes from elsewhere.
+                s.sure &= unit.test || modules.iter().all(|m| !ix.units[m.file].test);
+                ix.callables(&modules)
             }
         };
         if targets.is_empty()
