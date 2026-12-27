@@ -42,7 +42,10 @@ impl LanguagePlugin for VerilogPlugin {
         source: &[u8],
     ) -> FileFacts {
         let mut facts = FileFacts::new(file, path.to_path_buf(), "verilog");
-        Reader::new(source, &mut facts).run();
+        let old = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("v") || e.eq_ignore_ascii_case("vh"));
+        Reader::new(source, old, &mut facts).run();
         facts
     }
 }
@@ -644,6 +647,133 @@ fn tokens(src: &[u8]) -> (Vec<Token>, Vec<(usize, Directive)>) {
     (out, directives)
 }
 
+/// Whether only SystemVerilog keeps `w` as a keyword, of the words a
+/// Verilog file uses as names.
+fn is_new_keyword(w: &str) -> bool {
+    matches!(
+        w,
+        "alias"
+            | "assert"
+            | "assume"
+            | "before"
+            | "bind"
+            | "bins"
+            | "break"
+            | "checker"
+            | "class"
+            | "clocking"
+            | "const"
+            | "context"
+            | "continue"
+            | "cover"
+            | "cross"
+            | "dist"
+            | "do"
+            | "expect"
+            | "export"
+            | "extends"
+            | "extern"
+            | "final"
+            | "first_match"
+            | "global"
+            | "iff"
+            | "implements"
+            | "implies"
+            | "import"
+            | "inside"
+            | "interface"
+            | "intersect"
+            | "join_any"
+            | "join_none"
+            | "let"
+            | "local"
+            | "matches"
+            | "modport"
+            | "new"
+            | "nexttime"
+            | "null"
+            | "package"
+            | "packed"
+            | "priority"
+            | "program"
+            | "property"
+            | "protected"
+            | "pure"
+            | "rand"
+            | "randc"
+            | "ref"
+            | "restrict"
+            | "return"
+            | "sequence"
+            | "soft"
+            | "solve"
+            | "static"
+            | "strong"
+            | "super"
+            | "tagged"
+            | "this"
+            | "throughout"
+            | "type"
+            | "typedef"
+            | "unique"
+            | "unique0"
+            | "until"
+            | "untyped"
+            | "var"
+            | "virtual"
+            | "wait_order"
+            | "weak"
+            | "wildcard"
+            | "with"
+            | "within"
+    )
+}
+
+/// Read a SystemVerilog keyword as a name throughout a Verilog file that
+/// declares one of that name (`task expect;`, `reg do;`).
+fn free_names(src: &[u8], toks: &mut [Token]) {
+    let text = |t: &Token| {
+        let s = src.get(t.a as usize..t.b as usize).unwrap_or_default();
+        std::str::from_utf8(s).unwrap_or("")
+    };
+    let mut names: Vec<String> = Vec::new();
+    for w in toks.windows(3) {
+        let declares = match w[0].t {
+            T::Punct(b']') => true,
+            T::Keyword => matches!(
+                text(&w[0]),
+                "function"
+                    | "input"
+                    | "inout"
+                    | "integer"
+                    | "module"
+                    | "output"
+                    | "reg"
+                    | "task"
+                    | "wire"
+            ),
+            _ => false,
+        };
+        let name = text(&w[1]);
+        if declares
+            && w[1].t == T::Keyword
+            && matches!(w[2].t, T::Punct(b';' | b',' | b'='))
+            && is_new_keyword(name)
+            && !names.iter().any(|n| n == name)
+        {
+            names.push(name.to_string());
+        }
+    }
+    if names.is_empty() {
+        return;
+    }
+    for t in toks {
+        if t.t == T::Keyword && names.iter().any(|n| n == text(t)) {
+            t.t = T::Id;
+        }
+    }
+}
+
 /// For each bracket, the index of the one that closes it, or 0. Where the
 /// arms of an `` `ifdef `` each close one, the last.
 fn mates(toks: &[Token], directives: &[(usize, Directive)]) -> Vec<u32> {
@@ -734,8 +864,12 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn new(src: &'a [u8], facts: &'a mut FileFacts) -> Self {
-        let (toks, directives) = tokens(src);
+    /// `old`: the file may be plain Verilog.
+    fn new(src: &'a [u8], old: bool, facts: &'a mut FileFacts) -> Self {
+        let (mut toks, directives) = tokens(src);
+        if old {
+            free_names(src, &mut toks);
+        }
         let mate = mates(&toks, &directives);
         let out = VerilogFacts {
             scopes: vec![VerilogScope::default()],

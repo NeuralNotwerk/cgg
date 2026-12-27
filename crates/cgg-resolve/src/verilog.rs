@@ -141,6 +141,9 @@ enum Place {
 struct Search {
     /// Every step so far had one answer.
     sure: bool,
+    /// A name was looked for in a class whose bases end outside the tree:
+    /// what was found further out may be that base's.
+    open: bool,
     fuel: u32,
 }
 
@@ -148,6 +151,7 @@ impl Search {
     fn new() -> Self {
         Self {
             sure: true,
+            open: false,
             fuel: FUEL,
         }
     }
@@ -483,7 +487,7 @@ impl<'a> VerilogUnits<'a> {
                 Some(b) if b != at => at = b,
                 _ => {
                     // What the base declares is not known.
-                    s.sure = false;
+                    s.open = true;
                     return Vec::new();
                 }
             }
@@ -589,13 +593,14 @@ impl<'a> VerilogUnits<'a> {
         for (package, _) in imports.iter().filter(|(_, n)| n.is_empty()) {
             let mut sure = Search {
                 sure: true,
+                open: false,
                 fuel: s.fuel,
             };
             let packages = self.package(at, package, &mut sure);
             if packages.is_empty() {
                 // It may come from a package the tree does not hold.
-                if !matches!(*package, "std" | "uvm_pkg") {
-                    s.sure = false;
+                if *package != "std" {
+                    s.open = true;
                 }
                 continue;
             }
@@ -725,6 +730,15 @@ impl<'a> VerilogUnits<'a> {
         if ty == "?" || !s.spend() {
             return (Place::Unknown, 0);
         }
+        // An outside base may declare a routine of any name, but a type the
+        // tree declares and the file names is that type.
+        let open = s.open;
+        let found = self.named(at, ty, s);
+        s.open = open;
+        found
+    }
+
+    fn named(&self, at: At, ty: &str, s: &mut Search) -> (Place, u8) {
         let mut parts = ty.split("::");
         let first = parts.next().unwrap_or("");
         let mut place = None;
@@ -892,10 +906,12 @@ impl<'a> VerilogUnits<'a> {
     fn step(&self, at: At, place: Place, part: &VerilogPart, s: &mut Search) -> Place {
         let found = match place {
             Place::Class(c) => {
+                let open = std::mem::take(&mut s.open);
                 let found = self.member(c, &part.name, s);
-                if found.is_empty() && !s.sure {
+                if found.is_empty() && s.open {
                     return Place::Outside;
                 }
+                s.open |= open;
                 found
             }
             Place::Scope(m) => self.inside(m, &part.name, s),
@@ -1232,7 +1248,7 @@ pub(crate) fn resolve_file(
             ));
             continue;
         }
-        let (confidence, uncertain) = if s.sure && targets.len() == 1 {
+        let (confidence, uncertain) = if s.sure && !s.open && targets.len() == 1 {
             (Confidence::High, None)
         } else {
             (Confidence::Medium, Some(Uncertainty::Candidates))
