@@ -4,7 +4,9 @@
 //! `.yaml` / `.yml` / `.json` files, parsed with the YAML grammar.
 //!
 //! Definitions:
-//! * reusable components — `components/schemas`, `messages`, `parameters`;
+//! * reusable components — `components/schemas`, `messages`, `parameters`,
+//!   `channels`, `operations`, `replies` and the message and operation
+//!   traits;
 //! * every `channels/<name>` (both AsyncAPI 2 and 3);
 //! * every `operations/<name>` (AsyncAPI 3).
 //!
@@ -55,6 +57,11 @@ impl LanguagePlugin for AsyncApiPlugin {
             (&["components", "schemas"][..], "schema"),
             (&["components", "messages"][..], "message"),
             (&["components", "parameters"][..], "parameter"),
+            (&["components", "channels"][..], "channel"),
+            (&["components", "operations"][..], "operation"),
+            (&["components", "replies"][..], "reply"),
+            (&["components", "messageTraits"][..], "messageTrait"),
+            (&["components", "operationTraits"][..], "operationTrait"),
         ] {
             structured::add_section_defs(top, section, kind, source, &mut facts);
         }
@@ -69,6 +76,33 @@ impl LanguagePlugin for AsyncApiPlugin {
             source,
             &mut facts,
         );
+
+        // `#/channels/c/messages/m`, by which an operation names a message,
+        // is a `$ref` to the message in turn.
+        for section in [&["channels"][..], &["components", "channels"][..]] {
+            let channels = structured::get(top, section, source)
+                .map(|c| structured::mapping_entries(c, source))
+                .unwrap_or_default();
+            for (channel, value) in channels {
+                let messages = structured::get(value, &["messages"], source)
+                    .map(|m| structured::mapping_entries(m, source))
+                    .unwrap_or_default();
+                for (message, value) in messages {
+                    let Some(to) = structured::get(value, &["$ref"], source) else {
+                        continue;
+                    };
+                    let at: Vec<&str> = section
+                        .iter()
+                        .copied()
+                        .chain([channel.as_str(), "messages", message.as_str()])
+                        .collect();
+                    facts.idl.get_or_insert_default().links.push((
+                        structured::pointer(&at),
+                        structured::scalar_text(to, source),
+                    ));
+                }
+            }
+        }
 
         structured::collect_refs(root, source, &mut facts);
         facts

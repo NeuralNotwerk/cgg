@@ -5,6 +5,10 @@
 //! * `type`, `interface`, `input`, `union`, `enum`, and `scalar` type
 //!   definitions become definitions (GraphQL has no namespaces, so the
 //!   qualified name is just the type name).
+//! * `extend type User { … }` (and the other extensions) is a definition of
+//!   its own, named like the type it adds to and referring to it; a type
+//!   reference means the type itself, and an extension only where the tree
+//!   holds no definition (`cgg_resolve::idl_names`).
 //! * Every named-type occurrence inside a definition becomes a reference:
 //!   field result types, field-argument input types, `implements`
 //!   interfaces, and `union` members. This yields the type dependency
@@ -16,6 +20,7 @@
 //! only add leaf noise.
 
 use crate::LanguagePlugin;
+use cgg_core::idl::{IdlFacts, IdlName, IdlRef};
 use cgg_core::{DefRecord, DefVariant, FileFacts, RefRecord, ids::FileId};
 use std::path::Path;
 use tree_sitter::{Node, Tree};
@@ -30,6 +35,12 @@ const DEF_KINDS: &[(&str, &str)] = &[
     ("union_type_definition", "union"),
     ("enum_type_definition", "enum"),
     ("scalar_type_definition", "scalar"),
+    ("object_type_extension", "extend type"),
+    ("interface_type_extension", "extend interface"),
+    ("input_object_type_extension", "extend input"),
+    ("union_type_extension", "extend union"),
+    ("enum_type_extension", "extend enum"),
+    ("scalar_type_extension", "extend scalar"),
 ];
 
 #[derive(Debug)]
@@ -60,20 +71,24 @@ impl LanguagePlugin for GraphqlPlugin {
         let mut facts = FileFacts::new(file, path.to_path_buf(), "graphql");
         let mut w = GraphqlWalker {
             source,
+            idl: IdlFacts::default(),
             facts: &mut facts,
         };
         w.walk(tree.root_node());
+        let idl = w.idl;
+        facts.idl = Some(Box::new(idl));
         facts
     }
 }
 
 struct GraphqlWalker<'a> {
     source: &'a [u8],
+    idl: IdlFacts,
     facts: &'a mut FileFacts,
 }
 
 impl<'a> GraphqlWalker<'a> {
-    fn text(&self, n: Node) -> &str {
+    fn text(&self, n: Node) -> &'a str {
         n.utf8_text(self.source).unwrap_or("")
     }
 
@@ -122,23 +137,44 @@ impl<'a> GraphqlWalker<'a> {
             ..Default::default()
         });
 
+        let extends = keyword.starts_with("extend ");
+        self.idl.names.push(IdlName {
+            name: name.clone(),
+            start_byte: node.start_byte() as u32,
+            extends,
+        });
+        // `extend type User` names the type it adds to.
+        if extends {
+            self.push_ref(name_node, "extend");
+        }
         self.collect_refs(node);
+    }
+
+    fn push_ref(&mut self, name_node: Node, scope: &str) {
+        let name = self.text(name_node).trim();
+        if name.is_empty() || BUILTIN_SCALARS.contains(&name) {
+            return;
+        }
+        let scope = self.idl.scope(scope);
+        self.idl.refs.push(IdlRef {
+            at: self.facts.references.len(),
+            written: name.to_string(),
+            scope,
+        });
+        self.facts.references.push(RefRecord {
+            name: name.to_string(),
+            receiver_hint: String::new(),
+            site_line: (name_node.start_position().row as u32) + 1,
+            site_byte: name_node.start_byte() as u32,
+            ..Default::default()
+        });
     }
 
     fn collect_refs(&mut self, node: Node) {
         if node.kind() == "named_type" {
             let mut c = node.walk();
             if let Some(name_node) = node.children(&mut c).find(|n| n.kind() == "name") {
-                let name = self.text(name_node).trim();
-                if !name.is_empty() && !BUILTIN_SCALARS.contains(&name) {
-                    self.facts.references.push(RefRecord {
-                        name: name.to_string(),
-                        receiver_hint: String::new(),
-                        site_line: (name_node.start_position().row as u32) + 1,
-                        site_byte: name_node.start_byte() as u32,
-                        ..Default::default()
-                    });
-                }
+                self.push_ref(name_node, "");
             }
             return;
         }

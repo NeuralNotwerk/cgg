@@ -52,7 +52,7 @@ use cgg_core::frameworks::rules::{
     GRPC_GENERATED_FILE_MARKERS, RPC_STUB_OWNER_PREFIXES, RPC_STUB_OWNER_SUFFIXES,
 };
 use cgg_core::graph::{CallEdge, CallableKind, CallableNode, Confidence, Graph, Via};
-use cgg_core::ids::{CallableId, ResolverId};
+use cgg_core::ids::{CallableId, FileId, ResolverId};
 
 /// Languages whose "callables" are interface declarations rather than
 /// code. A definition in one of these describes an operation someone
@@ -134,6 +134,8 @@ pub fn link_descriptors(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
     {
         return out;
     }
+
+    link_smithy_handlers(graph, facts, &resolver, &mut out);
 
     // Implementation candidates, indexed by folded method name.
     // Built once: the descriptor side is small, the implementation side
@@ -362,6 +364,130 @@ pub fn link_descriptors(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
     out
 }
 
+/// The service a smithy-rs builder chain is for: `Pokemon` of
+/// `sdk::Pokemon::builder(config).get_species` (and `builder_with_plugins`,
+/// `Pokemon::<B>::builder_without_plugins`).
+fn smithy_builder_service(chain: &str) -> Option<String> {
+    // `sdk::Pokemon::<B>::builder::<P>(…`: the names, without type arguments.
+    let mut names = vec![String::new()];
+    let mut depth = 0u32;
+    for c in chain[..chain.find('(')?].chars() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            ':' if depth == 0 => names.push(String::new()),
+            _ if depth == 0 && !c.is_whitespace() => names.last_mut()?.push(c),
+            _ => {}
+        }
+    }
+    names.retain(|n| !n.is_empty());
+    let function = names.pop()?;
+    function.starts_with("builder").then(|| names.pop())?
+}
+
+/// Smithy operations to the Rust functions a smithy-rs server registers for
+/// them: `Pokemon::builder(config).get_species(handler)`, where the model has
+/// a service `Pokemon` with an operation `GetSpecies`. The registration
+/// names both sides, so only it links them, never the function's own name.
+fn link_smithy_handlers(
+    graph: &Graph,
+    facts: &[FileFacts],
+    resolver: &ResolverId,
+    out: &mut Vec<CallEdge>,
+) {
+    // The handlers registered on a builder: (file, byte) → service, method.
+    let mut services: HashMap<&str, Vec<&CallableNode>> = HashMap::new();
+    for n in graph.callables.values() {
+        if n.language == "smithy" && n.signature_hint.starts_with("service ") {
+            services.entry(n.simple_name.as_str()).or_default().push(n);
+        }
+    }
+    if services.is_empty() {
+        return;
+    }
+    let mut registered: HashMap<(FileId, u32), (&str, &str)> = HashMap::new();
+    for f in facts.iter().filter(|f| f.language == "rust") {
+        for r in &f.references {
+            if r.receiver_hint != cgg_core::VALUE_REF_HINT {
+                continue;
+            }
+            let Some((chain, method)) = r.context.rsplit_once('.') else {
+                continue;
+            };
+            if let Some((service, _)) = smithy_builder_service(chain)
+                .and_then(|s| services.get_key_value(s.as_str()))
+            {
+                registered.insert((f.file, r.site_byte), (*service, method.trim()));
+            }
+        }
+    }
+    if registered.is_empty() {
+        return;
+    }
+    let mut handlers: Vec<(&CallEdge, &str, &str)> = Vec::new();
+    let mut inside: HashMap<CallableId, Vec<CallableId>> = HashMap::new();
+    for e in &graph.edges {
+        let Some(src) = graph.callables.get(&e.src) else {
+            continue;
+        };
+        if src.language == "smithy" {
+            inside.entry(e.src).or_default().push(e.dst);
+        } else if matches!(e.via, Via::Reference)
+            && let Some((service, method)) = registered.get(&(src.file, e.site_byte))
+        {
+            handlers.push((e, service, method));
+        }
+    }
+    let path = |n: &CallableNode| graph.files.get(&n.file).map(|f| f.path.as_path());
+    for (e, service, method) in handlers {
+        // Of two models with a service of the name, the nearest one.
+        let from = graph.callables.get(&e.src).and_then(path);
+        let near = |n: &CallableNode| match (from, path(n)) {
+            (Some(a), Some(b)) => a
+                .components()
+                .zip(b.components())
+                .take_while(|(x, y)| x == y)
+                .count(),
+            _ => 0,
+        };
+        let named = services.get(service).map_or(&[][..], Vec::as_slice);
+        let best = named.iter().map(|n| near(n)).max();
+        // A service's operations are its own and its resources'.
+        let mut todo: Vec<CallableId> = named
+            .iter()
+            .filter(|n| Some(near(n)) == best)
+            .map(|n| n.id)
+            .collect();
+        let mut seen: HashSet<CallableId> = todo.iter().copied().collect();
+        while let Some(at) = todo.pop() {
+            for id in inside.get(&at).into_iter().flatten() {
+                let Some(n) = graph.callables.get(id).filter(|_| seen.insert(*id)) else {
+                    continue;
+                };
+                if n.signature_hint.starts_with("resource ") {
+                    todo.push(*id);
+                }
+                if !n.signature_hint.starts_with("operation ")
+                    || fold(&n.simple_name) != fold(method)
+                {
+                    continue;
+                }
+                out.push(CallEdge {
+                    src: *id,
+                    dst: e.dst,
+                    site_line: n.start_line,
+                    site_byte: n.start_byte,
+                    confidence: Confidence::Medium,
+                    via: Via::Descriptor(family_of("smithy").to_string()),
+                    resolver: resolver.clone(),
+                    weight: 1,
+                    uncertain: None,
+                });
+            }
+        }
+    }
+}
+
 /// An OpenAPI operation whose `operationId` is a dotted path to its
 /// handler (`annif.rest.list_vocabs`): the callable of that qualified
 /// name, or, when the path and the qualified name differ only in a
@@ -419,7 +545,6 @@ fn link_openapi_operation(
 mod tests {
     use super::*;
     use cgg_core::graph::{CallableKind, CallableNode};
-    use cgg_core::ids::FileId;
 
     fn node(id: u32, qn: &str, lang: &str) -> CallableNode {
         // A proto `Service.Rpc` is a method; a bare or package-prefixed

@@ -263,8 +263,8 @@ pub(crate) struct ModuleIndex<'a> {
 /// definitions by file and start byte alone: one function's definitions
 /// may be spread over files that spell its qualified name differently.
 pub(crate) const SETTLED_BY_PLACE: &[&str] = &[
-    "apex", "fortran", "julia", "lua", "nix", "ocaml", "r", "ruby", "scala", "solidity",
-    "starlark",
+    "apex", "asyncapi", "fortran", "graphql", "julia", "lua", "nix", "ocaml", "openapi",
+    "proto", "ql", "r", "ruby", "scala", "smithy", "solidity", "starlark",
 ];
 
 fn indexed(lang: &str) -> bool {

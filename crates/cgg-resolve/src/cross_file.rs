@@ -5526,7 +5526,8 @@ pub fn resolve(
                 // declares an `Expr` with a `getType`; the one the caller
                 // can see is the call's, and the cap applies to what is
                 // left (a receiver typed by name used to bind them all).
-                let resolved = if lang == "ql" {
+                // What `ql_modules` settled was read through the imports.
+                let resolved = if lang == "ql" && !facts.ns_calls.contains_key(&ri) {
                     resolved.and_then(|cids| {
                         let visible: Vec<CallableId> =
                             cids.iter()
@@ -8864,17 +8865,7 @@ impl QlScope {
         // Components every QL path shares (the analyzed root): a suffix
         // match that shares no more than that with its importer is in
         // another pack, never a nearer one.
-        let root_len = ql
-            .iter()
-            .map(|f| f.path.components().collect::<Vec<_>>())
-            .reduce(|a, b| {
-                a.into_iter()
-                    .zip(b)
-                    .take_while(|(x, y)| x == y)
-                    .map(|(x, _)| x)
-                    .collect()
-            })
-            .map_or(0, |c| c.len());
+        let root_len = shared_root(ql.iter().map(|f| f.path.as_path()));
         // Every module name a QL file declares.
         let modules: std::collections::HashSet<&str> = ql
             .iter()
@@ -9097,14 +9088,45 @@ fn ql_import_targets(
     let Some(candidates) = suffix.file_name().and_then(|l| include_by_last.get(l)) else {
         return Vec::new();
     };
-    let matching: Vec<&&FileFacts> = candidates
+    ql_pack_files(&importer.path, path, candidates, root_len, modules)
+        .into_iter()
+        .filter_map(|f| index.get(&f.file).copied())
+        .collect()
+}
+
+/// How many leading components all of `paths` share.
+pub(crate) fn shared_root<'p>(paths: impl Iterator<Item = &'p std::path::Path>) -> usize {
+    paths
+        .map(|p| p.components().collect::<Vec<_>>())
+        .reduce(|a, b| {
+            a.into_iter()
+                .zip(b)
+                .take_while(|(x, y)| x == y)
+                .map(|(x, _)| x)
+                .collect()
+        })
+        .map_or(0, |c| c.len())
+}
+
+/// Of `candidates`, files called like the import `path` (`a/b/C.qll`) of a
+/// file that has none beside it, those it names.
+pub(crate) fn ql_pack_files<'f>(
+    importer: &std::path::Path,
+    path: &str,
+    candidates: &[&'f FileFacts],
+    root_len: usize,
+    modules: &std::collections::HashSet<&str>,
+) -> Vec<&'f FileFacts> {
+    let suffix = std::path::Path::new(path);
+    let matching: Vec<&'f FileFacts> = candidates
         .iter()
+        .copied()
         .filter(|f| f.language == "ql" && f.path.ends_with(suffix))
         .collect();
     let shared = |f: &FileFacts| {
         f.path
             .components()
-            .zip(importer.path.components())
+            .zip(importer.components())
             .take_while(|(a, b)| a == b)
             .count()
     };
@@ -9121,11 +9143,7 @@ fn ql_import_targets(
     if (matching.len() > 1 || module_named) && best <= root_len {
         return Vec::new();
     }
-    matching
-        .into_iter()
-        .filter(|f| shared(f) == best)
-        .filter_map(|f| index.get(&f.file).copied())
-        .collect()
+    matching.into_iter().filter(|f| shared(f) == best).collect()
 }
 
 /// The files of a run bucketed by last path segment, for the `#include`

@@ -22,6 +22,7 @@
 //! `vendor/smithy/PROVENANCE.md`.
 
 use crate::LanguagePlugin;
+use cgg_core::idl::{IdlFacts, IdlImport, IdlName, IdlRef};
 use cgg_core::{DefRecord, DefVariant, FileFacts, RefRecord, ids::FileId};
 use std::path::Path;
 use tree_sitter::{Node, Tree};
@@ -88,10 +89,17 @@ impl LanguagePlugin for SmithyPlugin {
         let namespace = find_namespace(tree.root_node(), source);
         let mut w = SmithyWalker {
             source,
+            idl: IdlFacts {
+                package: namespace.clone(),
+                ..IdlFacts::default()
+            },
             namespace,
             facts: &mut facts,
         };
         w.walk(tree.root_node());
+        let mut idl = w.idl;
+        drop_prelude_refs(&mut facts, &mut idl);
+        facts.idl = Some(Box::new(idl));
         facts
     }
 }
@@ -127,8 +135,43 @@ fn simple_shape_name(text: &str) -> &str {
     no_member.rsplit('.').next().unwrap_or(no_member).trim()
 }
 
+/// The namespace of Smithy's own shapes.
+const PRELUDE_NAMESPACE: &str = "smithy.api#";
+
+/// Drop the references to prelude shapes: `String` where the file neither
+/// declares nor `use`s one, and any `smithy.api#…`.
+fn drop_prelude_refs(facts: &mut FileFacts, idl: &mut IdlFacts) {
+    let own = |name: &str| {
+        idl.names
+            .iter()
+            .map(|n| n.name.as_str())
+            .chain(idl.imports.iter().map(|i| i.path.as_str()))
+            .any(|n| n.rsplit('#').next() == Some(name))
+    };
+    let own: Vec<&str> = PRELUDE.iter().copied().filter(|p| own(p)).collect();
+    let refs = std::mem::take(&mut facts.references);
+    let kept = |r: &IdlRef| {
+        !r.written.starts_with(PRELUDE_NAMESPACE)
+            && (r.written.contains('#')
+                || !PRELUDE.contains(&r.written.as_str())
+                || own.contains(&r.written.as_str()))
+    };
+    let mut names = Vec::new();
+    for (rec, r) in refs.into_iter().zip(std::mem::take(&mut idl.refs)) {
+        if kept(&r) {
+            names.push(IdlRef {
+                at: facts.references.len(),
+                ..r
+            });
+            facts.references.push(rec);
+        }
+    }
+    idl.refs = names;
+}
+
 struct SmithyWalker<'a> {
     source: &'a [u8],
+    idl: IdlFacts,
     namespace: String,
     facts: &'a mut FileFacts,
 }
@@ -141,6 +184,14 @@ impl<'a> SmithyWalker<'a> {
     fn walk(&mut self, node: Node) {
         if node.kind() == "shape_statement" {
             self.record_shape(node);
+            return;
+        }
+        // `use ns#Shape`.
+        if node.kind() == "external_shape_id" {
+            self.idl.imports.push(IdlImport {
+                path: self.text(node).trim().to_string(),
+                public: false,
+            });
             return;
         }
         let mut c = node.walk();
@@ -180,6 +231,11 @@ impl<'a> SmithyWalker<'a> {
             (shape_stmt.start_position().row as u32) + 1,
             (shape_stmt.end_position().row as u32) + 1,
         );
+        self.idl.names.push(IdlName {
+            name: qn.clone(),
+            start_byte: shape_stmt.start_byte() as u32,
+            extends: false,
+        });
         self.facts.definitions.push(DefRecord {
             simple_name: name,
             qualified_name: qn,
@@ -231,9 +287,25 @@ impl<'a> SmithyWalker<'a> {
 
     fn push_ref(&mut self, raw: &str, node: Node) {
         let name = simple_shape_name(raw);
-        if name.is_empty() || PRELUDE.contains(&name) {
+        if name.is_empty() {
             return;
         }
+        let mut written = raw.split('$').next().unwrap_or(raw).trim().to_string();
+        // In an `operations`/`errors` list the grammar reads only the name
+        // of `ns.b#Er`: the namespace is the text before it.
+        let before = &self.source[..node.start_byte()];
+        if let Some(before) = before.strip_suffix(b"#").filter(|_| !written.contains('#'))
+        {
+            let in_id = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.');
+            let len = before.iter().rev().take_while(|b| in_id(b)).count();
+            let ns = String::from_utf8_lossy(&before[before.len() - len..]);
+            written = format!("{ns}#{written}");
+        }
+        self.idl.refs.push(IdlRef {
+            at: self.facts.references.len(),
+            written,
+            scope: 0,
+        });
         self.facts.references.push(RefRecord {
             name: name.to_string(),
             receiver_hint: String::new(),

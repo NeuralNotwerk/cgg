@@ -3,7 +3,8 @@
 //! Maps a `.proto` descriptor onto cgg's callable/edge model:
 //!
 //! * `message`, `enum`, and `service` declarations become definitions,
-//!   qualified by `package` as `package.Name`.
+//!   qualified by `package` and the messages around them, as
+//!   `package.Outer.Name`.
 //! * Field types that name another message/enum become references
 //!   (`message` → field-type message), so the message dependency graph
 //!   shows up. Scalar field types (`string`, `int32`, …) are parsed as a
@@ -14,9 +15,11 @@
 //!
 //! Reference targets are the grammar's `message_or_enum_type` nodes, which
 //! are emitted only for non-scalar types — so no primitive filtering is
-//! needed.
+//! needed. Each is kept as written with the scope it is written in, and
+//! `cgg_resolve::idl_names` looks it up as protoc does.
 
 use crate::LanguagePlugin;
+use cgg_core::idl::{IdlFacts, IdlImport, IdlName, IdlRef};
 use cgg_core::{DefRecord, DefVariant, FileFacts, RefRecord, ids::FileId};
 use std::path::Path;
 use tree_sitter::{Node, Tree};
@@ -50,10 +53,18 @@ impl LanguagePlugin for ProtoPlugin {
         let package = find_package(tree.root_node(), source);
         let mut w = ProtoWalker {
             source,
-            package,
+            scope: package.clone(),
+            nesting: 0,
+            in_def: false,
+            idl: IdlFacts {
+                package,
+                ..IdlFacts::default()
+            },
             facts: &mut facts,
         };
         w.walk(tree.root_node());
+        let idl = w.idl;
+        facts.idl = Some(Box::new(idl));
         facts
     }
 }
@@ -73,40 +84,44 @@ fn find_package(root: Node, source: &[u8]) -> String {
     String::new()
 }
 
+/// How deep messages nest before cgg stops naming them (protoc's own limit
+/// is 32): each level's name holds all the ones around it.
+const MAX_NESTING: u32 = 64;
+
 struct ProtoWalker<'a> {
     source: &'a [u8],
-    package: String,
+    /// The package and the messages around the walk (`pkg.Outer`).
+    scope: String,
+    nesting: u32,
+    /// Inside a definition: a type written outside one has no caller.
+    in_def: bool,
+    idl: IdlFacts,
     facts: &'a mut FileFacts,
 }
 
 impl<'a> ProtoWalker<'a> {
-    fn text(&self, n: Node) -> &str {
+    fn text(&self, n: Node) -> &'a str {
         n.utf8_text(self.source).unwrap_or("")
     }
 
     fn walk(&mut self, node: Node) {
         match node.kind() {
-            "message" => {
-                self.record(node, "message_name", "message");
-                return;
-            }
-            "enum" => {
-                self.record(node, "enum_name", "enum");
-                return;
-            }
-            "service" => {
-                self.record(node, "service_name", "service");
-                // Each `rpc` is a callable in its own right — it is the
-                // thing a server implements and a client calls, and the
-                // unit any cross-language link has to name. Recording
-                // only the service leaves nothing to bind an
-                // implementation to.
-                let svc = self.name_of(node, "service_name");
-                self.record_rpcs(node, &svc);
-                return;
-            }
-            _ => {}
+            "message" => self.record(node, "message_name", "message"),
+            "enum" => self.record(node, "enum_name", "enum"),
+            "service" => self.record(node, "service_name", "service"),
+            // Each `rpc` is a callable in its own right — it is the
+            // thing a server implements and a client calls, and the
+            // unit any cross-language link has to name. Recording
+            // only the service leaves nothing to bind an
+            // implementation to.
+            "rpc" => self.record(node, "rpc_name", "rpc"),
+            "message_or_enum_type" => self.record_ref(node),
+            "import" => self.record_import(node),
+            _ => self.walk_children(node),
         }
+    }
+
+    fn walk_children(&mut self, node: Node) {
         let mut c = node.walk();
         if c.goto_first_child() {
             loop {
@@ -118,77 +133,35 @@ impl<'a> ProtoWalker<'a> {
         }
     }
 
-    /// Text of a named child, e.g. the `service_name` of a `service`.
-    fn name_of(&self, node: Node, name_kind: &str) -> String {
-        let mut c = node.walk();
-        node.children(&mut c)
-            .find(|n| n.kind() == name_kind)
-            .map(|n| self.text(n).trim().to_string())
-            .unwrap_or_default()
-    }
-
-    /// Record every `rpc` inside a service as `Service.Rpc`.
-    fn record_rpcs(&mut self, node: Node, service: &str) {
-        if node.kind() == "rpc" {
-            let name = self.name_of(node, "rpc_name");
-            if !name.is_empty() && !service.is_empty() {
-                let owner = if self.package.is_empty() {
-                    service.to_string()
-                } else {
-                    format!("{}.{}", self.package, service)
-                };
-                self.facts.definitions.push(DefRecord {
-                    simple_name: name.clone(),
-                    qualified_name: format!("{owner}.{name}"),
-                    variant: DefVariant::InherentMethod,
-                    start_line: (node.start_position().row as u32) + 1,
-                    end_line: (node.end_position().row as u32) + 1,
-                    start_byte: node.start_byte() as u32,
-                    end_byte: node.end_byte() as u32,
-                    signature_hint: format!("rpc {name}"),
-                    visibility: String::new(),
-                    attributes: Vec::new(),
-                    ..Default::default()
-                });
-            }
-            return;
-        }
-        let mut c = node.walk();
-        if c.goto_first_child() {
-            loop {
-                self.record_rpcs(c.node(), service);
-                if !c.goto_next_sibling() {
-                    break;
-                }
-            }
-        }
-    }
-
+    /// Record the definition `node` as `<package>.<messages around>.<name>`,
+    /// an `rpc` as `Service.Rpc`, then what is written inside it.
     fn record(&mut self, node: Node, name_kind: &str, keyword: &str) {
         // The name node (e.g. `message_name`) wraps an identifier.
         let mut c = node.walk();
-        let name_node = node.children(&mut c).find(|n| n.kind() == name_kind);
-        let Some(name_node) = name_node else { return };
-        let name = self.text(name_node).trim().to_string();
-        if name.is_empty() {
+        let name = node
+            .children(&mut c)
+            .find(|n| n.kind() == name_kind)
+            .map(|n| self.text(n).trim())
+            .unwrap_or_default();
+        if name.is_empty() || self.nesting >= MAX_NESTING {
+            self.walk_children(node);
             return;
         }
-
-        let qn = if self.package.is_empty() {
-            name.clone()
+        let qn = if self.scope.is_empty() {
+            name.to_string()
         } else {
-            format!("{}.{}", self.package, name)
+            format!("{}.{name}", self.scope)
         };
-        let (sl, el) = (
-            (node.start_position().row as u32) + 1,
-            (node.end_position().row as u32) + 1,
-        );
         self.facts.definitions.push(DefRecord {
-            simple_name: name.clone(),
-            qualified_name: qn,
-            variant: DefVariant::FreeFunction,
-            start_line: sl,
-            end_line: el,
+            simple_name: name.to_string(),
+            qualified_name: qn.clone(),
+            variant: if keyword == "rpc" {
+                DefVariant::InherentMethod
+            } else {
+                DefVariant::FreeFunction
+            },
+            start_line: (node.start_position().row as u32) + 1,
+            end_line: (node.end_position().row as u32) + 1,
             start_byte: node.start_byte() as u32,
             end_byte: node.end_byte() as u32,
             signature_hint: format!("{keyword} {name}"),
@@ -196,37 +169,52 @@ impl<'a> ProtoWalker<'a> {
             attributes: Vec::new(),
             ..Default::default()
         });
-
-        // Collect every non-scalar type reference inside the body
-        // (field types for messages; rpc request/response for services).
-        self.collect_refs(node);
+        if matches!(keyword, "message" | "enum") {
+            self.idl.names.push(IdlName {
+                name: qn.clone(),
+                start_byte: node.start_byte() as u32,
+                extends: false,
+            });
+        }
+        let outer = std::mem::replace(&mut self.scope, qn);
+        let outer_def = std::mem::replace(&mut self.in_def, true);
+        self.nesting += 1;
+        self.walk_children(node);
+        self.nesting -= 1;
+        self.in_def = outer_def;
+        self.scope = outer;
     }
 
-    fn collect_refs(&mut self, node: Node) {
-        if node.kind() == "message_or_enum_type" {
-            // Reference to another message/enum; may be dotted (pkg.Name).
-            let raw = self.text(node);
-            let name = raw.rsplit('.').next().unwrap_or(raw).trim();
-            if !name.is_empty() {
-                self.facts.references.push(RefRecord {
-                    name: name.to_string(),
-                    receiver_hint: String::new(),
-                    site_line: (node.start_position().row as u32) + 1,
-                    site_byte: node.start_byte() as u32,
-                    ..Default::default()
-                });
-            }
+    /// A field's, a map's or an rpc's type naming a message or an enum.
+    fn record_ref(&mut self, node: Node) {
+        let raw: String = self.text(node).split_whitespace().collect();
+        let name = raw.rsplit('.').next().unwrap_or(&raw);
+        if name.is_empty() || !self.in_def {
             return;
         }
+        let scope = self.idl.scope(&self.scope);
+        self.idl.refs.push(IdlRef {
+            at: self.facts.references.len(),
+            written: raw.clone(),
+            scope,
+        });
+        self.facts.references.push(RefRecord {
+            name: name.to_string(),
+            receiver_hint: String::new(),
+            site_line: (node.start_position().row as u32) + 1,
+            site_byte: node.start_byte() as u32,
+            ..Default::default()
+        });
+    }
+
+    fn record_import(&mut self, node: Node) {
+        let Some(path) = node.child_by_field_name("path") else {
+            return;
+        };
+        let path = self.text(path).trim_matches(['"', '\'']).to_string();
         let mut c = node.walk();
-        if c.goto_first_child() {
-            loop {
-                self.collect_refs(c.node());
-                if !c.goto_next_sibling() {
-                    break;
-                }
-            }
-        }
+        let public = node.children(&mut c).any(|n| n.kind() == "public");
+        self.idl.imports.push(IdlImport { path, public });
     }
 }
 

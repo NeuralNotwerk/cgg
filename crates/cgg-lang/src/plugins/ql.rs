@@ -19,10 +19,12 @@
 //! than QL does.
 
 use crate::LanguagePlugin;
+use cgg_core::ql::{QlClass, QlFacts, QlImport, QlModule, QlPredicate};
 use cgg_core::{
     ClassDecl, DefRecord, DefVariant, FileFacts, ImportRecord, LocalBinding, LocalType,
     MacroAlias, RefRecord, ids::FileId,
 };
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use tree_sitter::{Node, Tree};
 use tree_sitter_language::LanguageFn;
@@ -70,29 +72,43 @@ impl LanguagePlugin for QlPlugin {
         let mut w = QlWalker {
             source,
             facts: &mut facts,
-            scope: vec![stem],
+            scope: vec![stem.clone()],
             class: None,
             def_start: 0,
             local_modules: Vec::new(),
             declared_modules: Vec::new(),
             in_signature: false,
             module_params: Vec::new(),
+            predicate_params: Vec::new(),
+            module: 0,
+            class_index: None,
+            private_newtype: false,
+            ql: QlFacts {
+                modules: vec![QlModule {
+                    name: stem,
+                    end_byte: source.len() as u32,
+                    ..QlModule::default()
+                }],
+                ..QlFacts::default()
+            },
         };
         w.walk(tree.root_node());
         // `import Cached` / `import Input` where the file declares a module
         // or a module parameter of that name names that module, not a
         // file: it must not reach a same-named `.qll` elsewhere.
-        let mut local = std::mem::take(&mut w.local_modules);
+        let local = std::mem::take(&mut w.local_modules);
         let mut declared = std::mem::take(&mut w.declared_modules);
+        let ql = std::mem::take(&mut w.ql);
+        facts.ql = Some(Box::new(ql));
         // An import's `as` name is local too: `import codeql.ssa.Ssa as
-        // SsaImplCommon` then `import SsaImplCommon::Make<…>`.
-        local.extend(
-            facts
-                .imports
-                .iter()
-                .filter(|i| !i.alias.is_empty())
-                .map(|i| i.alias.clone()),
-        );
+        // SsaImplCommon` then `import SsaImplCommon::Make<…>`. It is no
+        // other name for itself (`import A as A` names the file).
+        let aliases: HashMap<String, u32> = facts
+            .imports
+            .iter()
+            .filter(|i| !i.alias.is_empty())
+            .map(|i| (i.alias.clone(), i.site_byte))
+            .collect();
         // The modules the file declares are names other files import
         // (`import Aliases` of a module an imported file declares).
         declared.sort();
@@ -103,10 +119,25 @@ impl LanguagePlugin for QlPlugin {
         for imp in facts.imports.iter_mut().filter(|i| i.kind == "include") {
             let head = imp.path.split("::").next().unwrap_or(&imp.path);
             let head = head.trim_end_matches(".qll");
-            if !head.contains('/') && local.iter().any(|m| m == head) {
+            if !head.contains('/')
+                && (local.iter().any(|m| m == head)
+                    || aliases.get(head).is_some_and(|at| *at != imp.site_byte))
+            {
                 imp.kind = LOCAL_MODULE_IMPORT.into();
             }
         }
+        // `module Flow = …;` in two modules of the file: by name alone,
+        // `Flow` is neither (`cgg_resolve::ql_modules` tells them apart).
+        let mut targets: HashMap<&str, &str> = HashMap::new();
+        let mut twice: HashSet<String> = HashSet::new();
+        for i in facts.imports.iter().filter(|i| i.kind == "module-alias") {
+            if *targets.entry(&i.alias).or_insert(&i.path) != i.path {
+                twice.insert(i.alias.clone());
+            }
+        }
+        facts
+            .imports
+            .retain(|i| i.kind != "module-alias" || !twice.contains(&i.alias));
         facts
     }
 }
@@ -131,6 +162,15 @@ struct QlWalker<'a> {
     /// with the signature it is declared by: `Cfg::p()` in `Make` is
     /// `Sig`'s `p`, never a same-named module `Cfg` elsewhere.
     module_params: Vec<(String, String)>,
+    /// The predicate parameters in scope (`module M<pick/1 q>`), each with
+    /// its arity: `q(x)` calls the parameter, `q(x, y)` another predicate.
+    predicate_params: Vec<(String, u32)>,
+    /// The module and the class being walked, by index in `ql`.
+    module: u32,
+    class_index: Option<u32>,
+    /// Inside a `private newtype`, whose branches are private too.
+    private_newtype: bool,
+    ql: QlFacts,
 }
 
 impl<'a> QlWalker<'a> {
@@ -167,6 +207,8 @@ impl<'a> QlWalker<'a> {
                     self.facts.type_names.push(name.clone());
                 }
                 let params_in_scope = self.module_params.len();
+                let predicates_in_scope = self.predicate_params.len();
+                let mut params = Vec::new();
                 let mut c = node.walk();
                 for param in node.children_by_field_name("parameter", &mut c) {
                     let Some(p) = param.child_by_field_name("parameter") else {
@@ -174,20 +216,23 @@ impl<'a> QlWalker<'a> {
                     };
                     let p = self.text(p).to_string();
                     let sig = param.child_by_field_name("signature");
-                    // `pred/1 p`: a predicate parameter, a local the
-                    // module body calls bare.
+                    // `pred/1 p`: a predicate parameter, which the module
+                    // body calls bare. Each call of its arity is recorded
+                    // as one of a local (`record_call`).
                     if let Some(sig) =
-                        sig.filter(|s| s.child_by_field_name("predicate").is_some())
+                        sig.and_then(|s| s.child_by_field_name("predicate"))
                     {
-                        self.facts.locals.push(LocalBinding {
-                            name: p,
-                            start_byte: sig.end_byte() as u32,
-                            end_byte: node.end_byte() as u32,
-                            decl_byte: sig.end_byte() as u32,
-                            param: true,
-                        });
+                        if let Some(arity) = self
+                            .text(sig)
+                            .rsplit_once('/')
+                            .and_then(|(_, n)| n.trim().parse().ok())
+                        {
+                            params.push(format!("{p}/{arity}"));
+                            self.predicate_params.push((p, arity));
+                        }
                         continue;
                     }
+                    params.push(p.clone());
                     self.local_modules.push(p.clone());
                     self.facts.type_names.push(p.clone());
                     if let Some(sig) = sig {
@@ -199,18 +244,47 @@ impl<'a> QlWalker<'a> {
                 }
                 let outer = self.in_signature;
                 self.in_signature = outer || annotated(node, "signature", self.source);
+                let outer_module =
+                    std::mem::replace(&mut self.module, self.ql.modules.len() as u32);
+                self.ql.modules.push(QlModule {
+                    name: name.clone(),
+                    parent: outer_module,
+                    start_byte: node.start_byte() as u32,
+                    end_byte: node.end_byte() as u32,
+                    alias_of: None,
+                    params,
+                    private: annotated(node, "private", self.source),
+                });
                 self.scope.push(name);
                 self.walk_children(node);
                 self.scope.pop();
+                self.module = outer_module;
+                self.predicate_params.truncate(predicates_in_scope);
                 self.in_signature = outer;
                 self.module_params.truncate(params_in_scope);
             }
             "dataclass" => self.record_class(node),
             "datatype" => {
                 if let Some(name) = node.child_by_field_name("name") {
-                    self.facts.type_names.push(self.text(name).to_string());
+                    let name = self.text(name).to_string();
+                    self.facts.type_names.push(name.clone());
+                    self.ql.classes.push(QlClass {
+                        module: self.module,
+                        name,
+                        bases: Vec::new(),
+                        instance_of: Vec::new(),
+                        alias: false,
+                        private: annotated(node, "private", self.source),
+                        start_byte: node.start_byte() as u32,
+                        end_byte: node.end_byte() as u32,
+                    });
                 }
+                let outer = std::mem::replace(
+                    &mut self.private_newtype,
+                    annotated(node, "private", self.source),
+                );
                 self.walk_children(node);
+                self.private_newtype = outer;
             }
             // `signature predicate p(int x);` is a predicate type a module
             // parameter is declared with, never a predicate a call runs.
@@ -293,12 +367,20 @@ impl<'a> QlWalker<'a> {
             return;
         };
         let mut bases = Vec::new();
+        let mut base_names = Vec::new();
+        let mut instance_of = Vec::new();
         for field in ["extends", "instanceof"] {
             let mut c = node.walk();
             for base in node.children_by_field_name(field, &mut c) {
                 if base.kind() == "typeExpr" {
                     let text = self.text(base).trim();
                     if !text.is_empty() {
+                        let to = if field == "extends" {
+                            &mut base_names
+                        } else {
+                            &mut instance_of
+                        };
+                        to.push(self.type_name(base));
                         bases.push(text.to_string());
                     }
                 }
@@ -311,18 +393,31 @@ impl<'a> QlWalker<'a> {
         // importer's `Expr` means. Not a base: the bare-name base chains
         // every class of the name shares would reach `B` from each of
         // them.
+        let alias = first_child_of_kind(node, "typeAliasBody")
+            .and_then(|b| first_child_of_kind(b, "typeExpr"))
+            .map(|t| self.type_name(t));
+        let index = self.ql.classes.len() as u32;
+        self.ql.classes.push(QlClass {
+            module: self.module,
+            name: name.to_string(),
+            alias: alias.is_some(),
+            bases: match &alias {
+                Some(target) => vec![target.clone()],
+                None => base_names,
+            },
+            instance_of,
+            private: annotated(node, "private", self.source),
+            start_byte: node.start_byte() as u32,
+            end_byte: node.end_byte() as u32,
+        });
         if self.qualify(name).matches("::").count() == 1
-            && let Some(t) = first_child_of_kind(node, "typeAliasBody")
-                .and_then(|b| first_child_of_kind(b, "typeExpr"))
+            && let Some(target) = alias.filter(|t| !t.is_empty())
         {
-            let target = self.type_name(t);
-            if !target.is_empty() {
-                self.facts.type_aliases.push(MacroAlias {
-                    name: name.to_string(),
-                    replacement: target,
-                    scope: String::new(),
-                });
-            }
+            self.facts.type_aliases.push(MacroAlias {
+                name: name.to_string(),
+                replacement: target,
+                scope: String::new(),
+            });
         }
         self.facts.type_names.push(name.to_string());
         self.facts.classes.push(ClassDecl {
@@ -331,15 +426,42 @@ impl<'a> QlWalker<'a> {
             line: node.start_position().row as u32 + 1,
         });
         let outer = self.class.replace(name.to_string());
+        let outer_index = self.class_index.replace(index);
         let outer_sig = self.in_signature;
         self.in_signature = outer_sig || annotated(node, "signature", self.source);
         self.walk_children(node);
+        self.class_index = outer_index;
         self.in_signature = outer_sig;
         self.class = outer;
     }
 
     /// Record a callable, then walk its body with it as its locals' scope.
     fn record_def(&mut self, node: Node, name: &str, qn: String, variant: DefVariant) {
+        // A characteristic predicate and a `select` are not called by name.
+        if matches!(
+            node.kind(),
+            "classlessPredicate" | "datatypeBranch" | "memberPredicate"
+        ) {
+            let mut c = node.walk();
+            let arity = node
+                .named_children(&mut c)
+                .filter(|n| n.kind() == "varDecl")
+                .count();
+            self.ql.predicates.push(QlPredicate {
+                module: self.module,
+                class: self
+                    .class_index
+                    .filter(|_| node.kind() == "memberPredicate"),
+                name: name.to_string(),
+                arity: arity as u32,
+                start_byte: node.start_byte() as u32,
+                private: annotated(node, "private", self.source)
+                    || node.kind() == "datatypeBranch" && self.private_newtype
+                    // A `newtype` branch holds its annotations.
+                    || first_child_of_kind(node, "annotation")
+                        .is_some_and(|a| self.text(a) == "private"),
+            });
+        }
         self.facts.definitions.push(DefRecord {
             simple_name: name.to_string(),
             qualified_name: qn,
@@ -405,6 +527,15 @@ impl<'a> QlWalker<'a> {
             }
         }
         let Some(module) = module else { return };
+        let written = without_arguments(module);
+        if !written.is_empty() {
+            self.ql.imports.push(QlImport {
+                module: self.module,
+                path: written,
+                alias: (!alias.is_empty()).then(|| alias.clone()),
+                private: annotated(node, "private", self.source),
+            });
+        }
         // `a.b.C::Inner` imports `Inner` of `C`; `C<X>` instantiates `C`.
         let (file, inner) = match module.split_once("::") {
             Some((f, i)) => (f, Some(i)),
@@ -444,6 +575,12 @@ impl<'a> QlWalker<'a> {
     /// stem cannot qualify them; the resolver rewrites the alias.
     fn record_module_alias(&mut self, node: Node) {
         let raw = self.text(node).trim_start_matches('=').trim();
+        let target = without_arguments(raw.trim_end_matches(';'));
+        if let Some(m) = self.ql.modules.get_mut(self.module as usize)
+            && !target.is_empty()
+        {
+            m.alias_of = Some(target);
+        }
         let path = raw
             .split('<')
             .next()
@@ -511,10 +648,24 @@ impl<'a> QlWalker<'a> {
             .child_by_field_name("qualifier")
             .map(|q| {
                 let q = self.text(q);
-                self.through_params(q.split('<').next().unwrap_or(q).trim())
+                self.through_params(&without_arguments(q))
             })
             .unwrap_or_default();
         let arity = body.named_child_count() as u32;
+        if receiver.is_empty()
+            && self
+                .predicate_params
+                .iter()
+                .any(|(p, n)| p == name && *n == arity)
+        {
+            self.facts.locals.push(LocalBinding {
+                name: name.to_string(),
+                start_byte: node.start_byte() as u32,
+                end_byte: head.end_byte() as u32,
+                decl_byte: node.start_byte() as u32,
+                param: true,
+            });
+        }
         let qualified = !receiver.is_empty();
         self.push_ref(
             node,
@@ -611,18 +762,7 @@ impl<'a> QlWalker<'a> {
     /// A written type, without type arguments (`M<X>::C` keeps `M::C`),
     /// read through the module parameters in scope.
     fn type_name(&self, t: Node) -> String {
-        let text = self.text(t).trim();
-        let mut out = String::with_capacity(text.len());
-        let mut depth = 0u32;
-        for ch in text.chars() {
-            match ch {
-                '<' => depth += 1,
-                '>' => depth = depth.saturating_sub(1),
-                c if depth == 0 && !c.is_whitespace() => out.push(c),
-                _ => {}
-            }
-        }
-        self.through_params(&out)
+        self.through_params(&without_arguments(self.text(t)))
     }
 
     fn push_ref(
@@ -695,6 +835,22 @@ fn annotated(node: Node, name: &str, source: &[u8]) -> bool {
 fn first_child_of_kind<'t>(node: Node<'t>, kind: &str) -> Option<Node<'t>> {
     let mut c = node.walk();
     node.named_children(&mut c).find(|n| n.kind() == kind)
+}
+
+/// A module or type path without its `<…>` arguments and whitespace:
+/// `M<X>::C` is `M::C`.
+fn without_arguments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut depth = 0u32;
+    for ch in text.chars() {
+        match ch {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            c if depth == 0 && !c.is_whitespace() => out.push(c),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// An expression's text on one line, whitespace runs collapsed.
