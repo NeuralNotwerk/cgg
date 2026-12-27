@@ -198,6 +198,7 @@ pub mod ts_namespaces;
 pub mod ts_typing;
 pub mod user_rules;
 pub mod value_types;
+pub mod verilog_calls;
 pub mod vuex;
 pub mod walker;
 pub mod zig_receivers;
