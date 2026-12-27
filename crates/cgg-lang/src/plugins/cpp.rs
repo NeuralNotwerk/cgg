@@ -970,6 +970,15 @@ impl<'a> CppWalker<'a> {
                 "identifier" | "qualified_identifier" => {
                     Some(format!("{}()", self.text(f)))
                 }
+                // `this->make()`
+                "field_expression" => {
+                    let part = |n: &str| f.child_by_field_name(n);
+                    part("argument")
+                        .filter(|a| a.kind() == "this")
+                        .and_then(|_| part("field"))
+                        .filter(|m| m.kind() == "field_identifier")
+                        .map(|m| format!("this->{}()", self.text(m)))
+                }
                 "template_function" => {
                     let cast = f.child_by_field_name("name").is_some_and(|n| {
                         cgg_core::stdlib::is_cast_intrinsic("cpp", self.text(n))

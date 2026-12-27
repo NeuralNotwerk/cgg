@@ -59,6 +59,8 @@ struct Tables<'a> {
     /// Their last segments.
     names: HashSet<String>,
     aliases: HashMap<String, Vec<Alias<'a>>>,
+    /// Class name → its bases as written, the scope and the file of each.
+    bases: HashMap<String, Vec<Alias<'a>>>,
     functions: HashMap<&'a str, Vec<Function<'a>>>,
     inline: HashSet<String>,
 }
@@ -72,6 +74,7 @@ impl<'a> Tables<'a> {
             classes: HashSet::new(),
             names: HashSet::new(),
             aliases: HashMap::new(),
+            bases: HashMap::new(),
             functions: HashMap::new(),
             inline: files
                 .iter()
@@ -83,7 +86,17 @@ impl<'a> Tables<'a> {
         for f in files {
             for c in &f.classes {
                 let path = t.path(&c.class_qn);
-                t.names.insert(last_segment(&path).to_string());
+                let name = last_segment(&path);
+                t.names.insert(name.to_string());
+                if !c.base_types.is_empty() {
+                    let scope = scope_of(&path).unwrap_or("").to_string();
+                    let of = t.bases.entry(name.to_string()).or_default();
+                    of.extend(c.base_types.iter().map(|b| Alias {
+                        target: b,
+                        scope: scope.clone(),
+                        file: f,
+                    }));
+                }
                 t.classes.insert(path);
             }
             for a in &f.type_aliases {
@@ -267,6 +280,8 @@ impl<'a> Tables<'a> {
     /// What the call `written` (`A::make<T>()`) in `scope` gives.
     fn called(&self, written: &str, scope: &str, f: &FileFacts, depth: u8) -> Value {
         let callee = written.trim_end_matches("()").trim();
+        let on_this = callee.strip_prefix(ON_THIS);
+        let callee = on_this.unwrap_or(callee);
         let name = named_scopes(callee.trim_start_matches("::"));
         let last = last_segment(&name);
         if CPP_SMART_POINTER_MAKERS.contains(&last) {
@@ -284,6 +299,9 @@ impl<'a> Tables<'a> {
         }
         if name.starts_with("std::") || depth == 0 {
             return Value::default();
+        }
+        if on_this.is_some() {
+            return self.on_this(last, scope, f, depth);
         }
         let readings = self.readings(callee, scope, f);
         // `Name(1)` makes a `Name`.
@@ -323,6 +341,47 @@ impl<'a> Tables<'a> {
                 self.agreed(all.iter().filter(of_it), &call, depth)
             }
         }
+    }
+
+    /// What the member `name` that `this->name()` calls in `scope` gives:
+    /// the class's own, else what every member of the name returns.
+    fn on_this(&self, name: &str, scope: &str, f: &FileFacts, depth: u8) -> Value {
+        let all = self.functions.get(name).map_or(&[][..], Vec::as_slice);
+        let class = prefixes(scope).find(|p| self.classes.contains(*p));
+        let Some(class) = class else {
+            return Value::default();
+        };
+        let call = Call {
+            argument: None,
+            scope,
+            file: f,
+        };
+        let mut own = all.iter().filter(|x| x.home == class).peekable();
+        if own.peek().is_some() {
+            return self.agreed(own, &call, depth);
+        }
+        let near = self.ancestors(scope);
+        let members = all.iter().filter(|x| {
+            self.classes.contains(&x.home) && near.contains(last_segment(&x.home))
+        });
+        self.agreed(members, &call, depth)
+    }
+
+    /// The names of the classes around `scope` and of all their bases.
+    fn ancestors(&self, scope: &str) -> HashSet<String> {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut open: Vec<String> = prefixes(scope)
+            .filter(|p| self.classes.contains(*p))
+            .map(|p| last_segment(p).to_string())
+            .collect();
+        while let Some(class) = open.pop() {
+            for b in self.bases.get(&class).into_iter().flatten() {
+                let base = self.named(b.target, &b.scope, b.file, DEPTH);
+                open.extend(base.class.filter(|c| !seen.contains(c)));
+            }
+            seen.insert(class);
+        }
+        seen
     }
 
     /// What all of `functions` return, when that is one type.
@@ -441,15 +500,23 @@ fn ends_in_pointer(written: &str) -> bool {
         .ends_with('*')
 }
 
+/// What stands before a member called on the object itself.
+const ON_THIS: &str = "this->";
+
 /// The called path of a receiver that is one whole call (`A::b(x)` →
-/// `A::b`).
+/// `A::b`, `this->b(x)` → `this->b`).
 fn whole_call(receiver: &str) -> Option<&str> {
+    let on_this = if receiver.starts_with(ON_THIS) {
+        ON_THIS.len()
+    } else {
+        0
+    };
     let bytes = receiver.as_bytes();
     if bytes.last() != Some(&b')') {
         return None;
     }
     let mut angle = 0i32;
-    let open = receiver.char_indices().find_map(|(i, c)| {
+    let open = receiver.char_indices().skip(on_this).find_map(|(i, c)| {
         match c {
             '<' => angle += 1,
             '>' => angle -= 1,
@@ -462,7 +529,7 @@ fn whole_call(receiver: &str) -> Option<&str> {
         None
     })??;
     let whole = crate::type_hints::matching_paren(bytes, open) == Some(bytes.len() - 1);
-    (whole && open > 0).then_some(&receiver[..open])
+    (whole && open > on_this).then_some(&receiver[..open])
 }
 
 /// The callee when the receiver of `r` is a call, or reads as the type a
@@ -503,7 +570,7 @@ pub fn settle(all: &mut [FileFacts]) {
                 .filter_map(|w| w.strip_suffix("()"))
                 .chain(f.references.iter().filter_map(called_receiver));
             asked.extend(callees.map(|c| {
-                let last = last_scope_segment(c);
+                let last = last_scope_segment(c.strip_prefix(ON_THIS).unwrap_or(c));
                 last.split('<').next().unwrap_or(last).trim()
             }));
         }
