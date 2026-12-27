@@ -215,6 +215,7 @@ pub(super) fn merge_cpp(
                 .or_else(|| scoped.get(&(o.start_byte, &o.simple_name)))
         {
             o.qualified_name.clone_from(&d.qualified_name);
+            o.declared_return.clone_from(&d.declared_return);
             (o.end_byte, o.end_line) = (d.end_byte, d.end_line);
         }
     }
@@ -238,13 +239,19 @@ pub(super) fn merge_cpp(
     for d in &mut lost {
         d.variant = cgg_core::DefVariant::FreeFunction;
     }
-    // The head of one of these, read as a call of it.
+    // The head of one of these, or of a member, read as a call of it.
+    let named = |d: &DefRecord, r: &cgg_core::RefRecord, len: usize| {
+        d.simple_name.trim_start_matches('~') == r.name
+            && (d.start_byte..d.start_byte + len as u32).contains(&r.site_byte)
+    };
     facts.references.retain(|r| {
-        !lost.iter().any(|d| {
-            d.simple_name == r.name
-                && (d.start_byte..d.start_byte + d.signature_hint.len() as u32)
-                    .contains(&r.site_byte)
-        })
+        let i = found.partition_point(|d| d.start_byte <= r.site_byte);
+        let head = |d: &DefRecord| {
+            let sig = &d.signature_hint;
+            named(d, r, sig.find('(').unwrap_or(sig.len()))
+        };
+        !lost.iter().any(|d| named(d, r, d.signature_hint.len()))
+            && !(i > 0 && head(&found[i - 1]))
     });
     facts.definitions.extend(found);
     facts.definitions.extend(lost);
