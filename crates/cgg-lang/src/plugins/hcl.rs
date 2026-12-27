@@ -690,6 +690,7 @@ mod tests {
                     "resource::aws_s3_bucket::upper"
                 ),
                 ("tags", "function::tags"),
+                ("local::x", "local::x"),
             ]
         );
         assert!(f.references.iter().any(|r| r.name == "upper"));

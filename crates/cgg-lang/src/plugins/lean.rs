@@ -42,6 +42,12 @@ impl LanguagePlugin for LeanPlugin {
         LEAN_LANGUAGE.into()
     }
 
+    /// `lean_read` reads words, and the grammar spends most of a run's time
+    /// recovering from the notations it does not know.
+    fn reads_tree(&self) -> bool {
+        false
+    }
+
     fn extract(
         &self,
         ctx: &crate::ExtractCtx<'_>,

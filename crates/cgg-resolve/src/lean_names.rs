@@ -433,7 +433,10 @@ impl<'a> LeanNames<'a> {
         match ty {
             Ty::Unknown | Ty::Other => Vec::new(),
             Ty::Outside(t) => {
-                let found = self.exact(&format!("{t}.{name}"), false, at);
+                let found = levels(&at.scope.namespace)
+                    .map(|ns| self.exact(&format!("{ns}.{t}.{name}"), false, at))
+                    .find(|v| !v.is_empty())
+                    .unwrap_or_else(|| self.exact(&format!("{t}.{name}"), false, at));
                 if !found.is_empty() {
                     return found;
                 }
@@ -541,8 +544,17 @@ impl<'a> LeanNames<'a> {
             && !matches!(s.how, LeanUse::Dot | LeanUse::Pattern)
             && let Some(all) = self.tokens.get(names[0])
         {
-            let found: Vec<usize> =
+            let mut found: Vec<usize> =
                 all.iter().copied().filter(|k| self.sees(*k, at)).collect();
+            // Each section may have its own: the last one before the use.
+            if let Some(k) = found
+                .iter()
+                .copied()
+                .filter(|k| self.decls[*k].private)
+                .max_by_key(|k| self.decls[*k].start)
+            {
+                found = vec![k];
+            }
             if !found.is_empty() {
                 if found.len() <= cap.max(1) {
                     let how = sure(&found);
@@ -566,7 +578,18 @@ impl<'a> LeanNames<'a> {
                 return out;
             }
             (LeanHead::Global, how) => {
-                let Some((mut found, n)) = self.global(&s.parts_names(), at) else {
+                let Some((mut found, n)) = self.global(&names, at) else {
+                    // `h.trans` of an `h` that nothing binds: a variable
+                    // Lean adds itself. Libraries' namespaces are capital.
+                    let value = names[0].starts_with(char::is_lowercase);
+                    if value && how != LeanUse::Pattern && names.len() > 1 {
+                        for (name, byte) in &s.parts[1..] {
+                            let guess = self.guess(name, at, cap);
+                            if !guess.is_empty() {
+                                out.push((*byte, guess, How::NameOnly));
+                            }
+                        }
+                    }
                     return out;
                 };
                 if how == LeanUse::Pattern {
@@ -620,16 +643,6 @@ impl<'a> LeanNames<'a> {
             out.push((*byte, found, how));
         }
         out
-    }
-}
-
-trait PartNames {
-    fn parts_names(&self) -> Vec<&str>;
-}
-
-impl PartNames for LeanSite {
-    fn parts_names(&self) -> Vec<&str> {
-        self.parts.iter().map(|(n, _)| n.as_str()).collect()
     }
 }
 
@@ -695,11 +708,12 @@ pub(crate) fn resolve_file(
                 continue;
             }
             match owner.filter(|_| !mention) {
+                // An attribute stands before the declaration it is on.
                 Some(o) => out.edges.extend(found.iter().map(|k| CallEdge {
                     src: names.decls[o].id,
                     dst: names.decls[*k].id,
                     site_line: s.line,
-                    site_byte: byte,
+                    site_byte: byte.max(names.decls[o].start),
                     confidence,
                     via: if s.how == LeanUse::Attribute {
                         Via::Reference

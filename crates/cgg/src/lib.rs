@@ -596,6 +596,13 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 p.parse_source(&cand.path, blanked.as_deref().unwrap_or(&bytes))
             })
             .or(blanked);
+        let unread =
+            !extract_ctx.externals && pool.plugin(lang).is_some_and(|p| !p.reads_tree());
+        let rewritten = if unread {
+            Some(vec![b' '; bytes.len()])
+        } else {
+            rewritten
+        };
         let parsed = pool.parse_file(
             lang,
             Some(&cand.path),

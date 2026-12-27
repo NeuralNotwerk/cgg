@@ -214,6 +214,8 @@ struct Arm {
     col: u32,
     first: bool,
     tactic: bool,
+    /// Named by a constructor, which need not be in scope.
+    case: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -248,6 +250,10 @@ struct Ctx {
     pending: Vec<Pending>,
     /// Whether the arms to come belong to a tactic.
     arms_tactic: bool,
+    /// Whether those are the cases of an `induction` or `cases`, …
+    arms_cases: bool,
+    /// … whose `with` is still to come.
+    cases: bool,
     /// The `match`es whose `with` is still to come.
     matches: usize,
     quotes: usize,
@@ -352,6 +358,8 @@ pub(super) fn read(src: &str, reference_sites: bool, facts: &mut FileFacts) {
 struct Preamble {
     attributes: Vec<String>,
     visibility: String,
+    /// `local notation`, which ends with its section.
+    local: bool,
 }
 
 impl Reader<'_, '_> {
@@ -468,8 +476,12 @@ impl Reader<'_, '_> {
                 i = end;
             } else if self.t[i].kind == Kind::Word && MODIFIERS.contains(&self.t[i].text)
             {
-                if matches!(self.t[i].text, "private" | "protected") {
-                    pre.visibility = self.t[i].text.to_string();
+                match self.t[i].text {
+                    "private" | "protected" => {
+                        pre.visibility = self.t[i].text.to_string();
+                    }
+                    "local" => pre.local = true,
+                    _ => {}
                 }
                 i += 1;
             } else {
@@ -647,8 +659,18 @@ impl Reader<'_, '_> {
                 end
             }
             _ => {
-                self.loose(i + 1, end, None);
-                end
+                // `#guard_msgs in def f …`.
+                let stop = kw
+                    .text
+                    .starts_with('#')
+                    .then(|| self.find(i + 1, end, |t| t.is("in")));
+                match stop.flatten() {
+                    Some(at) if at + 1 < self.t.len() => self.command_after(at + 1, col),
+                    _ => {
+                        self.loose(i + 1, end, None);
+                        end
+                    }
+                }
             }
         };
         next
@@ -1132,9 +1154,12 @@ impl Reader<'_, '_> {
             if word(&self.t[i]) {
                 let (parts, next) = self.path(i, stop);
                 let last = &parts.last()?.0;
-                // A type variable is one character, or bound here.
+                // Types are capitalized; `α` and `cmp` are variables.
                 let bound = self.vars.iter().any(|l| l.name == *last);
-                if last.chars().count() > 1 && !bound {
+                let named = last.chars().count() > 1
+                    && last.starts_with(char::is_uppercase)
+                    && !bound;
+                if named || out.len() == 4 {
                     let mut c = last.chars();
                     out.extend(c.next().into_iter().flat_map(char::to_uppercase));
                     out.push_str(c.as_str());
@@ -1419,6 +1444,9 @@ impl Reader<'_, '_> {
             };
             let signature = self.signature(i, arrow);
             pre.attributes.push(cgg_core::LEAN_SYNTAX_ATTR.to_string());
+            if pre.local {
+                pre.visibility = "private".to_string();
+            }
             self.define(
                 name,
                 DefVariant::FreeFunction,
@@ -1453,7 +1481,7 @@ impl Reader<'_, '_> {
 
     /// The type written in `a..b`.
     fn type_of(&self, a: usize, b: usize, ctx: &Ctx) -> LeanType {
-        if a >= b {
+        if a >= b || b - a > 400 {
             return LeanType::Unknown;
         }
         if self.is(a, "(") && self.after_group(a, b) == b {
@@ -1486,6 +1514,10 @@ impl Reader<'_, '_> {
             || parts.len() == 1 && ctx.local(&parts[0].0).is_some()
         {
             return LeanType::Other;
+        }
+        if parts.len() > 1 && parts[0].0.starts_with(char::is_lowercase) {
+            // `h : t.Balanced n`: a member of the type of `t`.
+            return LeanType::Unknown;
         }
         LeanType::Named(joined(&parts))
     }
@@ -1776,26 +1808,30 @@ impl Reader<'_, '_> {
 
     /// The `=>` of the match arm that `|` at `bar` starts.
     fn arm_end(&self, bar: usize, b: usize) -> Option<usize> {
+        // `let some x := e\n  | return y` has none; the next line's is its own.
+        let from = self.t[bar];
         self.find(bar + 1, b.min(bar + 400), |t| {
-            matches!(
-                t.text,
-                "=>" | ":="
-                    | "|>"
-                    | "<|"
-                    | "←"
-                    | "by"
-                    | "fun"
-                    | "λ"
-                    | "do"
-                    | "then"
-                    | "else"
-                    | "let"
-                    | "have"
-                    | "match"
-                    | "with"
-                    | "exact"
-                    | "where"
-            ) && t.kind != Kind::Str
+            from.first && t.first && (t.col < from.col || t.col == from.col && !t.is("|"))
+                || matches!(
+                    t.text,
+                    "=>" | ":="
+                        | "|>"
+                        | "<|"
+                        | "←"
+                        | "by"
+                        | "fun"
+                        | "λ"
+                        | "do"
+                        | "then"
+                        | "else"
+                        | "let"
+                        | "have"
+                        | "match"
+                        | "with"
+                        | "exact"
+                        | "return"
+                        | "where"
+                ) && t.kind != Kind::Str
         })
         .filter(|k| self.is(*k, "=>"))
     }
@@ -2106,13 +2142,13 @@ impl Reader<'_, '_> {
                 .filter(|x| x.depth == depth)
                 .map(|_| ctx.arms.len() - 1)
         };
-        let tactic = match sibling {
+        let (tactic, case) = match sibling {
             Some(k) => {
-                let tactic = ctx.arms[k].tactic;
+                let (tactic, case) = (ctx.arms[k].tactic, ctx.arms[k].case);
                 ctx.pop_arms(k);
-                tactic
+                (tactic, case)
             }
-            None => ctx.arms_tactic,
+            None => (ctx.arms_tactic, ctx.arms_cases),
         };
         // Blocks the last arm opened are over.
         ctx.blocks
@@ -2122,9 +2158,18 @@ impl Reader<'_, '_> {
             col,
             first,
             tactic,
+            case,
         });
         ctx.arms_tactic = false;
-        self.pattern(i + 1, arrow, ctx, (0, false), tactic);
+        ctx.arms_cases = false;
+        let mut from = i + 1;
+        if case && self.t.get(from).is_some_and(word) {
+            // `| cons x xs ih =>`.
+            let (parts, next) = self.path(from, arrow);
+            self.site(from, parts, LeanUse::Dot, LeanHead::Global, ctx, false);
+            from = next;
+        }
+        self.pattern(from, arrow, ctx, (0, false), tactic);
         if tactic {
             self.push_block(arrow + 1, b, true, ctx);
         } else {
@@ -2310,6 +2355,7 @@ impl Reader<'_, '_> {
                 if t.text == "match" {
                     ctx.matches += 1;
                     ctx.arms_tactic = at_tactic;
+                    ctx.arms_cases = false;
                 }
                 let life = self.life(i, ctx);
                 let mut k = i + 1;
@@ -2356,6 +2402,11 @@ impl Reader<'_, '_> {
             "with" => {
                 if ctx.matches > 0 {
                     ctx.matches -= 1;
+                } else if std::mem::take(&mut ctx.cases) {
+                    // `induction n with simp | zero => …`: run on each case.
+                    if !self.is(i + 1, "|") {
+                        self.push_block(i + 1, b, true, ctx);
+                    }
                 } else if ctx.tactic() && !self.is(i + 1, "|") {
                     // `rcases e with p`, `cases' e with x y`.
                     let col = ctx.blocks.last().map_or(0, |x| x.col);
@@ -2462,7 +2513,9 @@ impl Reader<'_, '_> {
     fn tactic(&mut self, i: usize, b: usize, ctx: &mut Ctx) -> usize {
         let t = self.t[i];
         let life = self.life(i, ctx);
-        let col = if t.first { t.col } else { ctx.line_col };
+        // `· intro x`, `by intro x`: a line below starts where it does.
+        let chained = i > 0 && matches!(self.t[i - 1].text, ";" | "<;>");
+        let col = if chained { ctx.line_col } else { t.col };
         let end = self.statement_end(i + 1, col, b);
         if INTRODUCE.contains(&t.text) {
             let stop = self
@@ -2477,6 +2530,8 @@ impl Reader<'_, '_> {
             "by_cases" | "generalize" | "cases" | "induction" | "rcases" | "cases'"
             | "induction'" => {
                 ctx.arms_tactic = true;
+                ctx.arms_cases = matches!(t.text, "cases" | "induction");
+                ctx.cases = ctx.arms_cases;
                 // `by_cases h : p`, `cases h : e with`.
                 if self.t.get(i + 1).is_some_and(word) && self.is(i + 2, ":") {
                     let name = self.t[i + 1].name().to_string();
