@@ -4539,7 +4539,7 @@ pub fn resolve(
                     if lang == "cpp"
                         && !macro_body
                         && !rooted
-                        && is_bare_call(r)
+                        && (is_bare_call(r) || r.receiver_hint == "this")
                         && direct_imports.contains_key(&r.name)
                         && let Some(bound) = cpp_intra.get(&(src, r.site_byte))
                     {
@@ -4568,7 +4568,14 @@ pub fn resolve(
                                         })
                                 }),
                         );
-                        if all.len() > hidden.len()
+                        if r.receiver_hint == "this" {
+                            // `this->f()` runs no function that is no member.
+                            hiding = cpp_scope
+                                .of_this(src, &all)
+                                .filter(|_| cpp_scope.members(&hidden).is_empty())
+                                .filter(|m| !hidden.iter().any(|c| m.contains(c)))
+                                .unwrap_or_default();
+                        } else if all.len() > hidden.len()
                             && let Some(found) = cpp_scope.lookup(
                                 &crate::cpp_scope::NameCall {
                                     caller: src,
@@ -4580,8 +4587,13 @@ pub fn resolve(
                             )
                             && !found.doubt
                             // What was bound may be its definition, read
-                            // in the wrong scope (`#if` around a brace).
-                            && !found.cids.iter().all(|c| cpp_scope.is_bodiless(*c))
+                            // in the wrong scope (`#if` around a brace). A
+                            // member's names its class wherever it stands.
+                            && (!found.cids.iter().all(|c| cpp_scope.is_bodiless(*c))
+                                || found.in_class
+                                    && found.cids.iter().any(|c| {
+                                        cpp_scope.takes(*c, r.arity)
+                                    }))
                             && !hidden.iter().any(|c| found.cids.contains(c))
                         {
                             hiding = found.cids;
