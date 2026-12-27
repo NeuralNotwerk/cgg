@@ -1053,15 +1053,22 @@ fn link_asm(
                         c = rows(bare, f.file, false);
                     }
                     // Every program of the tree has a `main`.
-                    let c = nearest(graph, f, &c);
+                    let mut c = likeliest(graph, f, &c, fanout_cap);
+                    if labels.iter().any(|n| beside(graph, f, n)) {
+                        c.retain(|n| beside(graph, f, n));
+                    }
                     if c.len() <= fanout_cap {
                         targets.extend(c.iter().map(|n| (n.id, "asm-c")));
                     }
                 }
                 if !r.value_ref {
                     let mut near: Vec<_> = if own.len() > 1 {
-                        // One definition per `#if` branch.
-                        own.into_iter().copied().collect()
+                        // One definition per `#if` branch; private ones are
+                        // as often the `loop` of several scopes.
+                        own.into_iter()
+                            .copied()
+                            .filter(|n| n.vis != cgg_core::Vis::Private)
+                            .collect()
                     } else if own.is_empty() {
                         nearest(graph, f, &labels)
                     } else {
@@ -1093,15 +1100,30 @@ fn link_asm(
                 } else {
                     continue;
                 };
-                // The body the calling file holds itself is the one it calls.
-                if labels.is_empty()
-                    || rows(name, f.file, false).iter().any(|n| {
-                        n.file == f.file && !n.signature_hint.trim_end().ends_with(';')
-                    })
-                {
+                if labels.is_empty() {
                     continue;
                 }
-                let labels = nearest(graph, f, &labels);
+                // The body the calling file holds itself is the one it calls,
+                // and one in its directory excludes a label of another
+                // component.
+                let bodies: Vec<_> = rows(name, f.file, false)
+                    .into_iter()
+                    .filter(|n| !n.signature_hint.trim_end().ends_with(';'))
+                    .collect();
+                if bodies.iter().any(|n| n.file == f.file) {
+                    continue;
+                }
+                let local = bodies.iter().any(|n| beside(graph, f, n));
+                // A file that exports nothing is linked with no C, unless a
+                // macro this does not know exports for it: then the C is of
+                // the same component.
+                let labels: Vec<_> = likeliest(graph, f, &labels, fanout_cap)
+                    .into_iter()
+                    .filter(|n| {
+                        (n.vis == cgg_core::Vis::Public && !local)
+                            || same_component(graph, f, n)
+                    })
+                    .collect();
                 targets.extend(labels.iter().map(|n| (n.id, "c-asm")));
             }
             if targets.is_empty() {
@@ -1128,6 +1150,51 @@ fn link_asm(
             }
         }
     }
+}
+
+/// Whether the two files are in one directory.
+fn beside(graph: &Graph, f: &FileFacts, n: &cgg_core::graph::CallableNode) -> bool {
+    graph
+        .files
+        .get(&n.file)
+        .is_some_and(|t| t.path.parent() == f.path.parent())
+}
+
+/// The candidates of the calling file's own directory if there are any, else
+/// all of them, else (more than `cap`) the nearest. A startup file is often far
+/// from the `main` it calls, so distance alone does not choose.
+fn likeliest<'g>(
+    graph: &Graph,
+    f: &FileFacts,
+    candidates: &[&'g cgg_core::graph::CallableNode],
+    cap: usize,
+) -> Vec<&'g cgg_core::graph::CallableNode> {
+    let own_directory: Vec<_> = candidates
+        .iter()
+        .copied()
+        .filter(|n| beside(graph, f, n))
+        .collect();
+    if !own_directory.is_empty() {
+        own_directory
+    } else if candidates.len() <= cap {
+        candidates.to_vec()
+    } else {
+        nearest(graph, f, candidates)
+    }
+}
+
+/// Whether the directory of one of the two files holds the other.
+fn same_component(
+    graph: &Graph,
+    f: &FileFacts,
+    n: &cgg_core::graph::CallableNode,
+) -> bool {
+    let Some(to) = graph.files.get(&n.file).and_then(|t| t.path.parent()) else {
+        return false;
+    };
+    f.path
+        .parent()
+        .is_some_and(|from| from.starts_with(to) || to.starts_with(from))
 }
 
 /// Whether a C-family function is declared `static`: no other object file sees

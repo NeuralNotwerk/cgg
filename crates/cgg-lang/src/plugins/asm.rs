@@ -62,6 +62,7 @@ impl LanguagePlugin for AsmPlugin {
             data_section: false,
             go: false,
             macros: c_macros(path, source),
+            no_macro_end: false,
             register_like: Vec::new(),
         };
         w.read(&statements(path, source));
@@ -321,6 +322,11 @@ fn is_data_layout_directive(d: &str) -> bool {
                 | "resd"
                 | "resq"
                 | "times"
+                // Z80, 6502, 6809 and armasm; `X: EQU 5` is a constant.
+                | "ds" | "defb" | "defw" | "defs" | "defm" | "equ"
+                | ".db" | ".dw" | ".ds" | ".res" | ".addr" | ".dbyt"
+                | "fcb" | "fcc" | "fdb" | "rmb"
+                | "dcb" | "dcw" | "dcd" | "space"
         )
 }
 
@@ -328,7 +334,9 @@ fn is_data_layout_directive(d: &str) -> bool {
 /// recorded as their visibility.
 fn export_directive(d: &str) -> Option<&'static str> {
     match d.to_ascii_lowercase().as_str() {
-        ".globl" | ".global" | "global" | "public" | "export" => Some("global"),
+        ".globl" | ".global" | "global" | "public" | "export" | ".export" => {
+            Some("global")
+        }
         ".weak" | "weak" => Some("weak"),
         _ => None,
     }
@@ -868,11 +876,11 @@ fn label_at(s: &[u8]) -> Option<(String, usize)> {
         unwrap_symbol_macro(&text.replace('\\', ""))?;
         let inner = text.split_once('(')?.1;
         inner.trim_end_matches(')').trim().to_string()
-    } else if name_end < end && is_call_mnemonic(&text)
+    } else if name_end < end && s.get(end + 1).is_some_and(|b| !b.is_ascii_whitespace())
         || is_register(&text) && s.get(end + 1).is_some_and(u8::is_ascii_digit)
     {
-        // ca65 `bcc :+`, a branch to an unnamed label; Hexagon
-        // `r17:16 = memd(r0)`, a register pair.
+        // ca65 `bcc :+`, a branch to an unnamed label; armasm `IF :DEF:X`;
+        // Hexagon `r17:16 = memd(r0)`, a register pair.
         return None;
     } else {
         text.into_owned()
@@ -930,6 +938,10 @@ fn function_begun<'s>(head: &'s str, ops: &'s str) -> Option<(&'s str, &'static 
     let first_word = ops.split_whitespace().next().unwrap_or("");
     if first_word.eq_ignore_ascii_case("proc") && is_symbol_name(head) {
         return Some((head, "global"));
+    }
+    // ca65; in GAS for IA-64 the label follows.
+    if head == ".proc" && is_symbol_name(first_word) {
+        return Some((first_word, ""));
     }
     let token = function_macro(head)?;
     let args = match ops.strip_prefix('(') {
@@ -1150,6 +1162,8 @@ struct AsmReader<'a> {
     /// Inside Go assembly, whose labels are all local to their `TEXT`.
     go: bool,
     macros: HashMap<String, AsmMacro>,
+    /// A macro definition of the file has no end.
+    no_macro_end: bool,
     /// Branches to a name that reads as a register (`bl f1`): calls when the
     /// file has a label of that name.
     register_like: Vec<(u32, String)>,
@@ -1187,7 +1201,9 @@ impl AsmReader<'_> {
                     }
                 }
                 StatementKind::Op { head, ops } => {
-                    if let Some((name, def)) = macro_header(head, ops) {
+                    if !self.no_macro_end
+                        && let Some((name, def)) = macro_header(head, ops)
+                    {
                         self.bounds.push(s.byte);
                         i = self.read_macro(stmts, i, name, def);
                         fresh = None;
@@ -1198,9 +1214,11 @@ impl AsmReader<'_> {
                         continue;
                     }
                     if let Some((name, token)) = function_begun(head, ops) {
-                        self.globals
-                            .entry(name.to_string())
-                            .or_insert_with(|| token.to_string());
+                        if !token.is_empty() {
+                            self.globals
+                                .entry(name.to_string())
+                                .or_insert_with(|| token.to_string());
+                        }
                         self.define(s.byte, name, data_next[i]);
                         fresh = Some(name.to_string());
                         continue;
@@ -1264,6 +1282,11 @@ impl AsmReader<'_> {
                     }
                 }
             }
+        }
+        if depth > 0 {
+            // No end this knows: the lines after the header are code.
+            self.no_macro_end = true;
+            return from;
         }
         self.macros.insert(name, def);
         i
@@ -1538,7 +1561,7 @@ fn macro_header(head: &str, ops: &str) -> Option<(String, AsmMacro)> {
 fn is_macro_end(head: &str) -> bool {
     matches!(
         head.to_ascii_lowercase().as_str(),
-        ".endm" | "%endmacro" | "endm" | "mend"
+        ".endm" | ".endmacro" | "%endmacro" | "endm" | "mend"
     )
 }
 
