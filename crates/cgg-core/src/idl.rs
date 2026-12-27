@@ -16,6 +16,21 @@ pub struct IdlFacts {
     /// JSON pointers whose value is itself a `$ref` in something that is no
     /// definition (AsyncAPI: a channel's message), and what that names.
     pub links: Vec<(String, String)>,
+    /// What [`IdlRef::scope`] counts into.
+    pub scopes: Vec<String>,
+}
+
+impl IdlFacts {
+    /// The number of `scope`, which is most often the last one asked for.
+    pub fn scope(&mut self, scope: &str) -> u32 {
+        if scope.is_empty() {
+            return 0;
+        }
+        if self.scopes.last().is_none_or(|s| s != scope) {
+            self.scopes.push(scope.to_string());
+        }
+        self.scopes.len() as u32
+    }
 }
 
 /// A definition's name: `pkg.Outer.Inner` (Protobuf), `ns#Shape` (Smithy),
@@ -36,8 +51,9 @@ pub struct IdlRef {
     pub at: usize,
     pub written: String,
     /// Protobuf: the package and messages around it (`pkg.Outer`).
-    /// GraphQL: `extend` for the name after `extend type`.
-    pub scope: String,
+    /// GraphQL: `extend` for the name after `extend type`. A number of
+    /// [`IdlFacts::scopes`], from 1; 0 is none.
+    pub scope: u32,
 }
 
 /// A Protobuf `import "a/b.proto"` or a Smithy `use ns#Shape`.

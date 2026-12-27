@@ -75,6 +75,10 @@ pub fn settle(facts: &mut [FileFacts]) {
     }
 }
 
+/// Per module, its imports with an `as`: the name, the modules it is for,
+/// whether it is private.
+type Named<'a> = HashMap<Module, Vec<(&'a str, Vec<Module>, bool)>>;
+
 struct Tree<'a> {
     facts: &'a [FileFacts],
     files: Vec<usize>,
@@ -94,7 +98,7 @@ struct Tree<'a> {
     /// private.
     imports: Vec<Vec<(Vec<Module>, bool)>>,
     /// Per module, its imports with an `as`.
-    named: HashMap<Module, Vec<(&'a str, Vec<Module>, bool)>>,
+    named: Named<'a>,
     reach: HashMap<Module, Rc<Bits>>,
     /// The modules whose declarations the imports of each bring into it.
     brought: HashMap<Module, Rc<Bits>>,
@@ -218,8 +222,7 @@ impl<'a> Tree<'a> {
         for _ in 0..MAX_ROUNDS {
             let mut imports: Vec<Vec<(Vec<Module>, bool)>> =
                 vec![Vec::new(); self.modules.len()];
-            let mut named: HashMap<Module, Vec<(&'a str, Vec<Module>, bool)>> =
-                HashMap::new();
+            let mut named: Named<'a> = HashMap::new();
             let mut found = 0;
             for fi in self.files.clone() {
                 let first = self.first[&fi];

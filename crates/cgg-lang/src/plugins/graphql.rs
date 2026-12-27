@@ -155,10 +155,11 @@ impl<'a> GraphqlWalker<'a> {
         if name.is_empty() || BUILTIN_SCALARS.contains(&name) {
             return;
         }
+        let scope = self.idl.scope(scope);
         self.idl.refs.push(IdlRef {
             at: self.facts.references.len(),
             written: name.to_string(),
-            scope: scope.to_string(),
+            scope,
         });
         self.facts.references.push(RefRecord {
             name: name.to_string(),

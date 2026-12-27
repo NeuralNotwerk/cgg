@@ -411,15 +411,13 @@ impl<'a> QlWalker<'a> {
             end_byte: node.end_byte() as u32,
         });
         if self.qualify(name).matches("::").count() == 1
-            && let Some(target) = alias
+            && let Some(target) = alias.filter(|t| !t.is_empty())
         {
-            if !target.is_empty() {
-                self.facts.type_aliases.push(MacroAlias {
-                    name: name.to_string(),
-                    replacement: target,
-                    scope: String::new(),
-                });
-            }
+            self.facts.type_aliases.push(MacroAlias {
+                name: name.to_string(),
+                replacement: target,
+                scope: String::new(),
+            });
         }
         self.facts.type_names.push(name.to_string());
         self.facts.classes.push(ClassDecl {

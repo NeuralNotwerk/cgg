@@ -192,10 +192,11 @@ impl<'a> ProtoWalker<'a> {
         if name.is_empty() || !self.in_def {
             return;
         }
+        let scope = self.idl.scope(&self.scope);
         self.idl.refs.push(IdlRef {
             at: self.facts.references.len(),
             written: raw.clone(),
-            scope: self.scope.clone(),
+            scope,
         });
         self.facts.references.push(RefRecord {
             name: name.to_string(),

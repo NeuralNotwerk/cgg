@@ -199,7 +199,7 @@ pub fn push_ref(at: Node, written: String, facts: &mut FileFacts) {
     facts.idl.get_or_insert_default().refs.push(IdlRef {
         at: facts.references.len(),
         written,
-        scope: String::new(),
+        scope: 0,
     });
     facts.references.push(RefRecord {
         name,

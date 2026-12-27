@@ -304,7 +304,7 @@ impl<'a> SmithyWalker<'a> {
         self.idl.refs.push(IdlRef {
             at: self.facts.references.len(),
             written,
-            scope: String::new(),
+            scope: 0,
         });
         self.facts.references.push(RefRecord {
             name: name.to_string(),

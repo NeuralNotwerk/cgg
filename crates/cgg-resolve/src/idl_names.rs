@@ -20,6 +20,10 @@ use std::path::{Component, Path, PathBuf};
 /// A definition: the file (by index) and its start byte.
 type Def = (usize, u32);
 
+/// The scopes around a Protobuf name that are read, innermost first (the
+/// outermost, no package at all, always is).
+const MAX_SCOPES: usize = 64;
+
 /// Settles the references of every interface file. A no-op without one.
 pub fn settle(facts: &mut [FileFacts]) {
     if !facts.iter().any(|f| f.idl.is_some()) {
@@ -39,13 +43,24 @@ pub fn settle(facts: &mut [FileFacts]) {
                 .iter()
                 .filter_map(|i| Some((i.path.rsplit_once('#')?.1, i.path.as_str())))
                 .collect();
+            // A name written many times in one message is one look-up.
+            let mut known: HashMap<(u32, &str), (Vec<Def>, bool)> = HashMap::new();
             for r in &idl.refs {
                 let (defs, guess) = match &sight {
-                    Some(s) => tree.proto(fi, s, &r.scope, &r.written),
+                    Some(s) => known
+                        .entry((r.scope, r.written.as_str()))
+                        .or_insert_with(|| {
+                            let scope = (r.scope as usize)
+                                .checked_sub(1)
+                                .and_then(|i| idl.scopes.get(i));
+                            let scope = scope.map_or("", String::as_str);
+                            tree.proto(fi, s, scope, &r.written)
+                        })
+                        .clone(),
                     None if lang == "smithy" => {
                         tree.smithy(fi, &uses, &idl.package, &r.written)
                     }
-                    None => tree.graphql(fi, !r.scope.is_empty(), &r.written),
+                    None => tree.graphql(fi, r.scope != 0, &r.written),
                 };
                 answers.push((fi, r.at, call(&ids, &r.written, defs, guess)));
             }
@@ -203,7 +218,9 @@ impl<'a> Names<'a> {
         let whole = name.len() == first.len();
         let mut scopes = vec![if absolute { "" } else { scope }];
         while let Some(s) = scopes.last().filter(|s| !s.is_empty()) {
-            scopes.push(s.rsplit_once('.').map_or("", |(outer, _)| outer));
+            // Each scope costs a look-up of a name as long as itself.
+            let outer = s.rsplit_once('.').filter(|_| scopes.len() < MAX_SCOPES);
+            scopes.push(outer.map_or("", |(outer, _)| outer));
         }
         let within = |scope: &str, name: &str| match scope {
             "" => name.to_string(),
