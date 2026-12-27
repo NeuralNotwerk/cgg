@@ -16474,6 +16474,17 @@ fn try_resolve_ref(
         // of a directory) is called by name. Only the tree's one function
         // of a name no program would have, and never a test's stand-in from
         // production code.
+        // C family: the file's own definitions of the name (one per `#if`)
+        // need no include to be seen.
+        let own_alternatives = !has_imports
+            && cgg_core::same_family(lang, "c")
+            && by_simple
+                .get(&(lang.to_string(), r.name.clone()))
+                .is_some_and(|c| {
+                    c.iter().all(|c| {
+                        graph.callables.get(c).is_some_and(|n| n.file == caller_file)
+                    })
+                });
         let sourced_elsewhere = !has_imports
             && match lang {
                 "bash" => r.name.contains(['_', ':']),
@@ -16488,7 +16499,7 @@ fn try_resolve_ref(
                     c.len() == 1
                         && overrides_seen_from(graph, caller_file, c.clone()).len() == 1
                 });
-        if (has_imports || sourced_elsewhere) && !r.paren_less {
+        if (has_imports || sourced_elsewhere || own_alternatives) && !r.paren_less {
             let is_stdlib = cgg_core::stdlib::stdlib_names(lang)
                 .is_some_and(|s| s.contains(r.name.as_str()));
             // Kotlin Multiplatform: one `expect` declaration and its
@@ -18258,6 +18269,17 @@ fn try_resolve_ref(
                                 caller_file,
                                 direct_imports,
                             )
+                        })
+                        .collect()
+                } else if matches!(lang, "dart" | "swift") {
+                    // Nor is a top-level Dart or Swift function a member of
+                    // any value (`widget.onTap()`).
+                    cids.into_iter()
+                        .filter(|c| {
+                            graph.callables.get(c).is_none_or(|n| {
+                                n.kind != CallableKind::Function
+                                    || n.qualified_name != n.simple_name
+                            })
                         })
                         .collect()
                 } else {

@@ -1502,6 +1502,15 @@ impl Types<'_, '_> {
             }
             let Some(site) = &r.kotlin else { continue };
             let at = self.place(fi, r.site_byte, "", DEPTH);
+            // `this.hook()`: a member, a property that holds it included.
+            if matches!(site.receiver, KtExpr::This(_))
+                && self.callable_values.contains(r.name.as_str())
+                && let Some(Named::Class(c)) = self.eval(at, &site.receiver).map(|v| v.ty)
+                && self.member_value(&c, &r.name, c == at.around) == Some(true)
+            {
+                out.push((i, Found::CallsValue));
+                continue;
+            }
             if self.narrowed(at, &site.receiver) {
                 out.push((i, Found::Narrowed));
                 continue;
@@ -1810,19 +1819,7 @@ impl Types<'_, '_> {
         let mut up = extended.as_deref().or(Some(at.around));
         let mut on_receiver = extended.is_some();
         while let Some(c) = up.filter(|c| !c.is_empty()) {
-            let found = self.inherited(c, |k| {
-                let method = self.members.get(k).is_some_and(|m| m.contains_key(name));
-                let values = self.properties.get(k).and_then(|p| p.get(name));
-                (method || values.is_some()).then(|| {
-                    !method
-                        && values.is_some_and(|vs| {
-                            vs.iter().all(|&v| {
-                                (k == c && !on_receiver || !self.value(v).private)
-                                    && self.holds_function(v)
-                            })
-                        })
-                })
-            });
+            let found = self.member_value(c, name, !on_receiver);
             if let Some(found) = found {
                 return found;
             }
@@ -1837,6 +1834,25 @@ impl Types<'_, '_> {
             };
         }
         false
+    }
+
+    /// Whether what `class` has as `name`, itself or from a base, is a
+    /// property of a function type. `None`: it has nothing of the name.
+    /// `own`: the class's private members are in scope.
+    fn member_value(&self, class: &str, name: &str, own: bool) -> Option<bool> {
+        self.inherited(class, |k| {
+            let method = self.members.get(k).is_some_and(|m| m.contains_key(name));
+            let values = self.properties.get(k).and_then(|p| p.get(name));
+            (method || values.is_some()).then(|| {
+                !method
+                    && values.is_some_and(|vs| {
+                        vs.iter().all(|&v| {
+                            (k == class && own || !self.value(v).private)
+                                && self.holds_function(v)
+                        })
+                    })
+            })
+        })
     }
 
     /// Whether the value at `at` is declared of a function type, or given

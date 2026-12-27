@@ -2551,6 +2551,16 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
             {
                 hits.retain(|b| b.file == file_idx || units.reaches(file_idx, b.file));
             }
+            // C has no overloads: a body of the name in this very file is
+            // the prototype's, however either writes the parameters
+            // (`f(int [4])`, `f(a) int a[4];`).
+            if facts.language == "c" && hits.iter().all(|b| b.file != file_idx) {
+                let own = candidates.iter().filter(|b| b.file == file_idx);
+                let own: Vec<_> = own.collect();
+                if !own.is_empty() {
+                    hits = own;
+                }
+            }
             if hits.is_empty() {
                 continue;
             }

@@ -2102,6 +2102,12 @@ pub fn link_file_in(
             }
         }
 
+        // `this.f()` is a member or an extension, never a function of the
+        // file's own level.
+        if matches!(rref.receiver_hint.as_str(), "this" | "self") {
+            candidates.retain(|(_, d)| !is_plain_top_level(facts, d));
+        }
+
         // Haskell: a class method's bodies are the class's, in whichever
         // files they are; cross-file binds them all.
         if facts.language == "haskell" {
@@ -4308,6 +4314,25 @@ pub(crate) fn clause_params(hint: &str, name: &str) -> Option<(u32, u32)> {
         prev = c;
     }
     None
+}
+
+/// Kotlin, Dart, Swift: whether `d` is a function written outside every type
+/// that extends none: a call with a receiver never means it.
+fn is_plain_top_level(facts: &FileFacts, d: &DefRecord) -> bool {
+    let named_alone = |package: &str| {
+        d.qualified_name
+            .strip_prefix(package)
+            .is_some_and(|q| q.trim_start_matches('.') == d.simple_name)
+    };
+    match facts.language.as_str() {
+        "kotlin" => {
+            d.variant != DefVariant::Constructor
+                && named_alone(facts.packages.first().map_or("", String::as_str))
+                && kotlin_extension_receiver(&d.signature_hint, &d.simple_name).is_none()
+        }
+        "dart" | "swift" => d.variant == DefVariant::FreeFunction && named_alone(""),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

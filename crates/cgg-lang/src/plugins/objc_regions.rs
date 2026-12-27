@@ -179,8 +179,29 @@ pub(super) fn merge_cpp(
         let inside = i > 0 && d.end_byte <= bodies[i - 1].1;
         !inside && !starts.contains(&d.start_byte)
     });
+    let free = |d: &DefRecord| {
+        d.has_body
+            && !d.class_member
+            && matches!(
+                d.variant,
+                cgg_core::DefVariant::FreeFunction | cgg_core::DefVariant::InherentMethod
+            )
+    };
+    // The Objective-C grammar reads a class before an unnamed namespace, and
+    // all up to the next function, as that function's return type.
+    for d in rest.iter().filter(|d| free(d)) {
+        if let Some(o) = facts.definitions.iter_mut().find(|o| {
+            o.end_byte == d.end_byte
+                && o.start_byte < d.start_byte
+                && o.simple_name == d.simple_name
+                && !o.signature_hint.contains('(')
+        }) {
+            (o.start_byte, o.start_line) = (d.start_byte, d.start_line);
+            o.signature_hint = d.signature_hint.clone();
+        }
+    }
     // A function whose return type (`std::map<A, B>`) the Objective-C
-    // grammar cannot read.
+    // grammar cannot read, or one of a namespace it lost.
     let kept: std::collections::HashSet<&str> = facts
         .definitions
         .iter()
@@ -189,8 +210,7 @@ pub(super) fn merge_cpp(
     let mut lost: Vec<DefRecord> = rest
         .into_iter()
         .filter(|d| {
-            d.has_body
-                && d.variant == cgg_core::DefVariant::FreeFunction
+            free(d)
                 && d.attributes.is_empty()
                 && d.simple_name.bytes().any(|b| b.is_ascii_lowercase())
                 && d.signature_hint.contains(&format!("{}(", d.simple_name))
@@ -199,7 +219,16 @@ pub(super) fn merge_cpp(
         .collect();
     for d in &mut lost {
         d.qualified_name = d.simple_name.clone();
+        d.variant = cgg_core::DefVariant::FreeFunction;
     }
+    // The head of one of these, read as a call of it.
+    facts.references.retain(|r| {
+        !lost.iter().any(|d| {
+            d.simple_name == r.name
+                && (d.start_byte..d.start_byte + d.signature_hint.len() as u32)
+                    .contains(&r.site_byte)
+        })
+    });
     facts.definitions.extend(found);
     facts.definitions.extend(lost);
 }
