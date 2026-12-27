@@ -308,6 +308,21 @@ impl<'s> Values<'s> {
                 let built_in = m.child_by_field_name("type").is_none_or(|t| {
                     matches!(t.kind(), "primitive_type" | "sized_type_specifier")
                 });
+                // `union { void (*hook)(); int x; };`: the class's own.
+                if let Some(inner) = m
+                    .child_by_field_name("type")
+                    .filter(|t| {
+                        matches!(t.kind(), "union_specifier" | "struct_specifier")
+                    })
+                    .filter(|t| t.child_by_field_name("name").is_none())
+                    .filter(|_| m.child_by_field_name("declarator").is_none())
+                    .and_then(|t| t.child_by_field_name("body"))
+                {
+                    let mut c = inner.walk();
+                    for n in inner.named_children(&mut c) {
+                        self.cpp(n);
+                    }
+                }
                 let mut c = m.walk();
                 for d in m.children_by_field_name("declarator", &mut c) {
                     if let Some((name, pointer)) = cpp_member_name(d)
