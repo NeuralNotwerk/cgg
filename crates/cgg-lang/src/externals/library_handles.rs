@@ -538,6 +538,9 @@ struct Ctx<'t, 'a> {
     bindings: HashMap<String, Vec<Binding<'t>>>,
     memo: HashMap<(usize, usize), Option<Value>>,
     luajit: bool,
+    kinds: Kinds,
+    /// What each function asked about declares, by node id.
+    declared: HashMap<usize, Declared<'t>>,
     /// The handle the last lookup read, as written (empty for a library
     /// named by a literal).
     last_handle: String,
@@ -845,7 +848,13 @@ impl<'t> Ctx<'t, '_> {
                 break;
             }
             if is_function_like(p.kind())
-                && declares(p, self.src, name, &self.bindings[name])
+                && declares(
+                    (&mut self.kinds, &mut self.declared),
+                    p,
+                    self.src,
+                    name,
+                    &self.bindings[name],
+                )
             {
                 return None;
             }
@@ -891,67 +900,138 @@ impl<'t> Ctx<'t, '_> {
     }
 }
 
-/// Whether function `f` binds `name` itself (a parameter, or a
-/// declaration other than one of `bindings`).
-fn declares(f: Node, src: &[u8], name: &str, bindings: &[Binding]) -> bool {
-    if name.contains('.') {
-        return false;
-    }
-    let plain = name.trim_start_matches(['$', '@']);
-    let mut cursor = f.walk();
-    let mut stack = vec![f];
-    let mut seen = 0u32;
-    while let Some(n) = stack.pop() {
-        seen += 1;
-        if seen > 20_000 {
-            return true;
+/// What a node's kind says, worked out once for each kind of the grammar: the
+/// tests compare text, and a large file has millions of nodes.
+#[derive(Default)]
+struct Kinds(Vec<u8>);
+
+const FUNCTION: u8 = 1;
+const CLASS: u8 = 2;
+const CALL: u8 = 4;
+/// A kind [`binding_parts`] may read.
+const BINDING: u8 = 8;
+const IDENTIFIER: u8 = 16;
+const KNOWN: u8 = 128;
+
+impl Kinds {
+    fn of(&mut self, n: Node) -> u8 {
+        let id = usize::from(n.kind_id());
+        if let Some(&v) = self.0.get(id)
+            && v != 0
+        {
+            return v;
         }
         let k = n.kind();
-        if (k.contains("identifier")
-            || k == "variable_name"
-            || k == "name"
-            || k == "scalar")
-            && std::str::from_utf8(&src[n.byte_range()])
-                .is_ok_and(|t| t.trim_start_matches(['$', '@']) == plain)
-            && let Some(p) = n.parent()
-        {
-            let pk = p.kind();
-            let binding_stmt = bindings
-                .iter()
-                .any(|b| b.start <= n.start_byte() && n.end_byte() <= b.end);
-            if (pk.contains("parameter")
-                || pk.contains("declarator")
-                || pk.contains("declaration"))
-                && !binding_stmt
-            {
-                return true;
+        let binds = is_declaration(k)
+            || k.contains("assignment")
+            || matches!(k, "binary_expression" | "binary_operator");
+        let names =
+            k.contains("identifier") || matches!(k, "variable_name" | "name" | "scalar");
+        let mut v = KNOWN;
+        for (is, bit) in [
+            (is_function_like(k), FUNCTION),
+            (is_class_like(k), CLASS),
+            (is_call(k), CALL),
+            (binds, BINDING),
+            (names, IDENTIFIER),
+        ] {
+            if is {
+                v |= bit;
             }
         }
-        if n.id() != f.id() && is_function_like(k) {
+        // The kind of a syntax error has the largest id.
+        if id < 4096 {
+            if self.0.len() <= id {
+                self.0.resize(id + 1, 0);
+            }
+            self.0[id] = v;
+        }
+        v
+    }
+}
+
+/// Where a function binds names itself: parameters and declarations, by name
+/// without its sigil. Read once for each function, since a long one is asked
+/// about for every assignment in it.
+#[derive(Default)]
+struct Declared<'a> {
+    /// Too long to read: any name may be its own.
+    unread: bool,
+    names: HashMap<&'a str, Vec<(usize, usize)>>,
+}
+
+fn read_declared<'a>(kinds: &mut Kinds, f: Node, src: &'a [u8]) -> Declared<'a> {
+    let mut out = Declared::default();
+    let mut cursor = f.walk();
+    let mut stack = vec![(f, f.parent())];
+    let mut seen = 0u32;
+    while let Some((n, parent)) = stack.pop() {
+        seen += 1;
+        if seen > 20_000 {
+            out.unread = true;
+            return out;
+        }
+        let k = kinds.of(n);
+        if k & IDENTIFIER != 0
+            && let Ok(t) = std::str::from_utf8(&src[n.byte_range()])
+            && let Some(p) = parent
+        {
+            let pk = p.kind();
+            if pk.contains("parameter")
+                || pk.contains("declarator")
+                || pk.contains("declaration")
+            {
+                out.names
+                    .entry(t.trim_start_matches(['$', '@']))
+                    .or_default()
+                    .push((n.start_byte(), n.end_byte()));
+            }
+        }
+        if n.id() != f.id() && k & FUNCTION != 0 {
             // A nested function's own parameters are not `f`'s.
             continue;
         }
         cursor.reset(n);
         if cursor.goto_first_child() {
             loop {
-                stack.push(cursor.node());
+                stack.push((cursor.node(), Some(n)));
                 if !cursor.goto_next_sibling() {
                     break;
                 }
             }
         }
     }
-    false
+    out
 }
 
-/// A binding node's target region and value.
-fn binding_parts<'t>(
-    n: Node<'t>,
-    lang: &str,
-    src: &[u8],
-) -> Option<(String, Node<'t>, bool)> {
-    let k = n.kind();
-    let decl_kind = matches!(
+/// Whether function `f` binds `name` itself (a parameter, or a
+/// declaration other than one of `bindings`).
+fn declares<'a>(
+    (kinds, known): (&mut Kinds, &mut HashMap<usize, Declared<'a>>),
+    f: Node,
+    src: &'a [u8],
+    name: &str,
+    bindings: &[Binding],
+) -> bool {
+    if name.contains('.') {
+        return false;
+    }
+    let d = known
+        .entry(f.id())
+        .or_insert_with(|| read_declared(kinds, f, src));
+    d.unread
+        || d.names
+            .get(name.trim_start_matches(['$', '@']))
+            .is_some_and(|at| {
+                at.iter().any(|&(start, end)| {
+                    !bindings.iter().any(|b| b.start <= start && end <= b.end)
+                })
+            })
+}
+
+/// The kinds that declare a name with its value.
+fn is_declaration(k: &str) -> bool {
+    matches!(
         k,
         "variable_declarator"
             | "init_declarator"
@@ -969,7 +1049,18 @@ fn binding_parts<'t>(
             | "val_definition"
             | "var_definition"
             | "bind"
-    );
+    )
+}
+
+/// A binding node's target region and value.
+fn binding_parts<'t>(
+    n: Node<'t>,
+    parent: Option<Node<'t>>,
+    lang: &str,
+    src: &[u8],
+) -> Option<(String, Node<'t>, bool)> {
+    let k = n.kind();
+    let decl_kind = is_declaration(k);
     let perl_assign = lang == "perl"
         && k == "binary_expression"
         && n.children(&mut n.walk())
@@ -1040,7 +1131,7 @@ fn binding_parts<'t>(
         target_name(raw, lang)?
     };
     let decl = decl_kind
-        || n.parent().is_some_and(|p| {
+        || parent.is_some_and(|p| {
             matches!(
                 p.kind(),
                 "variable_declaration" | "local_variable_declaration"
@@ -1122,6 +1213,8 @@ pub(super) fn library_calls(
         bindings: HashMap::new(),
         memo: HashMap::new(),
         luajit,
+        kinds: Kinds::default(),
+        declared: HashMap::new(),
         last_handle: String::new(),
         any_library,
     };
@@ -1130,39 +1223,42 @@ pub(super) fn library_calls(
     let mut calls: Vec<Node> = Vec::new();
     let mut cursor = tree.walk();
     let mut done = false;
+    // Of each open node: itself, and the function and the type around it.
+    // Asking a node for its parent searches down from the root.
+    type Open<'t> = Option<Node<'t>>;
+    let mut around: Vec<(Open, Open, Open)> = vec![(None, None, None)];
     while !done {
         let n = cursor.node();
-        if !cursor.goto_first_child() {
+        let k = ctx.kinds.of(n);
+        let (parent, func, class) = around.last().copied().unwrap_or_default();
+        if cursor.goto_first_child() {
+            around.push((
+                Some(n),
+                if k & FUNCTION != 0 { Some(n) } else { func },
+                if k & CLASS != 0 { Some(n) } else { class },
+            ));
+        } else {
             loop {
                 if cursor.goto_next_sibling() {
                     break;
                 }
+                around.pop();
                 if !cursor.goto_parent() {
                     done = true;
                     break;
                 }
             }
         }
-        let k = n.kind();
-        if is_call(k) || k == "apply" && n.parent().is_none_or(|p| p.kind() != "apply") {
+        if k & CALL != 0 {
             calls.push(n);
         }
-        let Some((target, value, decl)) = binding_parts(n, language, src) else {
+        if k & BINDING == 0 {
+            continue;
+        }
+        let Some((target, value, decl)) = binding_parts(n, parent, language, src) else {
             continue;
         };
         let member = target.contains('.') || target.starts_with('@');
-        let mut func = None;
-        let mut class = None;
-        let mut p = n.parent();
-        while let Some(x) = p {
-            if func.is_none() && is_function_like(x.kind()) {
-                func = Some(x);
-            }
-            if class.is_none() && is_class_like(x.kind()) {
-                class = Some(x);
-            }
-            p = x.parent();
-        }
         let whole = (root.start_byte(), root.end_byte());
         let (scope, ordered) = if member {
             (
@@ -1172,7 +1268,7 @@ pub(super) fn library_calls(
         } else if let Some(f) = func {
             let local = decl
                 || ASSIGNMENT_DECLARES.contains(&language)
-                || declares(f, src, &target, &[]);
+                || declares((&mut ctx.kinds, &mut ctx.declared), f, src, &target, &[]);
             if local {
                 ((f.start_byte(), f.end_byte()), true)
             } else {
