@@ -516,6 +516,38 @@ fn a_prototype_alone_is_not_a_static_functions() {
     }
 }
 
+/// Nor is one of a namespace, or one whose file includes the prototype.
+#[test]
+fn a_static_function_of_a_namespace_or_beside_the_header_is_its_files() {
+    assert_eq!(
+        edges(&[
+            (
+                "a.cpp",
+                "namespace n { static int h() { return 1; }\nint one() { return h(); } }\n"
+            ),
+            (
+                "b.cpp",
+                "namespace n { int h();\nint two() { return h(); } }\n"
+            ),
+        ]),
+        ["one:2 -> n::h@a.cpp high", "two:2 -> n::h@b.cpp high"]
+    );
+    assert_eq!(
+        edges(&[
+            ("k.h", "int probe(int a);\n"),
+            (
+                "a.c",
+                "#include \"k.h\"\nstatic int probe(int a) { return a; }\nint s(void) { return probe(1); }\n",
+            ),
+            (
+                "b.c",
+                "#include \"k.h\"\nint t(void) { return probe(1); }\n"
+            ),
+        ]),
+        ["s:3 -> probe@a.c high", "t:2 -> probe@k.h high"]
+    );
+}
+
 /// A `static` prototype is its own file's body's, whatever way that is
 /// written, and a header's `static inline` body every includer's.
 #[test]
@@ -530,11 +562,16 @@ fn a_static_prototype_is_its_own_files() {
                 "b.c",
                 "static int alt(void);\nint run(void) { return alt(); }\n#if A\nstatic int alt(void) { return 1; }\n#else\nstatic int alt(void) { return 2; }\n#endif\n",
             ),
+            (
+                "d.c",
+                "static int alt2(void);\nint run2(void) { return alt2(); }\n#if A\nstatic int alt2(void) { return 1; }\n#endif\n#if B\nstatic int alt2(void) { return 2; }\n#endif\n",
+            ),
             ("h.h", "static inline int inl(void) { return 1; }\n"),
             ("c.c", "#include \"h.h\"\nint use(void) { return inl(); }\n"),
         ]),
         [
             "go:2 -> enc@a.c high",
+            "run2:2 -> alt2@d.c medium",
             "run:2 -> alt@b.c medium",
             "use:2 -> inl@h.h high",
         ]

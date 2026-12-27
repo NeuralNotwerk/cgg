@@ -811,12 +811,15 @@ impl CopyScope<'_> {
 /// C family: the definitions of one file and name that sit in different
 /// branches of one `#if` chain, each with the whole set (itself included),
 /// in file order. A name with two definitions that are not alternatives is
-/// an overload set or a redefinition, and has no entry.
+/// an overload set or a redefinition, and has no entry. The second map holds
+/// as well the sets whose members each sit under a condition of their own
+/// (`#if A` … `#endif #if B` … `#endif`).
 fn c_branch_twins(
     facts: &[FileFacts],
     ids: &HashMap<(FileId, u32, u32), CallableId>,
-) -> HashMap<CallableId, Vec<CallableId>> {
+) -> [HashMap<CallableId, Vec<CallableId>>; 2] {
     let mut out = HashMap::new();
+    let mut apart = HashMap::new();
     for f in facts {
         if !cgg_core::same_family(&f.language, "c") {
             continue;
@@ -838,12 +841,17 @@ fn c_branch_twins(
                 .iter()
                 .filter_map(|d| ids.get(&(f.file, d.start_byte, d.end_byte)).copied())
                 .collect();
+            let conditions: std::collections::HashSet<_> =
+                set.iter().map(|d| &d.preproc_branches).collect();
+            if twins.len() > 1 && conditions.len() == set.len() {
+                apart.extend(twins.iter().map(|t| (*t, twins.clone())));
+            }
             if exclusive && twins.len() > 1 {
                 out.extend(twins.iter().map(|t| (*t, twins.clone())));
             }
         }
     }
-    out
+    [out, apart]
 }
 
 /// A Rust callable and its `#[cfg]` twins: every callable of the same
@@ -2964,7 +2972,7 @@ pub fn resolve(
             .get(&(f.file, d.start_byte, d.end_byte))
             .copied()
     });
-    let c_branch_twins = c_branch_twins(facts, &callables_by_span);
+    let [c_branch_twins, c_branches_apart] = c_branch_twins(facts, &callables_by_span);
     let mut cpp_class_index = crate::cpp_construct::ClassIndex::new();
     for f in facts.iter().filter(|f| f.language == "cpp") {
         for c in &f.classes {
@@ -4305,7 +4313,7 @@ pub fn resolve(
             }
 
             drop(_sp_imports);
-            let cpp_view = cpp_visible.from(facts, &file_mods, &c_branch_twins);
+            let cpp_view = cpp_visible.from(facts, &file_mods, &c_branches_apart);
             // C++: the `using`s written here or in the include closure.
             let mut cpp_using: Vec<&cgg_core::CppUsing> = Vec::new();
             if lang == "cpp" && !using_by_file.is_empty() {

@@ -397,7 +397,8 @@ pub(crate) struct CppView<'a> {
     table: &'a CppVisibility,
     caller: FileId,
     mods: &'a FileModules,
-    /// Each definition with the others of its `#if` chain.
+    /// Each definition with the others of its name and file, when each sits
+    /// under a condition of its own.
     twins: &'a HashMap<CallableId, Vec<CallableId>>,
     active: bool,
     instantiated: bool,
@@ -408,8 +409,8 @@ pub(crate) struct CppView<'a> {
 }
 
 impl CppView<'_> {
-    /// Whether `cids` are the calling file's own definitions of one name, one
-    /// per branch of an `#if` chain: no include is needed to see them.
+    /// Whether `cids` are the calling file's own definitions of one name, each
+    /// under a condition of its own: no include is needed to see them.
     pub(crate) fn are_own_alternatives(
         &self,
         graph: &cgg_core::Graph,

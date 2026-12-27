@@ -2477,8 +2477,14 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
         private: bool,
     }
     let mut units = crate::c_units::Units::of(files.iter().map(|f| &**f).collect());
-    let is_free =
-        |d: &DefRecord| !d.class_member && d.variant == DefVariant::FreeFunction;
+    // One of a namespace is recorded as an inherent method.
+    let is_free = |d: &DefRecord| {
+        !d.class_member
+            && matches!(
+                d.variant,
+                DefVariant::FreeFunction | DefVariant::InherentMethod
+            )
+    };
     let mut made_static: Vec<(usize, usize)> = Vec::new();
     let mut bodies: std::collections::HashMap<String, Vec<Body>> =
         std::collections::HashMap::new();
@@ -2567,13 +2573,16 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
             if def.qualified_name.contains("(anonymous)") {
                 hits.retain(|b| b.file == file_idx);
             }
+            // A header declares one `static` as well, or means another.
+            let says = says_static(&def.signature_hint);
             hits.retain(|b| {
-                !b.private || b.file == file_idx || units.reaches(b.file, file_idx)
+                !b.private
+                    || b.file == file_idx
+                    || says && units.reaches(b.file, file_idx)
             });
             // Nor is a `static` prototype of a source file one of a
             // function of another.
-            if units.is_unit(file_idx) && is_free(def) && says_static(&def.signature_hint)
-            {
+            if says && units.is_unit(file_idx) && is_free(def) {
                 hits.retain(|b| b.file == file_idx || units.reaches(file_idx, b.file));
             }
             // C has no overloads: a body of the name in this very file is
