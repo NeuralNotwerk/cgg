@@ -1793,7 +1793,7 @@ pub fn link_file_in(
         // cross-file pass binds every SQL call (`sql_names`), with the
         // whole run in view. VHDL's design units likewise (`vhdl`), where
         // `f(x)` is as often an array element as a call.
-        if facts.language == "vhdl" && rref.paren_less {
+        if matches!(facts.language.as_str(), "vhdl" | "verilog") && rref.paren_less {
             continue;
         }
         // Lean's names depend on namespaces and imports (`lean_names`), which
@@ -1801,7 +1801,7 @@ pub fn link_file_in(
         if facts.language == "lean" && rref.value_ref {
             continue;
         }
-        if matches!(facts.language.as_str(), "sql" | "vhdl" | "lean") {
+        if matches!(facts.language.as_str(), "sql" | "vhdl" | "verilog" | "lean") {
             out.unresolved.push(AuditUnresolvedCall::new(
                 src.or(module_src),
                 facts.file,

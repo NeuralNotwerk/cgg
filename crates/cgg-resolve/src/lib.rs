@@ -79,6 +79,7 @@ pub mod ts_namespaces;
 pub mod type_hints;
 pub mod unreachable;
 pub mod value_refs;
+pub mod verilog;
 mod vhdl;
 mod vhdl_types;
 mod vuex;

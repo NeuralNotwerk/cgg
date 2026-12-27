@@ -692,7 +692,10 @@ pub fn prune_paren_less(all_facts: &mut [FileFacts]) {
     let empty = HashSet::new();
     for f in all_facts.iter_mut() {
         // A VHDL `f(x)` that may index an array is the VHDL linker's.
-        if f.language == "vhdl" || !f.references.iter().any(|r| r.paren_less) {
+        // So is a Verilog task run by its name alone.
+        if matches!(f.language.as_str(), "vhdl" | "verilog")
+            || !f.references.iter().any(|r| r.paren_less)
+        {
             continue;
         }
         let known = names.get(&f.language).unwrap_or(&empty);

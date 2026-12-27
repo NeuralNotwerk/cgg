@@ -59,7 +59,7 @@ pub struct LeanDecl {
     pub result: LeanType,
     /// What a structure `extends`.
     pub parents: Vec<String>,
-    /// The type an `abbrev` stands for.
+    /// The type an `abbrev` or `def` stands for, if it is one.
     pub unfolds: Option<String>,
 }
 
@@ -101,7 +101,7 @@ pub enum LeanUse {
     Value,
     /// In a pattern, where a name that is no constructor is a new variable.
     Pattern,
-    /// A bare name in a signature: a type is mentioned, not used.
+    /// In a signature: the types and predicates the declaration is about.
     Signature,
     /// `.name`, a member of the type expected there.
     Dot,

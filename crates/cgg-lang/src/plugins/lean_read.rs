@@ -300,6 +300,14 @@ impl Ctx {
         }
     }
 
+    fn how(&self) -> LeanUse {
+        if self.signature {
+            LeanUse::Signature
+        } else {
+            LeanUse::Value
+        }
+    }
+
     fn tactic(&self) -> bool {
         self.blocks
             .last()
@@ -572,7 +580,12 @@ impl Reader<'_, '_> {
                 let mut ctx = self.ctx(None, String::new());
                 let known = ctx.locals.len();
                 self.binders(i + 1, stop.unwrap_or(end), &mut ctx, (0, false));
-                self.vars.extend(ctx.locals.drain(known..));
+                // `variable (p)` changes how a known `p` is given, not its
+                // type.
+                let new: Vec<Local> = ctx.locals.drain(known..).collect();
+                self.vars.extend(new.into_iter().filter(|l| {
+                    l.ty != LeanType::Unknown || ctx.local(&l.name).is_none()
+                }));
                 match stop {
                     Some(at) if at + 1 < self.t.len() => {
                         let next = self.command_after(at + 1, col);
@@ -947,7 +960,8 @@ impl Reader<'_, '_> {
         let mut ctx = self.ctx(None, inner);
         let result =
             colon.map_or(LeanType::Unknown, |c| self.result_type(c + 1, stop, &ctx));
-        let abbrev = self.is(i, "abbrev") && self.is(stop, ":=");
+        // Member lookup goes through a `def` too: `def Trie := Tree Nat`.
+        let named = (self.is(i, "abbrev") || self.is(i, "def")) && self.is(stop, ":=");
         let owner = full.map(|full| {
             let decl = LeanDecl {
                 kind: LeanDeclKind::Value,
@@ -955,7 +969,7 @@ impl Reader<'_, '_> {
                 group: ctx.group,
                 result: result.clone(),
                 parents: Vec::new(),
-                unfolds: match abbrev.then(|| self.type_of(stop + 1, end, &ctx)) {
+                unfolds: match named.then(|| self.type_of(stop + 1, end, &ctx)) {
                     Some(LeanType::Named(n)) => Some(n),
                     _ => None,
                 },
@@ -2503,14 +2517,7 @@ impl Reader<'_, '_> {
                 ctx.blocks.last().is_some_and(|x| x.tactic)
             }
             || self.argument(next, b, ctx);
-        let how = if ctx.signature {
-            LeanUse::Signature
-        } else {
-            LeanUse::Value
-        };
-        let applied = self.argument(next, b, ctx);
-        let how = if applied { LeanUse::Value } else { how };
-        self.site(i, parts, how, LeanHead::Global, ctx, call);
+        self.site(i, parts, ctx.how(), LeanHead::Global, ctx, call);
         next
     }
 
@@ -2590,7 +2597,7 @@ impl Reader<'_, '_> {
             format!("{local}.{receiver}")
         };
         self.reference(name, receiver, i, &parts);
-        self.push_site(i, parts, LeanUse::Value, head, ctx);
+        self.push_site(i, parts, ctx.how(), head, ctx);
         next
     }
 

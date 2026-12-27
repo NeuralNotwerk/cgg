@@ -3207,6 +3207,7 @@ pub fn resolve(
     let vhdl_units = crate::vhdl::VhdlUnits::build(facts, &callables_by_span);
     let lean_names = crate::lean_names::LeanNames::build(facts, &callables_by_span);
     let hcl_modules = crate::hcl_refs::HclModules::build(facts, &callables_by_span);
+    let verilog_units = crate::verilog::VerilogUnits::build(facts, &callables_by_span);
     let jvm_names = jvm_declared_names(facts);
     let jvm_scope = crate::jvm_calls::JvmScope::build(facts);
     let jvm_members = jvm_members(graph);
@@ -3223,10 +3224,19 @@ pub fn resolve(
         if facts.language == "lean" {
             return crate::lean_names::resolve_file(facts, &lean_names, fanout_cap);
         }
+        if facts.verilog.is_some() {
+            return crate::verilog::resolve_file(
+                facts,
+                &verilog_units,
+                graph,
+                fanout_cap,
+            );
+        }
         if facts.language == "vhdl" {
             return crate::vhdl::resolve_file(
                 facts,
                 &vhdl_units,
+                &verilog_units,
                 &callables_by_span,
                 fanout_cap,
             );

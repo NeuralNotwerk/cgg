@@ -406,7 +406,7 @@ def P.dbl (p : P) := p.x
 def f (p : P) := p.dbl
 ",
         )],
-        &["P.dbl -> P.x", "f -> P.dbl"],
+        &["P.dbl -> P", "P.dbl -> P.x", "f -> P", "f -> P.dbl"],
     ),
     (
         "dot_two",
@@ -422,7 +422,10 @@ def f (p : P) := p.m
 def g (q : Q) (p : P) := q.m + p.x
 ",
         )],
-        &["f -> P.m", "g -> P.x", "g -> Q.m"],
+        &[
+            "P.m -> P", "Q.m -> Q", "f -> P", "f -> P.m", "g -> P", "g -> P.x", "g -> Q",
+            "g -> Q.m",
+        ],
     ),
     (
         "dot_list",
@@ -436,7 +439,7 @@ def f (l : List Nat) := l.mine
 def g (l : List Nat) := l.map
 ",
         )],
-        &["f -> List.mine"],
+        &["S.map -> S", "f -> List.mine"],
     ),
     (
         "dot_ident",
@@ -454,8 +457,11 @@ def i := C.red
 ",
         )],
         &[
+            "f -> C",
             "f -> C.red",
+            "g -> C",
             "g -> C.blue",
+            "h -> C",
             "h -> C.blue ?",
             "h -> C.red ?",
             "i -> C.red",
@@ -488,7 +494,15 @@ def f := mk 1 |>.m
 def g := (mk 1).m.m
 ",
         )],
-        &["f -> P.m", "f -> mk", "g -> P.m", "g -> P.m ?", "g -> mk"],
+        &[
+            "P.m -> P",
+            "f -> P.m",
+            "f -> mk",
+            "g -> P.m",
+            "g -> P.m ?",
+            "g -> mk",
+            "mk -> P",
+        ],
     ),
     (
         "inst",
@@ -804,7 +818,7 @@ def f : P := { x := g 1 }
 def h (p : P) := { p with x := v }
 ",
         )],
-        &["f -> g", "h -> v"],
+        &["f -> P", "f -> g", "h -> P", "h -> v"],
     ),
     (
         "ctor",
@@ -833,7 +847,9 @@ def f (q : Q) := q.m
 def g (q : Q) := q.x
 ",
         )],
-        &["Q -> P", "f -> P.m", "g -> P.x"],
+        &[
+            "P.m -> P", "Q -> P", "f -> P.m", "f -> Q", "g -> P.x", "g -> Q",
+        ],
     ),
     (
         "ifelse",
@@ -916,8 +932,11 @@ end S
 ",
         )],
         &[
+            "S.inc -> S",
             "S.inc -> S.a",
+            "S.run -> S",
             "S.run -> S.inc",
+            "S.twice -> S",
             "S.twice -> S.inc",
             "S.twice -> S.inc ?",
         ],
@@ -968,7 +987,7 @@ def Tree.size (t : Tree) : Nat := 0
 theorem a (e : t = t) : t.size = t.size := rfl
 ",
         )],
-        &["a -> Tree.size ?"],
+        &["Tree.size -> Tree"],
     ),
     (
         "outside_ns",
@@ -998,7 +1017,7 @@ theorem b (n : Nat) : True := by
   | succ m => trivial
 ",
         )],
-        &["a -> Tree.leaf ?", "a -> Tree.node ?"],
+        &["a -> Tree", "a -> Tree.leaf ?", "a -> Tree.node ?"],
     ),
     (
         "with_tactic",
@@ -1024,7 +1043,7 @@ def f (p : P) (o : Option Nat) : IO String := do
   return s!"{p.x} {a}"
 "#,
         )],
-        &["f -> P.x"],
+        &["f -> P", "f -> P.x"],
     ),
     (
         "own_list",
@@ -1041,7 +1060,9 @@ def k (l : List Nat) := l.size
 ",
         )],
         &[
+            "N.List.size -> N.List",
             "N.List.size -> N.List.a",
+            "N.f -> N.List",
             "N.f -> N.List.size",
             "k -> List.size",
         ],
@@ -1100,7 +1121,7 @@ def f (o : Lib.Thing) := o.go
 def k := fun y => y.go
 ",
         )],
-        &["P.go -> P.x", "k -> P.go ?"],
+        &["P.go -> P", "P.go -> P.x", "k -> P.go ?"],
     ),
     (
         "fields_default",
@@ -1114,7 +1135,7 @@ instance : C where
 def g := 1
 ",
         )],
-        &[],
+        &["instC -> C"],
     ),
     (
         "exported",
@@ -1176,6 +1197,163 @@ def d := five
 "#,
         )],
         &["c -> absurd", "d -> five"],
+    ),
+    (
+        "auto_bound_rare",
+        &[(
+            "A.lean",
+            r"inductive Tree where
+  | leaf
+def Tree.nodes (t : Tree) : Nat := 0
+theorem a (e : t = t) : t.nodes = t.nodes := rfl
+",
+        )],
+        &["Tree.nodes -> Tree", "a -> Tree.nodes ?"],
+    ),
+    (
+        "guess_common",
+        &[(
+            "A.lean",
+            r"structure P where
+  x : Nat
+def P.map (p : P) := p.x
+def f := fun y => y.map
+",
+        )],
+        &["P.map -> P", "P.map -> P.x"],
+    ),
+    (
+        "guess_near",
+        &[(
+            "A.lean",
+            r"structure P where
+  x : Nat
+def P.map (p : P) := p.x
+theorem a (p : P) (h : Q p) : R p := by
+  obtain ⟨u, v⟩ := h
+  exact u.map
+",
+        )],
+        &["P.map -> P", "P.map -> P.x", "a -> P", "a -> P.map ?"],
+    ),
+    (
+        "guess_predicate",
+        &[(
+            "A.lean",
+            r"structure P where
+  x : Nat
+def P.ins (p : P) := p.x
+def P.Ord (p : P) := True
+theorem P.Ord.ins (p : P) : True := trivial
+theorem a (p : P) (h : p.Ord ∧ p.Ord) : True := by
+  obtain ⟨u, v⟩ := h
+  exact u.ins
+",
+        )],
+        &[
+            "P.Ord -> P",
+            "P.Ord.ins -> P",
+            "P.ins -> P",
+            "P.ins -> P.x",
+            "a -> P",
+            "a -> P.Ord",
+        ],
+    ),
+    (
+        "outside_lemma",
+        &[(
+            "A.lean",
+            r"structure P where
+  x : Nat
+def P.map (p : P) := p.x
+theorem a : True := measurable_fst.map
+",
+        )],
+        &["P.map -> P", "P.map -> P.x"],
+    ),
+    (
+        "dot_common",
+        &[(
+            "A.lean",
+            r"structure P where
+  x : Nat
+theorem P.comp (p : P) : True := trivial
+theorem P.gone (p : P) : True := trivial
+theorem a : True := by exact .comp 1
+theorem b : True := by exact .gone 1
+",
+        )],
+        &["P.comp -> P", "P.gone -> P", "b -> P.gone ?"],
+    ),
+    (
+        "variable_again",
+        &[(
+            "A.lean",
+            r"structure P where
+  x : Nat
+variable {p : P}
+variable (p)
+def f := p.x
+",
+        )],
+        &["f -> P.x"],
+    ),
+    (
+        "mentions",
+        &[(
+            "A.lean",
+            r"namespace N.Find
+structure Index where
+  a : Nat
+end N.Find
+open N
+def f (i : Find.Index) := 1
+def g (i : Option Find.Index) := 1
+def h : IO (Find.Index × Nat) := k
+abbrev Two (α : Type) := α
+def m (t : Two Nat) := 1
+",
+        )],
+        &[
+            "f -> N.Find.Index",
+            "g -> N.Find.Index",
+            "h -> N.Find.Index",
+            "m -> Two",
+        ],
+    ),
+    (
+        "mention_self",
+        &[(
+            "A.lean",
+            r"inductive Tree where
+  | leaf
+  | node (l : Tree) (r : List Tree)
+structure Q where
+  t : Tree
+inductive Rose where
+  | mk (t : Tree) (r : Rose)
+",
+        )],
+        &["Q -> Tree", "Rose -> Tree"],
+    ),
+    (
+        "def_type",
+        &[(
+            "A.lean",
+            r"structure T where
+  x : Nat
+def T.ups (t : T) := t.x
+def S := T
+def S.ins (s : S) := s.ups
+",
+        )],
+        &[
+            "S -> T",
+            "S.ins -> S",
+            "S.ins -> T.ups",
+            "T.ups -> T",
+            "T.ups -> T.x",
+        ],
     ),
 ];
 
@@ -1297,4 +1475,21 @@ private theorem alone : 1 = 1 := rfl
     )]);
     let want = ["alone", "unused"].map(String::from).into();
     assert_eq!(found, want);
+}
+
+/// `y.map` of an unknown `y` may be any type's `map`: no edge, but nothing
+/// says the tree's own is unused either.
+#[test]
+fn a_member_no_type_settles_has_no_edge_and_is_not_dead() {
+    let found = dead(&[(
+        "A.lean",
+        r#"structure P where
+  x : Nat
+private def P.map (p : P) := p.x
+private theorem P.comp (p : P) : p.x = p.x := rfl
+private def P.gone (p : P) := p.x
+@[simp] theorem f : (fun y => y.map) = (fun y => y.map) := by exact .comp 1
+"#,
+    )]);
+    assert_eq!(found, ["P.gone"].map(String::from).into());
 }

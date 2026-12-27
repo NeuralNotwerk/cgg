@@ -14,8 +14,11 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
 
+use crate::factories::TopLevelBinding;
+use cgg_core::audit::{AuditUnresolvedCall, UnresolvedReason};
 use cgg_core::graph::{CallEdge, Confidence, Uncertainty, Via};
 use cgg_core::ids::{CallableId, FileId, ResolverId};
+use cgg_core::stdlib::LEAN_COMMON_MEMBERS;
 use cgg_core::{
     FileFacts, LeanDecl, LeanDeclKind, LeanExpr, LeanFacts, LeanHead, LeanScope,
     LeanSite, LeanType, LeanUse,
@@ -93,6 +96,10 @@ enum How {
     Sure,
     Candidates,
     NameOnly,
+    /// Nothing says which of the members it is, if any: no edge.
+    Refused,
+    /// What a guess passed over: no edge.
+    Other,
 }
 
 fn segments(path: &Path) -> Vec<String> {
@@ -103,6 +110,11 @@ fn segments(path: &Path) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// The identifiers of a signature.
+fn words(signature: &str) -> impl Iterator<Item = &str> {
+    signature.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '\''))
 }
 
 /// How many leading directories two files share.
@@ -473,8 +485,16 @@ impl<'a> LeanNames<'a> {
         }
     }
 
-    /// The members named `name` of any type: a guess.
-    fn guess(&self, name: &str, at: &Place<'_>, cap: usize) -> Vec<usize> {
+    /// What `x.name` is when nothing gives the type of `x`: the one member of
+    /// the name whose type the declaration around it is about, else the only
+    /// one in sight, if the name is not one libraries' types have too. With
+    /// it, every member of the name in sight.
+    fn guess(
+        &self,
+        name: &str,
+        about: &HashSet<usize>,
+        at: &Place<'_>,
+    ) -> (Option<usize>, Vec<usize>) {
         let found: Vec<usize> = self
             .by_last
             .get(name)
@@ -482,15 +502,77 @@ impl<'a> LeanNames<'a> {
             .flatten()
             .copied()
             .filter(|k| self.sees(*k, at))
-            .take(cap + 1)
             .collect();
-        if found.len() > cap { Vec::new() } else { found }
+        let near: Vec<usize> = found
+            .iter()
+            .copied()
+            .filter(|k| {
+                let (owner, _) = self.decls[*k].full.rsplit_once('.').unwrap_or_default();
+                about.iter().any(|t| self.decls[*t].full == owner)
+            })
+            .collect();
+        match (&near[..], &found[..]) {
+            ([k], _) => (Some(*k), found),
+            ([], [k]) if LEAN_COMMON_MEMBERS.binary_search(&name).is_err() => {
+                (Some(*k), found)
+            }
+            _ => (None, found),
+        }
+    }
+
+    /// What each declaration of a file is about: the types and predicates its
+    /// signature names, and those it is a member of.
+    fn about(
+        &self,
+        lean: &LeanFacts,
+        first: usize,
+        at: &Place<'_>,
+    ) -> Vec<HashSet<usize>> {
+        let mut out: Vec<HashSet<usize>> = vec![HashSet::new(); lean.decls.len()];
+        for (i, types) in out.iter_mut().enumerate() {
+            let mut full = self.decls[first + i].full;
+            while let Some((owner, _)) = full.rsplit_once('.') {
+                let all = self.by_name.get(owner).into_iter().flatten().copied();
+                types.extend(all);
+                full = owner;
+            }
+        }
+        for s in lean.sites.iter().filter(|s| s.how == LeanUse::Signature) {
+            let (Some(o), Some(scope), Some((last, byte))) =
+                (s.owner, lean.scopes.get(s.scope as usize), s.parts.last())
+            else {
+                continue;
+            };
+            let at = Place {
+                scope,
+                group: s.group,
+                byte: *byte,
+                ..*at
+            };
+            let names: Vec<&str> = s.parts.iter().map(|(n, _)| n.as_str()).collect();
+            let found = match self.global(&names, &at) {
+                Some((found, n)) if n == names.len() => found,
+                // `t.Balanced n`: any `Balanced` in sight.
+                _ if names.len() > 1 || s.head != LeanHead::Global => {
+                    let all = self.by_last.get(last.as_str()).into_iter().flatten();
+                    all.copied().filter(|k| self.sees(*k, &at)).collect()
+                }
+                _ => Vec::new(),
+            };
+            out[o as usize].extend(found);
+        }
+        out
     }
 
     /// What `.name` is, whose type is not written beside it: the one
     /// constructor or member of the name, or the one whose type the
     /// declaration around it mentions.
-    fn dotted(&self, name: &str, owner: Option<usize>, at: &Place<'_>) -> Vec<usize> {
+    fn dotted(
+        &self,
+        name: &str,
+        owner: Option<usize>,
+        at: &Place<'_>,
+    ) -> Option<(usize, How)> {
         let found: Vec<usize> = self
             .by_last
             .get(name)
@@ -506,18 +588,17 @@ impl<'a> LeanNames<'a> {
             .copied()
             .filter(|k| {
                 let ty = self.decls[*k].full.rsplit('.').nth(1).unwrap_or("");
-                owner.is_some_and(|o| {
-                    self.decls[o]
-                        .signature
-                        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '\''))
-                        .any(|w| w == ty)
-                })
+                owner.is_some_and(|o| words(self.decls[o].signature).any(|w| w == ty))
             })
             .collect();
         match (&mentioned[..], &found[..]) {
-            ([k], _) => vec![*k],
-            ([], [k]) if !CORE_CONSTRUCTORS.contains(&name) => vec![*k],
-            _ => Vec::new(),
+            ([k], _) => Some((*k, How::NameOnly)),
+            ([], [k]) if !CORE_CONSTRUCTORS.contains(&name) => {
+                let sole = self.decls[*k].facts.kind == LeanDeclKind::Constructor
+                    || LEAN_COMMON_MEMBERS.binary_search(&name).is_err();
+                Some((*k, if sole { How::NameOnly } else { How::Refused }))
+            }
+            _ => None,
         }
     }
 
@@ -527,6 +608,7 @@ impl<'a> LeanNames<'a> {
         s: &LeanSite,
         at: &Place<'_>,
         first: usize,
+        about: &[HashSet<usize>],
         cap: usize,
     ) -> Vec<(u32, Vec<usize>, How)> {
         let mut out = Vec::new();
@@ -536,6 +618,23 @@ impl<'a> LeanNames<'a> {
             if one { How::Sure } else { How::Candidates }
         };
         let owner = s.owner.map(|o| first + o as usize);
+        let none = HashSet::new();
+        let about = s.owner.map_or(&none, |o| &about[o as usize]);
+        let guess = |name: &str, byte: u32| {
+            let (k, all) = self.guess(name, about, at);
+            let rest: Vec<usize> = all.into_iter().filter(|x| Some(*x) != k).collect();
+            let others = if k.is_some() {
+                How::Other
+            } else {
+                How::Refused
+            };
+            [
+                (byte, Vec::from_iter(k), How::NameOnly),
+                (byte, rest, others),
+            ]
+            .into_iter()
+            .filter(|(_, found, _)| !found.is_empty())
+        };
         let names: Vec<&str> = s.parts.iter().map(|(n, _)| n.as_str()).collect();
         let Some(&(_, byte)) = s.parts.first() else {
             return out;
@@ -586,23 +685,21 @@ impl<'a> LeanNames<'a> {
                 (self.result(k, at.reach, MAX_STEPS), 1)
             }
             (LeanHead::Global, LeanUse::Dot) => {
-                let found = self.dotted(names[0], owner, at);
-                if !found.is_empty() {
-                    out.push((byte, found, How::NameOnly));
-                }
+                out.extend(
+                    self.dotted(names[0], owner, at)
+                        .map(|(k, how)| (byte, vec![k], how)),
+                );
                 return out;
             }
             (LeanHead::Global, how) => {
                 let Some((mut found, n)) = self.global(&names, at) else {
                     // `h.trans` of an `h` that nothing binds: a variable
-                    // Lean adds itself. Libraries' namespaces are capital.
+                    // Lean adds itself, or a library's theorem. Libraries'
+                    // namespaces are capital.
                     let value = names[0].starts_with(char::is_lowercase);
                     if value && how != LeanUse::Pattern && names.len() > 1 {
                         for (name, byte) in &s.parts[1..] {
-                            let guess = self.guess(name, at, cap);
-                            if !guess.is_empty() {
-                                out.push((*byte, guess, How::NameOnly));
-                            }
+                            out.extend(guess(name, *byte));
                         }
                     }
                     return out;
@@ -642,10 +739,7 @@ impl<'a> LeanNames<'a> {
             let found = self.member(&ty, name, at, MAX_STEPS);
             if found.is_empty() {
                 if ty == Ty::Unknown {
-                    let guess = self.guess(name, at, cap);
-                    if !guess.is_empty() {
-                        out.push((*byte, guess, How::NameOnly));
-                    }
+                    out.extend(guess(name, *byte));
                 }
                 ty = Ty::Unknown;
                 continue;
@@ -680,6 +774,28 @@ pub(crate) fn resolve_file(
         return out;
     };
     let reach = names.reach(facts.file);
+    let about = names.about(
+        lean,
+        first,
+        &Place {
+            file: facts.file,
+            path: &facts.path,
+            reach: &reach,
+            scope: &LeanScope::default(),
+            group: 0,
+            byte: 0,
+        },
+    );
+    let live = |found: &[usize], s: &LeanSite, byte, confidence| TopLevelBinding {
+        file: facts.file,
+        site_byte: byte,
+        site_line: s.line,
+        name: s.parts.last().map(|(n, _)| n.clone()).unwrap_or_default(),
+        targets: found.iter().map(|k| names.decls[*k].id).collect(),
+        confidence,
+        bound: true,
+        exclusive: true,
+    };
     for s in &lean.sites {
         let (Some(scope), Some(&(_, byte))) =
             (lean.scopes.get(s.scope as usize), s.parts.first())
@@ -695,34 +811,61 @@ pub(crate) fn resolve_file(
             byte,
         };
         let owner = s.owner.map(|o| first + o as usize);
-        for (byte, found, how) in names.bind(s, &at, first, fanout_cap) {
-            let (confidence, uncertain) = match how {
-                How::Sure => (Confidence::High, None),
-                How::Candidates => (Confidence::Medium, Some(Uncertainty::Candidates)),
-                How::NameOnly if found.len() > 1 => {
-                    (Confidence::Medium, Some(Uncertainty::Candidates))
+        for (byte, found, how) in names.bind(s, &at, first, &about, fanout_cap) {
+            let edge = match how {
+                How::Sure => Some((Confidence::High, None)),
+                How::Candidates => {
+                    Some((Confidence::Medium, Some(Uncertainty::Candidates)))
                 }
-                How::NameOnly => (Confidence::Medium, Some(Uncertainty::NameOnly)),
+                How::NameOnly if found.len() > 1 => {
+                    Some((Confidence::Medium, Some(Uncertainty::Candidates)))
+                }
+                How::NameOnly => Some((Confidence::Medium, Some(Uncertainty::NameOnly))),
+                // One of them may be what runs: none is dead for want of an
+                // edge.
+                How::Refused | How::Other if found.len() <= fanout_cap => {
+                    out.top_level.push(live(&found, s, byte, Confidence::Low));
+                    None
+                }
+                How::Refused | How::Other => None,
             };
-            // A type written in a signature is mentioned, not used by the
-            // function; it is no dead code either.
-            let mention = s.how == LeanUse::Signature
-                && found
-                    .iter()
-                    .all(|k| names.decls[*k].facts.kind == LeanDeclKind::Type);
-            // A recursive type names itself.
-            let found: Vec<usize> = found
-                .into_iter()
-                .filter(|k| {
-                    Some(*k) != owner
-                        || names.decls[*k].facts.kind == LeanDeclKind::Value
-                        || names.decls[*k].facts.kind == LeanDeclKind::Local
-                })
-                .collect();
+            let Some((confidence, uncertain)) = edge else {
+                if how == How::Refused {
+                    let at = s.parts.iter().position(|(_, b)| *b == byte).unwrap_or(0);
+                    let receiver: Vec<&str> =
+                        s.parts[..at].iter().map(|(n, _)| n.as_str()).collect();
+                    out.unresolved.push(AuditUnresolvedCall::new(
+                        owner.map(|o| names.decls[o].id),
+                        facts.file,
+                        s.line,
+                        byte,
+                        s.parts[at].0.clone(),
+                        receiver.join("."),
+                        UnresolvedReason::CandidatesInOtherFiles {
+                            candidates: found.len() as u32,
+                        },
+                    ));
+                }
+                continue;
+            };
+            // A recursive type names itself, and its constructors name it.
+            let itself = |k: usize| {
+                let is_type = names.decls[k].facts.kind == LeanDeclKind::Type;
+                is_type
+                    && owner.is_some_and(|o| {
+                        let d = &names.decls[o];
+                        o == k
+                            || d.facts.kind == LeanDeclKind::Constructor
+                                && d.full
+                                    .rsplit_once('.')
+                                    .is_some_and(|(t, _)| t == names.decls[k].full)
+                    })
+            };
+            let found: Vec<usize> = found.into_iter().filter(|k| !itself(*k)).collect();
             if found.is_empty() {
                 continue;
             }
-            match owner.filter(|_| !mention) {
+            match owner {
                 // An attribute stands before the declaration it is on.
                 Some(o) => out.edges.extend(found.iter().map(|k| CallEdge {
                     src: names.decls[o].id,
@@ -739,16 +882,7 @@ pub(crate) fn resolve_file(
                     weight: 1,
                     uncertain,
                 })),
-                None => out.top_level.push(crate::factories::TopLevelBinding {
-                    file: facts.file,
-                    site_byte: byte,
-                    site_line: s.line,
-                    name: s.parts.last().map(|(n, _)| n.clone()).unwrap_or_default(),
-                    targets: found.iter().map(|k| names.decls[*k].id).collect(),
-                    confidence,
-                    bound: true,
-                    exclusive: true,
-                }),
+                None => out.top_level.push(live(&found, s, byte, confidence)),
             }
         }
     }

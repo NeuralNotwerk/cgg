@@ -115,7 +115,7 @@ pub const SCOPED_IMPORTS_NA: &[(&str, &str)] = &[
     ("hcl", "no import mechanism"),
     (
         "verilog",
-        "the plugin records no imports: `include is textual and a package `import` is not read",
+        "a package `import` is scoped by `cgg_resolve::verilog`, not as an import record (`verilog_calls`)",
     ),
     (
         "vhdl",

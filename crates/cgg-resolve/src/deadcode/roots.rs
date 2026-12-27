@@ -689,6 +689,7 @@ pub(crate) fn discover_with(
         })
         .collect();
     let r_run = crate::r_packages::run_from_outside(graph, facts);
+    let verilog_contracts = crate::verilog::outside_contracts(graph, facts);
     let haskell_classes: HashSet<&str> = facts
         .iter()
         .filter_map(|f| f.haskell.as_deref())
@@ -1339,7 +1340,10 @@ pub(crate) fn discover_with(
         }
 
         // Framework callbacks.
-        if let Some(a) = has_path_attr(&node.attributes, FRAMEWORK_ATTRS, None) {
+        // A Verilog `task` is a routine like any other, no marker.
+        if lang != "verilog"
+            && let Some(a) = has_path_attr(&node.attributes, FRAMEWORK_ATTRS, None)
+        {
             set.push(
                 graph,
                 *id,
@@ -1416,6 +1420,21 @@ pub(crate) fn discover_with(
                 RootKind::LifecycleCallback,
                 "haskell:external-contract",
                 format!("an instance of `{class}`, declared outside the tree"),
+                &mut seen,
+            );
+            continue;
+        }
+        // A method of a SystemVerilog class whose base is outside the tree
+        // (`uvm_test`): the base runs `build_phase`, `body`, `write`.
+        if let Some(base) = verilog_contracts.get(id) {
+            set.push(
+                graph,
+                *id,
+                RootKind::LifecycleCallback,
+                "verilog:external-contract",
+                format!(
+                    "a method of a class derived from `{base}`, declared outside the tree"
+                ),
                 &mut seen,
             );
             continue;
@@ -1504,6 +1523,21 @@ pub(crate) fn discover_with(
                         RootKind::TestEntry,
                         "hdl:testbench",
                         "a unit without ports, simulated as the top",
+                    )),
+                    cgg_core::HDL_INTERFACE_ATTR => Some((
+                        RootKind::LifecycleCallback,
+                        "verilog:interface",
+                        "elaborated with the design that names it",
+                    )),
+                    cgg_core::DPI_EXPORT_ATTR => Some((
+                        RootKind::LifecycleCallback,
+                        "verilog:dpi-export",
+                        "exported to C",
+                    )),
+                    cgg_core::RANDOMIZE_HOOK_ATTR => Some((
+                        RootKind::LifecycleCallback,
+                        "verilog:randomize",
+                        "run by `randomize()`",
                     )),
                     _ => None,
                 })
