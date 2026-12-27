@@ -77,6 +77,33 @@ impl LanguagePlugin for AsyncApiPlugin {
             &mut facts,
         );
 
+        // `#/channels/c/messages/m`, by which an operation names a message,
+        // is a `$ref` to the message in turn.
+        for section in [&["channels"][..], &["components", "channels"][..]] {
+            let channels = structured::get(top, section, source)
+                .map(|c| structured::mapping_entries(c, source))
+                .unwrap_or_default();
+            for (channel, value) in channels {
+                let messages = structured::get(value, &["messages"], source)
+                    .map(|m| structured::mapping_entries(m, source))
+                    .unwrap_or_default();
+                for (message, value) in messages {
+                    let Some(to) = structured::get(value, &["$ref"], source) else {
+                        continue;
+                    };
+                    let at: Vec<&str> = section
+                        .iter()
+                        .copied()
+                        .chain([channel.as_str(), "messages", message.as_str()])
+                        .collect();
+                    facts.idl.get_or_insert_default().links.push((
+                        structured::pointer(&at),
+                        structured::scalar_text(to, source),
+                    ));
+                }
+            }
+        }
+
         structured::collect_refs(root, source, &mut facts);
         facts
     }

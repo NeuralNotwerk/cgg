@@ -13,6 +13,9 @@ pub struct IdlFacts {
     pub names: Vec<IdlName>,
     pub refs: Vec<IdlRef>,
     pub imports: Vec<IdlImport>,
+    /// JSON pointers whose value is itself a `$ref` in something that is no
+    /// definition (AsyncAPI: a channel's message), and what that names.
+    pub links: Vec<(String, String)>,
 }
 
 /// A definition's name: `pkg.Outer.Inner` (Protobuf), `ns#Shape` (Smithy),

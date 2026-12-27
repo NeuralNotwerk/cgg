@@ -343,9 +343,92 @@ fn normalized(path: &Path) -> PathBuf {
     out
 }
 
-/// The `$ref`s of the OpenAPI and AsyncAPI documents: a file, relative to
-/// the one it is written in, and a JSON pointer into it. A pointer to
-/// something inside a definition names that definition.
+/// How many `$ref`s in a row are followed.
+const MAX_LINKS: usize = 8;
+
+/// The OpenAPI and AsyncAPI documents of the tree.
+struct Documents<'a> {
+    facts: &'a [FileFacts],
+    by_path: HashMap<PathBuf, usize>,
+    by_file_name: HashMap<&'a std::ffi::OsStr, Vec<usize>>,
+    /// The definition at a pointer.
+    names: HashMap<(usize, &'a str), u32>,
+    links: HashMap<(usize, &'a str), &'a str>,
+}
+
+impl<'a> Documents<'a> {
+    /// The definition the pointer `written` in file `fi` names: a file,
+    /// relative to that one, and a JSON pointer into it. A pointer to
+    /// something inside a definition names that definition; `whole` is
+    /// whether it names all of it. Where nothing is at the path written, the
+    /// nearest document of that file name that has the pointer is a guess.
+    fn follow(&self, fi: usize, written: &str) -> Option<Named> {
+        let (mut fi, mut written) = (fi, written);
+        let mut guess = false;
+        for _ in 0..MAX_LINKS {
+            let (file, pointer) = written.split_once('#').unwrap_or((written, ""));
+            let pointer = percent_decoded(pointer);
+            let mut target = fi;
+            if !file.is_empty() {
+                if file.contains("://") {
+                    return None;
+                }
+                let file = percent_decoded(file);
+                let from = &self.facts[fi].path;
+                let path =
+                    normalized(&from.parent().unwrap_or(Path::new("")).join(&file));
+                target = match self.by_path.get(&path) {
+                    Some(&t) => t,
+                    None => {
+                        guess = true;
+                        let named = Path::new(&file)
+                            .file_name()
+                            .and_then(|n| self.by_file_name.get(n))?;
+                        let has = |t: &&usize| self.at(**t, &pointer).is_some();
+                        let near = |t: &&usize| shared(from, &self.facts[**t].path);
+                        let best = named.iter().filter(has).map(|t| near(&t)).max()?;
+                        let mut nearest =
+                            named.iter().filter(has).filter(|t| near(t) == best);
+                        match (nearest.next(), nearest.next()) {
+                            (Some(t), None) => *t,
+                            _ => return None,
+                        }
+                    }
+                };
+            }
+            if let Some(next) = self.links.get(&(target, pointer.as_str())) {
+                (fi, written) = (target, next);
+                continue;
+            }
+            return self.at(target, &pointer).map(|(start, whole)| Named {
+                def: (target, start),
+                whole,
+                guess,
+            });
+        }
+        None
+    }
+
+    fn at(&self, fi: usize, pointer: &str) -> Option<(u32, bool)> {
+        let mut at = pointer;
+        while !at.is_empty() {
+            if let Some(start) = self.names.get(&(fi, at)) {
+                return Some((*start, at.len() == pointer.len()));
+            }
+            at = at.rsplit_once('/').map_or("", |(outer, _)| outer);
+        }
+        None
+    }
+}
+
+/// What a `$ref` names.
+struct Named {
+    def: Def,
+    whole: bool,
+    guess: bool,
+}
+
+/// The `$ref`s of the OpenAPI and AsyncAPI documents.
 fn pointers(
     facts: &[FileFacts],
     ids: &[FileId],
@@ -354,15 +437,26 @@ fn pointers(
     let documents: Vec<usize> = (0..facts.len())
         .filter(|&i| matches!(facts[i].language.as_str(), "openapi" | "asyncapi"))
         .collect();
-    let by_path: HashMap<PathBuf, usize> = documents
-        .iter()
-        .map(|&i| (normalized(&facts[i].path), i))
-        .collect();
-    let mut names: HashMap<(usize, &str), u32> = HashMap::new();
+    let mut docs = Documents {
+        facts,
+        by_path: HashMap::new(),
+        by_file_name: HashMap::new(),
+        names: HashMap::new(),
+        links: HashMap::new(),
+    };
     let mut ends: HashMap<Def, u32> = HashMap::new();
     for &fi in &documents {
-        for n in facts[fi].idl.iter().flat_map(|i| &i.names) {
-            names.insert((fi, n.name.as_str()), n.start_byte);
+        docs.by_path.insert(normalized(&facts[fi].path), fi);
+        if let Some(n) = facts[fi].path.file_name() {
+            docs.by_file_name.entry(n).or_default().push(fi);
+        }
+        if let Some(idl) = &facts[fi].idl {
+            for n in &idl.names {
+                docs.names.insert((fi, n.name.as_str()), n.start_byte);
+            }
+            for (at, to) in &idl.links {
+                docs.links.insert((fi, at.as_str()), to.as_str());
+            }
         }
         for d in &facts[fi].definitions {
             ends.insert((fi, d.start_byte), d.end_byte);
@@ -370,35 +464,18 @@ fn pointers(
     }
     for &fi in &documents {
         for r in facts[fi].idl.iter().flat_map(|i| &i.refs) {
-            let (file, pointer) = r.written.split_once('#').unwrap_or((&r.written, ""));
-            let target = if file.is_empty() {
-                Some(fi)
-            } else {
-                let dir = facts[fi].path.parent().unwrap_or(Path::new(""));
-                by_path
-                    .get(&normalized(&dir.join(percent_decoded(file))))
-                    .copied()
-            };
-            let pointer = percent_decoded(pointer);
-            let mut at = pointer.as_str();
-            let mut found = None;
-            while let (Some(t), false) = (target, at.is_empty()) {
-                found = names.get(&(t, at)).map(|s| (t, *s));
-                if found.is_some() {
-                    break;
-                }
-                at = at.rsplit_once('/').map_or("", |(outer, _)| outer);
-            }
-            // A pointer to a part of the definition it is written in.
             let site = facts[fi].references.get(r.at).map_or(0, |r| r.site_byte);
-            let part_of_own = at.len() < pointer.len()
-                && found.is_some_and(|(t, start)| {
-                    t == fi
-                        && start <= site
-                        && ends.get(&(t, start)).is_some_and(|e| site < *e)
-                });
-            let defs = found.filter(|_| !part_of_own).into_iter().collect();
-            answers.push((fi, r.at, call(ids, &r.written, defs, false)));
+            // A pointer to a part of the definition it is written in is no
+            // reference to that definition.
+            let found = docs.follow(fi, &r.written).filter(|n| {
+                n.whole
+                    || n.def.0 != fi
+                    || n.def.1 > site
+                    || ends.get(&n.def).is_none_or(|e| *e <= site)
+            });
+            let guess = found.as_ref().is_some_and(|n| n.guess);
+            let defs = found.into_iter().map(|n| n.def).collect();
+            answers.push((fi, r.at, call(ids, &r.written, defs, guess)));
         }
     }
 }

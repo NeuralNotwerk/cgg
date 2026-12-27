@@ -50,6 +50,9 @@ pub struct QlClass {
     pub bases: Vec<String>,
     pub alias: bool,
     pub private: bool,
+    /// The span of its declaration.
+    pub start_byte: u32,
+    pub end_byte: u32,
 }
 
 /// A predicate, by the definition's start byte.

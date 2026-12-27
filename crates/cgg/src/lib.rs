@@ -1717,6 +1717,11 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             );
         });
     }
+    {
+        // Once each `x.p()` receiver is its declared type.
+        let _s = cgg_core::profile::span("resolve::ql-modules");
+        cgg_resolve::ql_modules::settle(&mut all_facts);
+    }
     cgg_resolve::member_types::settle_value_chains(
         &graph,
         &mut all_facts,
