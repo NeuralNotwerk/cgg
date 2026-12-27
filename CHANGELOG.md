@@ -28,7 +28,8 @@ C (see Compatibility).
   files. Still reached: a member that a base of its class declares, or whose
   base is outside the tree; anything, from a template in a header; and a
   `static` function through a struct field of its name (`ops->close(f)`), in
-  C++ only one that its own file stores (`{ .close = close }`).
+  C++ only one that its own file stores (`{ .close = close }`); and, as before,
+  a `static` function whose prototype the caller's file declares or includes.
 - **Of several copies of a C++ class or function, a call reaches the one its
   file includes.** One `struct dev` per backend, or a header kept in several
   directories, gave a `medium` edge to every copy; the edge is now one, and

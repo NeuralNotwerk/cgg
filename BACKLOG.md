@@ -76,7 +76,7 @@ output, P1 or P2. New framework rows, new readers and other features wait.
 | 0.22.11 | CMake, Nix, Starlark (done) |
 | 0.22.12 | Fortran, VHDL, Apex (done) |
 | 0.22.13 | C and C++ calls into another library, foreign functions and symbols looked up by name, fields that hold functions in C#, Dart, Swift and Groovy, two missing notes (done) |
-| 0.22.14 | Verilog, HCL, Lean; members that hold functions in C++ and Scala |
+| 0.22.14 | Verilog, HCL, Lean; members that hold functions in C++ and Scala; a C prototype bound to another file's `static` function |
 | later | the other T3 and T4 languages, two or three at a time |
 
 A shared-code fix that also corrects another language ships with it. An
@@ -1536,6 +1536,12 @@ Left for later releases:
   macros a build defines, so the edge stays `medium`/`preprocessor`, as does
   one to each `#if` branch's definition of a macro or function. A logging
   macro of five branches makes five edges per call.
+- **A prototype binds another file's `static` function at `high` (C, C++).**
+  With `int helper(void);` in `b.c`, or in a header it includes, and
+  `static int helper(void)` in `a.c` as the only definition, a call in `b.c`
+  gets a `high` edge to it. The linker never makes that link: the function is
+  in a library or assembly the run does not hold. Without the prototype there
+  is no edge. In 0.22.12 and 0.22.13 alike.
 - **C sources joined only by a generated file.** kconfig's `zconf.y` includes
   `symbol.c` and `menu.c`, and yacc turns it into the file that is compiled,
   so `menu.c` calls `static` functions of `symbol.c` (`prop_add_env`,
