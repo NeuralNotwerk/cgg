@@ -516,9 +516,10 @@ fn a_prototype_alone_is_not_a_static_functions() {
     }
 }
 
-/// Nor is one of a namespace, or one whose file includes the prototype.
+/// Nor is one of a namespace. One whose own file includes the prototype is
+/// `static` in some builds only, and another file reaches it.
 #[test]
-fn a_static_function_of_a_namespace_or_beside_the_header_is_its_files() {
+fn a_static_function_of_a_namespace_and_one_a_header_declares() {
     assert_eq!(
         edges(&[
             (
@@ -537,14 +538,14 @@ fn a_static_function_of_a_namespace_or_beside_the_header_is_its_files() {
             ("k.h", "int probe(int a);\n"),
             (
                 "a.c",
-                "#include \"k.h\"\nstatic int probe(int a) { return a; }\nint s(void) { return probe(1); }\n",
+                "#include \"k.h\"\n#ifndef TEST\nstatic\n#endif\nint probe(int a) { return a; }\nint s(void) { return probe(1); }\n",
             ),
             (
                 "b.c",
                 "#include \"k.h\"\nint t(void) { return probe(1); }\n"
             ),
         ]),
-        ["s:3 -> probe@a.c high", "t:2 -> probe@k.h high"]
+        ["s:6 -> probe@a.c high", "t:2 -> probe@a.c high"]
     );
 }
 

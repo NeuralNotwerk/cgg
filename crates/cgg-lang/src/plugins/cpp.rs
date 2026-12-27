@@ -2573,16 +2573,15 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
             if def.qualified_name.contains("(anonymous)") {
                 hits.retain(|b| b.file == file_idx);
             }
-            // A header declares one `static` as well, or means another.
-            let says = says_static(&def.signature_hint);
+            // A header that the body's own file includes declares it for
+            // others: the `static` is one build's (`#ifndef TEST`).
             hits.retain(|b| {
-                !b.private
-                    || b.file == file_idx
-                    || says && units.reaches(b.file, file_idx)
+                !b.private || b.file == file_idx || units.reaches(b.file, file_idx)
             });
             // Nor is a `static` prototype of a source file one of a
             // function of another.
-            if says && units.is_unit(file_idx) && is_free(def) {
+            if units.is_unit(file_idx) && is_free(def) && says_static(&def.signature_hint)
+            {
                 hits.retain(|b| b.file == file_idx || units.reaches(file_idx, b.file));
             }
             // C has no overloads: a body of the name in this very file is
