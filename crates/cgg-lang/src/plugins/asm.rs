@@ -1491,6 +1491,23 @@ impl AsmReader<'_> {
         }
         let operands = split_operands(ops);
         let mut values: Vec<String> = Vec::new();
+        // `movl $(V2P(table)), %eax` names the C macro `V2P`; `%lo(x)` is an
+        // operator, `x(%rip)` and `x(t0)` are addresses.
+        for (i, _) in ops.match_indices('(') {
+            let start = ops[..i]
+                .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .map_or(0, |at| at + 1);
+            let word = &ops[start..i];
+            let inside = ops[i + 1..].split([')', ',']).next().unwrap_or("").trim();
+            if is_symbol_name(word)
+                && !is_register(word)
+                && !ops[..start].ends_with(['%', '.', ':'])
+                && !inside.starts_with('%')
+                && !is_register(inside)
+            {
+                values.push(word.to_string());
+            }
+        }
         if is_address_mnemonic(head) || is_data_directive(head) {
             for op in &operands {
                 if let Some(sym) =
@@ -1860,6 +1877,18 @@ mod tests {
             calls(&f),
             vec!["a1x", "b1x", "c1x", "d1x", "e1x", "f1x", "g1x", "f7"]
         );
+    }
+
+    #[test]
+    fn a_c_macro_in_an_operand_is_a_value() {
+        let f = extract_refs("f:\n\tmovl $(V2P(tbl)), %eax\n\tmovl 4(%esp), %eax\n");
+        let m: Vec<&str> = f
+            .references
+            .iter()
+            .filter(|r| r.value_ref)
+            .map(|r| r.name.as_str())
+            .collect();
+        assert_eq!(m, vec!["V2P"]);
     }
 
     #[test]
