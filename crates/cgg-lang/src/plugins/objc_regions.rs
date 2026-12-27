@@ -250,8 +250,8 @@ pub(super) fn merge_cpp(
             let sig = &d.signature_hint;
             named(d, r, sig.find('(').unwrap_or(sig.len()))
         };
-        !lost.iter().any(|d| named(d, r, d.signature_hint.len()))
-            && !(i > 0 && head(&found[i - 1]))
+        let in_head = i > 0 && head(&found[i - 1]);
+        !in_head && !lost.iter().any(|d| named(d, r, d.signature_hint.len()))
     });
     facts.definitions.extend(found);
     facts.definitions.extend(lost);
