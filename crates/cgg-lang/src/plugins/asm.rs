@@ -1451,11 +1451,10 @@ impl AsmReader<'_> {
                     // `call *f@GOTPCREL(%rip)` calls `f` through its slot.
                     if let Some((before, _)) = op.split_once("@GOTPCREL") {
                         let at = before
-                            .rfind(|c: char| {
-                                !(c.is_ascii_alphanumeric()
-                                    || matches!(c, '_' | '.' | '$'))
+                            .trim_end_matches(|c: char| {
+                                c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$')
                             })
-                            .map_or(0, |i| i + 1);
+                            .len();
                         return operand_symbol(&before[at..], false);
                     }
                     // `call *%rax` / `jmp *table(,%rax,8)` is indirect.
@@ -1495,8 +1494,8 @@ impl AsmReader<'_> {
         // operator, `x(%rip)` and `x(t0)` are addresses.
         for (i, _) in ops.match_indices('(') {
             let start = ops[..i]
-                .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                .map_or(0, |at| at + 1);
+                .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                .len();
             let word = &ops[start..i];
             let inside = ops[i + 1..].split([')', ',']).next().unwrap_or("").trim();
             if is_symbol_name(word)
@@ -1889,6 +1888,18 @@ mod tests {
             .map(|r| r.name.as_str())
             .collect();
         assert_eq!(m, vec!["V2P"]);
+    }
+
+    #[test]
+    fn multi_byte_text_is_read_whole() {
+        // Go's middle dot, with and without the dead-code value sites.
+        let src = "TEXT ·F(SB), NOSPLIT, $0\n\tCALL ·g(SB)\n\tMOVQ ·t(SB), AX\n";
+        assert!(extract(src).definitions.is_empty());
+        assert!(extract_refs(src).definitions.is_empty());
+        let f = extract_refs(
+            "f:\n\tcall *é@GOTPCREL(%rip)\n\tmov é(x), é·m(y) # é\n\tcall g\n",
+        );
+        assert!(f.references.iter().any(|r| r.name == "g"));
     }
 
     #[test]
