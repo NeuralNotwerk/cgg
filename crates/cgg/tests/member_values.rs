@@ -429,6 +429,10 @@ object Top {
   class D { val go = () => () ; def r() = { import Top.go ; go() } }
   class E extends Lib { def r() = go() }
   class F { def go(): Unit = {} ; def r() = go() }
+  trait Has { val go: () => Unit }
+  def g() = new Has(go()) { val go = () => () }
+  trait Many { def go[A](a: A): Unit = {} }
+  class H(go: Seq[Int]) extends Many { def r() = go(1) ; def s() = go.size }
 }
 ",
         )],
@@ -439,6 +443,8 @@ object Top {
             "Top::D::r -> Top::go high",
             "Top::E::r -> Top::go high",
             "Top::F::r -> Top::F::go high",
+            "Top::H::r -> Top::Many::go high",
+            "Top::g -> Top::go high",
         ],
     );
 }

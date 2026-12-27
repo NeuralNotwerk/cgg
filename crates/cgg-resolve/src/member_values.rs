@@ -79,6 +79,8 @@ struct Types<'a> {
     by_stem: HashMap<&'a str, Vec<String>>,
     /// Path -> the methods it declares, of those some value is named like.
     methods: HashMap<String, HashSet<&'a str>>,
+    /// Scala: path and name of those of them that take arguments.
+    taking: HashSet<(String, &'a str)>,
     /// The types that declare each of those methods.
     declaring: HashMap<&'a str, Vec<String>>,
     /// C#: the names of the tree's delegates and of its other types.
@@ -91,6 +93,33 @@ fn path(f: &FileFacts, owner: &str) -> String {
         "csharp" => crate::cs_types::type_path(f, owner),
         _ => owner.to_string(),
     }
+}
+
+/// Whether the Scala method `d` has a parameter list a call writes out.
+fn takes_arguments(d: &DefRecord) -> bool {
+    let after = |s: &str, name: &str| {
+        let at = s.find(&format!("def {name}"))? + 4 + name.len();
+        let rest = s[at..].trim_start();
+        let rest = match rest.strip_prefix('[') {
+            Some(types) => {
+                let mut depth = 1;
+                let end = types.find(|c| {
+                    depth += match c {
+                        '[' => 1,
+                        ']' => -1,
+                        _ => 0,
+                    };
+                    depth == 0
+                })?;
+                types[end + 1..].trim_start()
+            }
+            None => rest,
+        };
+        rest.strip_prefix('(').map(|p| p.trim_start().to_string())
+    };
+    after(&d.signature_hint, &d.simple_name).is_some_and(|p| {
+        !p.starts_with(')') && !p.starts_with("implicit ") && !p.starts_with("using ")
+    })
 }
 
 /// The path of the type `d` is a member of.
@@ -165,6 +194,7 @@ impl<'a> Types<'a> {
             scopes: HashMap::new(),
             by_stem: HashMap::new(),
             methods: HashMap::new(),
+            taking: HashSet::new(),
             declaring: HashMap::new(),
             delegates: HashSet::new(),
         };
@@ -199,6 +229,9 @@ impl<'a> Types<'a> {
                     && let Some(path) = owner_of(f, d)
                 {
                     let name = d.simple_name.as_str();
+                    if lang == "scala" && takes_arguments(d) {
+                        t.taking.insert((path.clone(), name));
+                    }
                     if t.methods.entry(path.clone()).or_default().insert(name) {
                         t.declaring.entry(name).or_default().push(path);
                     }
@@ -298,11 +331,47 @@ impl<'a> Types<'a> {
             } else {
                 self.nearest(fi, f, s, &r.name)
             };
+            // Scala: a value and a method that takes arguments are overloads.
+            if scala
+                && !r.paren_less
+                && nearest == Some(Nearest::Value)
+                && self.lends_method(fi, f, s, &r.name)
+            {
+                return false;
+            }
             if let Some(n) = nearest {
                 return n == Nearest::Value
                     && (matches!(f.language.as_str(), "csharp" | "scala")
                         || !self.overridden(&path(f, &s.owner), &r.name));
             }
+        }
+        false
+    }
+
+    /// Whether `s` or a base of it has a method `name` taking arguments.
+    fn lends_method(
+        &self,
+        fi: usize,
+        f: &FileFacts,
+        s: &MemberScope,
+        name: &str,
+    ) -> bool {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut frontier = vec![path(f, &s.owner)];
+        for _ in 0..DEPTH {
+            let mut next = Vec::new();
+            for p in frontier {
+                if !seen.insert(p.clone()) {
+                    continue;
+                }
+                for (i, b) in self.bodies(&p, fi, &f.language) {
+                    next.extend(b.bases.iter().filter_map(|b| self.base(i, &p, b)));
+                }
+                if self.taking.contains(&(p, name)) {
+                    return true;
+                }
+            }
+            frontier = next;
         }
         false
     }

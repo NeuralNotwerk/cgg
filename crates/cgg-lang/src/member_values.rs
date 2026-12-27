@@ -1,7 +1,7 @@
 //! The values the body of a type declares: C#, Dart, Swift, Groovy, Scala
-//! and C++ fields and properties, which a bare call may run instead of a function
-//! of the name declared further out
-//! ([`cgg_core::FileFacts::member_scopes`]).
+//! and C++ fields and properties, which a bare call may run instead of a
+//! function of the name declared further out
+//! [`cgg_core::FileFacts::member_scopes`]).
 
 use cgg_core::facts::{MemberScope, MemberValue};
 use cgg_core::{FileFacts, ViewRef};
@@ -64,7 +64,11 @@ pub(crate) fn record(
                 .child_by_field_name("declaration_kind")
                 .is_some_and(|k| k.kind() == "extension"),
         owner,
-        start_byte: node.start_byte() as u32,
+        // The arguments of `new T(a) { … }` are written outside its body.
+        start_byte: body
+            .filter(|_| node.kind() == "instance_expression")
+            .unwrap_or(node)
+            .start_byte() as u32,
         end_byte: node.end_byte() as u32,
         bases: bases.to_vec(),
         values: out.found,
