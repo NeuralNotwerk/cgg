@@ -1406,7 +1406,7 @@ impl Reader<'_, '_> {
             let own = self.define(
                 under(&ns, &joined(&parts)),
                 DefVariant::FreeFunction,
-                if k == i + 1 { (i, end) } else { (k, next) },
+                (if k == i + 1 { i } else { k }, end),
                 signature,
                 &pre,
                 decl,

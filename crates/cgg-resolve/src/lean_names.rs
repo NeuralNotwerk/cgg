@@ -40,6 +40,7 @@ struct Decl<'a> {
     file: FileId,
     path: &'a Path,
     start: u32,
+    line: u32,
     full: &'a str,
     private: bool,
     protected: bool,
@@ -146,6 +147,7 @@ impl<'a> LeanNames<'a> {
                     file: f.file,
                     path: &f.path,
                     start: d.start_byte,
+                    line: d.start_line,
                     full: &d.qualified_name,
                     private: d.visibility == "private",
                     protected: d.visibility == "protected",
@@ -712,7 +714,7 @@ pub(crate) fn resolve_file(
                 Some(o) => out.edges.extend(found.iter().map(|k| CallEdge {
                     src: names.decls[o].id,
                     dst: names.decls[*k].id,
-                    site_line: s.line,
+                    site_line: s.line.max(names.decls[o].line),
                     site_byte: byte.max(names.decls[o].start),
                     confidence,
                     via: if s.how == LeanUse::Attribute {
