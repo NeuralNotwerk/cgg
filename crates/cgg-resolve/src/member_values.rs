@@ -389,34 +389,40 @@ impl<'a> Types<'a> {
         r: &RefRecord,
     ) -> Option<Lent> {
         let mut declared: Option<&Vec<Placed>> = None;
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut frontier = vec![path(f, &s.owner)];
+        let mut seen: HashSet<(String, bool)> = HashSet::new();
+        // `sure` is false at and past a type that may be one of several types.
+        let mut frontier = vec![(path(f, &s.owner), true)];
         for _ in 0..DEPTH {
             let mut next = Vec::new();
-            for p in frontier {
-                if !seen.insert(p.clone()) {
+            for (p, sure) in frontier {
+                if !seen.insert((p.clone(), sure)) {
                     continue;
                 }
-                for (i, b) in self.bodies(&p, fi, &f.language) {
+                // Types of several files share the path.
+                let mut bodies = self.bodies(&p, fi, &f.language);
+                let sure = sure && !bodies.is_empty();
+                if bodies.is_empty() {
+                    bodies = self.scopes.get(&p).cloned().unwrap_or_default();
+                }
+                for (i, b) in bodies {
                     for b in &b.bases {
-                        let Some(base) = self.base(i, &p, b) else {
-                            // One of several types, any of which may declare it.
-                            let named = self.by_stem.get(type_stem(b)).into_iter();
-                            if named.flatten().any(|p| {
-                                self.bodyless.contains_key(&(p.clone(), r.name.as_str()))
-                            }) {
-                                return Some(Lent::Overload);
-                            }
-                            continue;
-                        };
-                        next.push(base);
+                        if let Some(base) = self.base(i, &p, b) {
+                            next.push((base, sure));
+                        } else if let Some(any) = self.by_stem.get(type_stem(b)) {
+                            next.extend(any.iter().map(|p| (p.clone(), false)));
+                        }
                     }
                 }
                 let at = (p, r.name.as_str());
                 if !r.paren_less && self.taking.contains(&at) {
                     return Some(Lent::Overload);
                 }
-                declared = declared.or_else(|| self.bodyless.get(&at));
+                if let Some(d) = self.bodyless.get(&at) {
+                    if !sure || d.len() > 1 {
+                        return Some(Lent::Overload);
+                    }
+                    declared = declared.or(Some(d));
+                }
             }
             frontier = next;
         }

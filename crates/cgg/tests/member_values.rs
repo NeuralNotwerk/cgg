@@ -558,3 +558,26 @@ class C(val client: Int, override val full: Int) extends Base with Has[Int] {
         &["C::r -> Has::client high"],
     );
 }
+
+/// `Mid` is one of two types, so what the class inherits is not known.
+#[test]
+fn a_scala_value_past_a_base_of_several_types_keeps_the_declaration() {
+    assert_edges(
+        &[
+            ("t.scala", "package t\ntrait Tree { def children: Int }\n"),
+            (
+                "m.scala",
+                "package m\nimport t.Tree\ntrait Mid extends Tree\n",
+            ),
+            ("n.scala", "package n\ntrait Mid\n"),
+            (
+                "c.scala",
+                "package c
+import m._
+class C(val children: Int) extends Mid { def r() = children }
+",
+            ),
+        ],
+        &["C::r -> Tree::children high"],
+    );
+}
