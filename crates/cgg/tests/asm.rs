@@ -127,3 +127,31 @@ fn members_and_local_labels_are_no_symbols() {
         ]
     );
 }
+
+/// Two lookups per call read every definition of the file: 30,000 labels took
+/// minutes in a debug build.
+#[test]
+fn many_labels_and_calls_link_in_linear_time() {
+    let tmp = TempDir::new().unwrap();
+    let t = tmp.path().join("tree");
+    const N: usize = 30_000;
+    let mut a = String::from("#define A(x) call x\n");
+    for i in 0..N {
+        match i % 3 {
+            0 => a += &format!("f{i}: call f{}\n", i / 2),
+            1 => a += &format!("f{i}: A(g{i})\n"),
+            _ => a += &format!("f{i}: call c{}\n", i % 100),
+        }
+    }
+    write(&t, "a.S", &a);
+    let c: String = (0..100)
+        .map(|i| format!("void c{i}(void) {{}}\n"))
+        .collect();
+    write(&t, "c.c", &c);
+    let start = std::time::Instant::now();
+    let found = edges(&t);
+    let took = start.elapsed();
+    assert!(found.contains(&"a.S:f6 -> a.S:f3 high".to_string()));
+    assert!(found.contains(&"a.S:f5 -> c.c:c5 medium".to_string()));
+    assert!(took.as_secs() < 60, "{took:?}");
+}

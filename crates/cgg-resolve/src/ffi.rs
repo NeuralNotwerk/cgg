@@ -393,7 +393,7 @@ fn symbol_uses<'a>(
                 .get(&f.file)
                 .into_iter()
                 .flatten()
-                .map(|&c| (c.start_byte, c))
+                .map(|s| (s.node.start_byte, s.node))
                 .collect();
             for d in &f.foreign_decls {
                 let Some(c) = at.get(&d.start_byte) else {
@@ -1761,39 +1761,58 @@ fn is_kivy_app_base(b: &str) -> bool {
 /// reference: on Zig's compiler (361k callables) that was 16 s of one
 /// thread, a third of the run. The per-file list keeps the graph's order,
 /// so the tie-break (the first of the smallest spans) is unchanged.
+///
+/// Each list is sorted by start byte, with a callable's place in the graph's
+/// order and the greatest end byte up to it.
 struct CallablesByFile<'g> {
     graph: &'g Graph,
-    by_file: HashMap<cgg_core::FileId, Vec<&'g cgg_core::graph::CallableNode>>,
+    by_file: HashMap<cgg_core::FileId, Vec<FileSpan<'g>>>,
+}
+
+struct FileSpan<'g> {
+    node: &'g cgg_core::graph::CallableNode,
+    place: usize,
+    reach: u32,
 }
 
 impl<'g> CallablesByFile<'g> {
     fn new(graph: &'g Graph) -> Self {
-        let mut by_file: HashMap<cgg_core::FileId, Vec<&cgg_core::graph::CallableNode>> =
-            HashMap::new();
-        for c in graph.callables.values() {
-            by_file.entry(c.file).or_default().push(c);
+        let mut by_file: HashMap<cgg_core::FileId, Vec<FileSpan>> = HashMap::new();
+        for (place, node) in graph.callables.values().enumerate() {
+            by_file.entry(node.file).or_default().push(FileSpan {
+                node,
+                place,
+                reach: 0,
+            });
+        }
+        for spans in by_file.values_mut() {
+            spans.sort_by_key(|s| s.node.start_byte);
+            let mut reach = 0;
+            for s in spans {
+                reach = reach.max(s.node.end_byte);
+                s.reach = reach;
+            }
         }
         Self { graph, by_file }
     }
 }
 
+/// The smallest callable of the file that holds `byte`, its end included; of
+/// equal ones the first in the graph.
 fn enclosing_callable(
     idx: &CallablesByFile<'_>,
     f: &FileFacts,
     byte: u32,
 ) -> Option<CallableId> {
-    let mut best: Option<(&cgg_core::graph::CallableNode, u32)> = None;
-    for &c in idx.by_file.get(&f.file)?.iter() {
-        if c.start_byte > byte || c.end_byte < byte {
-            continue;
-        }
-        let span = c.end_byte.saturating_sub(c.start_byte);
-        match best {
-            Some((_, sp)) if sp <= span => {}
-            _ => best = Some((c, span)),
-        }
-    }
-    best.map(|(c, _)| c.id)
+    let spans = idx.by_file.get(&f.file)?;
+    let started = spans.partition_point(|s| s.node.start_byte <= byte);
+    spans[..started]
+        .iter()
+        .rev()
+        .take_while(|s| s.reach >= byte)
+        .filter(|s| s.node.end_byte >= byte)
+        .min_by_key(|s| (s.node.end_byte - s.node.start_byte, s.place))
+        .map(|s| s.node.id)
 }
 
 /// Which side of an FFI boundary a symbol sits on.
@@ -2180,6 +2199,46 @@ mod tests {
         let out = link_ffi(&g, &[facts], 5);
         let dsts: Vec<u64> = out.edges.iter().map(|e| e.dst.as_u64()).collect();
         assert_eq!(dsts, vec![1, 3], "{:?}", out.edges);
+    }
+
+    /// The indexed lookup answers as a scan of every callable does, for
+    /// nested, overlapping, equal and empty spans.
+    #[test]
+    fn enclosing_callable_agrees_with_a_scan() {
+        let mut g = mk_graph();
+        g.callables.clear();
+        let mut x = 7u32;
+        let mut next = |n: u32| {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (x >> 8) % n
+        };
+        for id in 0..300u32 {
+            let start = next(400);
+            g.add_callable(CallableNode {
+                id: CallableId::new(id),
+                file: FileId::new(id % 2),
+                start_byte: start,
+                end_byte: start + next(if id % 9 == 0 { 300 } else { 12 }),
+                ..Default::default()
+            });
+        }
+        let idx = CallablesByFile::new(&g);
+        for file in 0..2 {
+            let f = FileFacts::new(FileId::new(file), PathBuf::from("a.s"), "asm");
+            for byte in 0..720 {
+                let mut best: Option<(&CallableNode, u32)> = None;
+                for c in g.callables.values().filter(|c| c.file == f.file) {
+                    if c.start_byte > byte || c.end_byte < byte {
+                        continue;
+                    }
+                    let span = c.end_byte - c.start_byte;
+                    if best.is_none_or(|(_, b)| span < b) {
+                        best = Some((c, span));
+                    }
+                }
+                assert_eq!(enclosing_callable(&idx, &f, byte), best.map(|b| b.0.id));
+            }
+        }
     }
 
     #[test]

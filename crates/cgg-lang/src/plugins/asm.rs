@@ -143,7 +143,7 @@ fn is_symbol_list(source: &[u8]) -> bool {
         )
     };
     // `#define WEAK64 .weak`
-    let mut directives: Vec<&str> = Vec::new();
+    let mut directives: std::collections::HashSet<&str> = Default::default();
     let mut labels = false;
     for line in text.lines() {
         let line = line.trim();
@@ -168,7 +168,7 @@ fn is_symbol_list(source: &[u8]) -> bool {
                         && emits_nothing(d)
                         && words.next().is_none()
                     {
-                        directives.push(name);
+                        directives.insert(name);
                     }
                 }
                 "if" | "ifdef" | "ifndef" | "elif" | "else" | "endif" | "undef" => {}
@@ -176,7 +176,7 @@ fn is_symbol_list(source: &[u8]) -> bool {
             }
             continue;
         }
-        if !emits_nothing(first) && !directives.contains(&first) {
+        if !emits_nothing(first) && !directives.contains(first) {
             return false;
         }
         // `.globl f; f: ret` puts several statements on the line.
@@ -497,13 +497,15 @@ fn operand_symbol(op: &str, immediate: bool) -> Option<&str> {
     }
     // Intel size and distance keywords: `call qword [rel f]`, `jmp near f`.
     loop {
-        let lower = s.to_ascii_lowercase();
         let Some(kw) = [
             "qword ", "dword ", "word ", "byte ", "tword ", "ptr ", "near ", "far ",
             "short ",
         ]
         .into_iter()
-        .find(|kw| lower.starts_with(kw)) else {
+        .find(|kw| {
+            s.get(..kw.len())
+                .is_some_and(|w| w.eq_ignore_ascii_case(kw))
+        }) else {
             break;
         };
         s = s[kw.len()..].trim_start();
@@ -647,6 +649,8 @@ fn blank_comments(path: &Path, source: &[u8]) -> Vec<u8> {
             .map_or(n, |p| from + p)
     };
     let mut i = 0;
+    // The end of the line `i` is on.
+    let mut eol = line_end(0);
     // The last non-blank byte of the statement so far, and whether a second
     // word has begun.
     let (mut last, mut words) = (0u8, 0u32);
@@ -654,6 +658,9 @@ fn blank_comments(path: &Path, source: &[u8]) -> Vec<u8> {
     let mut no_block_end = false;
     while i < n {
         let b = source[i];
+        if i > eol {
+            eol = line_end(i);
+        }
         let after_space = i == 0 || source[i - 1].is_ascii_whitespace();
         let comment = match b {
             b'\n' => {
@@ -689,7 +696,7 @@ fn blank_comments(path: &Path, source: &[u8]) -> Vec<u8> {
             }
             b'#' if last == 0 => {
                 // A preprocessor line, with the lines a `\` continues it by.
-                let mut end = line_end(i);
+                let mut end = eol;
                 while end < n && source[..end].trim_ascii_end().ends_with(b"\\") {
                     let next = line_end(end + 1);
                     if source[end..next].trim_ascii().is_empty() {
@@ -712,15 +719,15 @@ fn blank_comments(path: &Path, source: &[u8]) -> Vec<u8> {
                     && (words < 2 || b",[({+-=".contains(&last));
                 after_space && !immediate
             }
-            b'@' => {
+            b'@' if after_space => {
                 let word = source[i + 1..]
                     .iter()
                     .position(|c| !c.is_ascii_alphanumeric() && *c != b'_')
                     .map_or(&source[i + 1..], |p| &source[i + 1..i + 1 + p]);
-                after_space && !is_at_word(word)
+                !is_at_word(word)
             }
             b'"' | b'\'' => {
-                let end = line_end(i);
+                let end = eol;
                 // GAS writes a character as `'c`, with no closing quote.
                 let close = source[i + 1..end]
                     .iter()
@@ -753,9 +760,8 @@ fn blank_comments(path: &Path, source: &[u8]) -> Vec<u8> {
             _ => false,
         };
         if comment {
-            let end = line_end(i);
-            out[i..end].fill(b' ');
-            i = end;
+            out[i..eol].fill(b' ');
+            i = eol;
             continue;
         }
         if !b.is_ascii_whitespace() {
@@ -985,14 +991,25 @@ const MACRO_BUDGET: usize = 256;
 /// The same for all the uses of a file.
 const FILE_MACRO_BUDGET: usize = 200_000;
 
-/// Replace each macro parameter in `text` by its argument.
-fn substitute(text: &str, args: &[(String, String)]) -> String {
+/// The longest label or operand list a macro may make, in bytes, and the most
+/// parameters one may have. Macros that repeat a parameter and use each other
+/// (`m1 \x\x\x`) multiply its length at every level.
+const MACRO_TEXT: usize = 512;
+const MACRO_PARAMS: usize = 64;
+
+/// Replace each macro parameter in `text` by its argument. `None` when the
+/// result is longer than [`MACRO_TEXT`], which is seen before it is built.
+fn substitute(text: &str, args: &[(String, String)]) -> Option<String> {
+    let fits = |out: &str, more: &str| out.len() + more.len() <= MACRO_TEXT;
     if !text.contains(['\\', '%']) {
-        return text.to_string();
+        return fits("", text).then(|| text.to_string());
     }
     let mut out = String::new();
     let mut rest = text;
     while let Some(i) = rest.find(['\\', '%']) {
+        if !fits(&out, &rest[..i]) {
+            return None;
+        }
         out.push_str(&rest[..i]);
         let sigil = &rest[i..i + 1];
         rest = &rest[i + 1..];
@@ -1005,14 +1022,19 @@ fn substitute(text: &str, args: &[(String, String)]) -> String {
             .unwrap_or(rest.len());
         match args.iter().find(|(p, _)| p == &rest[..len]) {
             Some((_, v)) if len > 0 => {
+                if !fits(&out, v) {
+                    return None;
+                }
                 out.push_str(v);
                 rest = &rest[len..];
             }
             _ => out.push_str(sigil),
         }
     }
-    out.push_str(rest);
-    out
+    fits(&out, rest).then(|| {
+        out.push_str(rest);
+        out
+    })
 }
 
 /// The `#define`s of the file that lay down a label or make a call
@@ -1057,6 +1079,9 @@ fn c_macros(path: &Path, source: &[u8]) -> HashMap<String, AsmMacro> {
                 .collect(),
             ..Default::default()
         };
+        if def.params.len() > MACRO_PARAMS {
+            continue;
+        }
         // Mark the parameters as GAS does, and paste.
         let mut marked = String::new();
         let mut rest = body;
@@ -1121,10 +1146,11 @@ impl AsmMacro {
         let given: Vec<&str> = if ops.is_empty() {
             Vec::new()
         } else if ops.contains(',') {
-            split_operands(ops).into_iter().map(str::trim).collect()
+            let all = split_operands(ops).into_iter().map(str::trim);
+            all.take(MACRO_PARAMS).collect()
         } else {
             // GAS also separates arguments by blanks.
-            ops.split_whitespace().collect()
+            ops.split_whitespace().take(MACRO_PARAMS).collect()
         };
         if self.params.is_empty() {
             return given
@@ -1295,7 +1321,9 @@ impl AsmReader<'_> {
             self.register_like.truncate(held);
             return from;
         }
-        self.macros.insert(name, def);
+        if def.params.len() <= MACRO_PARAMS {
+            self.macros.insert(name, def);
+        }
         i
     }
 
@@ -1348,7 +1376,9 @@ impl AsmReader<'_> {
                 return;
             }
             *budget -= 1;
-            let l = substitute(l, &args);
+            let Some(l) = substitute(l, &args) else {
+                continue;
+            };
             if !is_local_label(&l) && is_symbol_name(&l) && !labels.contains(&l) {
                 labels.push(l);
             }
@@ -1358,7 +1388,9 @@ impl AsmReader<'_> {
                 return;
             }
             *budget -= 1;
-            let o = substitute(o, &args);
+            let Some(o) = substitute(o, &args) else {
+                continue;
+            };
             if self.macros.contains_key(h) {
                 self.expand(h, &o, depth + 1, budget, labels, calls);
             } else if let Some((name, _)) = function_begun(h, &o) {
@@ -1497,11 +1529,17 @@ impl AsmReader<'_> {
                 .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_')
                 .len();
             let word = &ops[start..i];
-            let inside = ops[i + 1..].split([')', ',']).next().unwrap_or("").trim();
+            // Only as far as a register's name goes.
+            let after = ops[i + 1..].trim_start();
+            let inside = after
+                .bytes()
+                .take(8)
+                .position(|b| matches!(b, b')' | b',' | b' '))
+                .map_or("", |end| &after[..end]);
             if is_symbol_name(word)
                 && !is_register(word)
                 && !ops[..start].ends_with(['%', '.', ':'])
-                && !inside.starts_with('%')
+                && !after.starts_with('%')
                 && !is_register(inside)
             {
                 values.push(word.to_string());
@@ -1900,6 +1938,57 @@ mod tests {
             "f:\n\tcall *é@GOTPCREL(%rip)\n\tmov é(x), é·m(y) # é\n\tcall g\n",
         );
         assert!(f.references.iter().any(|r| r.name == "g"));
+    }
+
+    #[test]
+    fn macro_text_does_not_grow_without_bound() {
+        // Ten copies at each of five levels: 1,000,000 bytes from ten.
+        let ten = "\\x".repeat(10);
+        let mut gas = String::from(".macro m5 x\n call \\x\n.endm\n");
+        let mut c = String::from("#define c5(x) call x\n");
+        for i in (0..5).rev() {
+            gas += &format!(".macro m{i} x\n m{} {ten}\n.endm\n", i + 1);
+            let paste = ["x"; 10].join("##");
+            c += &format!("#define c{i}(x) c{}({paste})\n", i + 1);
+        }
+        let f = extract(&format!(
+            "{gas}{c}f:\n\tm0 aaaaaaaaaa\n\tc0(aaaaaaaaaa)\n\tm4 b\n\tc4(d)\n"
+        ));
+        assert!(f.references.iter().all(|r| r.name.len() <= MACRO_TEXT));
+        // What fits is still read.
+        for name in ["bbbbbbbbbb", "dddddddddd"] {
+            assert!(calls(&f).contains(&name), "{:?}", calls(&f));
+        }
+        assert_eq!(substitute("\\x\\x", &[("x".into(), "a".repeat(300))]), None);
+    }
+
+    /// Each of these took time quadratic in the length of one line or list:
+    /// minutes in a debug build, against well under a second.
+    #[test]
+    fn long_lines_are_read_in_linear_time() {
+        const N: usize = 300_000;
+        let start = std::time::Instant::now();
+        for body in [
+            "'".repeat(N),
+            format!("mov {}", "a(".repeat(N)),
+            format!("call {}f", "near ".repeat(N)),
+            format!("call f{}", "@x ".repeat(N)),
+            format!("#define A \\\n{} call g", " nop; \\\n".repeat(N / 4)),
+        ] {
+            // The reader alone: the grammar's own time is not measured.
+            let src = format!("f:\n\t{body}\n\tcall last\n");
+            let mut p = Parser::new();
+            p.set_language(&tree_sitter_asm::LANGUAGE.into()).unwrap();
+            let f = AsmPlugin.extract(
+                &crate::ExtractCtx::plain().with_reference_sites(true),
+                FileId::new(0),
+                &PathBuf::from("/tmp/x.S"),
+                &p.parse("", None).unwrap(),
+                src.as_bytes(),
+            );
+            assert!(f.references.iter().any(|r| r.name == "last"));
+        }
+        assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
     }
 
     #[test]

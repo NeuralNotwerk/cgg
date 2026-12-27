@@ -4275,6 +4275,7 @@ pub fn resolve(
                 }
             }
 
+            let def_spans = crate::spans::SpanIndex::build(&facts.definitions);
             let heads = crate::heads::FileHeads::build(facts, &vocab);
             // The declared type of each field, by class, where it may be
             // another JVM language's class.
@@ -4369,8 +4370,12 @@ pub fn resolve(
                 };
                 for c in &facts.constructions {
                     let bare = c.type_name.rsplit("::").next().unwrap_or(&c.type_name);
-                    let src =
-                        enclosing_callable_id(&callables_by_span, facts, c.site_byte);
+                    let src = enclosing_callable_at(
+                        &callables_by_span,
+                        facts,
+                        &def_spans,
+                        c.site_byte,
+                    );
                     if src.is_some_and(|s| {
                         intra_bound_sites.contains(&(s, c.site_byte, bare.to_string()))
                     }) {
@@ -4457,8 +4462,12 @@ pub fn resolve(
                 // intra-crate qualified-path retry (e.g., `crawl::foo()`
                 // inside `nkb_research::ResearchRunner::run` should find
                 // `nkb_research::crawl::foo`).
-                let enclosing =
-                    enclosing_callable_id(&callables_by_span, facts, r.site_byte);
+                let enclosing = enclosing_callable_at(
+                    &callables_by_span,
+                    facts,
+                    &def_spans,
+                    r.site_byte,
+                );
 
                 if is_bare_call(r)
                     && constructed.contains(&(r.site_byte, r.name.as_str()))
@@ -19580,6 +19589,24 @@ fn lookup_in_language(
         }
     }
     None
+}
+
+/// [`enclosing_callable_id`] by an index of the file's definitions, for a
+/// caller that asks for every reference: a file of 50,000 one-line functions
+/// that each make a call was read 50,000 times.
+fn enclosing_callable_at(
+    by_span: &HashMap<(FileId, u32, u32), CallableId>,
+    facts: &FileFacts,
+    spans: &crate::spans::SpanIndex,
+    byte: u32,
+) -> Option<CallableId> {
+    let d = match spans.enclosing(&facts.definitions, byte) {
+        Some(i) => &facts.definitions[i],
+        None => facts.module_scope.as_ref()?,
+    };
+    by_span
+        .get(&(facts.file, d.start_byte, d.end_byte))
+        .copied()
 }
 
 /// The innermost callable whose byte range contains `byte`.
