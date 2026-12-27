@@ -327,19 +327,17 @@ impl<'a> Tables<'a> {
             }
         }
         // Found by inheritance, a `using` elsewhere or an argument's type:
-        // what every function of the name returns that is no member of a
-        // class the caller's does not derive from.
+        // what every function of the name returns, for a caller in a class
+        // without the members of those it does not derive from. One in no
+        // class may be a test, whose macro gives it a fixture.
         match scope_of(&name) {
             None => {
-                let member = |x: &&Function| self.classes.contains(&x.home);
-                let near = all
-                    .iter()
-                    .any(|x| member(&x))
-                    .then(|| self.ancestors(scope))
-                    .unwrap_or_default();
-                let found = all
-                    .iter()
-                    .filter(|x| !member(x) || near.contains(last_segment(&x.home)));
+                let near = self.ancestors(scope);
+                let found = all.iter().filter(|x| {
+                    near.is_empty()
+                        || !self.classes.contains(&x.home)
+                        || near.contains(last_segment(&x.home))
+                });
                 self.agreed(found, &call, depth)
             }
             Some(of) => {
