@@ -614,3 +614,83 @@ class AngleSettings(BoxLayout):\n\
         "unused should still be reported, findings: {names:?}"
     );
 }
+
+/// The edges of the tree as `(source, target, confidence)`, sorted.
+fn edges(dir: &Path) -> Vec<(String, String, String)> {
+    let out = cgg().args(["-t", "json"]).arg(dir).output().unwrap();
+    let g: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let name = |id: &serde_json::Value| {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let mut v: Vec<_> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let conf = e["confidence"].as_str().unwrap().to_string();
+            (name(&e["src"]), name(&e["dst"]), conf)
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+fn edge(a: &str, b: &str, c: &str) -> (String, String, String) {
+    (a.into(), b.into(), c.into())
+}
+
+#[test]
+fn kv_rule_of_several_classes_reaches_each() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "a.py",
+        b"class A:\n    def f(self): pass\nclass B:\n    def f(self): pass\n    def only(self): pass\nclass C:\n    def f(self): pass\n",
+    );
+    write(
+        tmp.path(),
+        "a.kv",
+        b"<C>:\n    x: 1\n<A,B>:\n    on_press: root.f()\n    on_size: root.only()\n",
+    );
+    assert_eq!(
+        edges(tmp.path()),
+        vec![
+            edge("A.on_press:4", "a.A.f", "high"),
+            edge("A.on_press:4", "a.B.f", "high"),
+            edge("A.on_size:5", "a.B.only", "high"),
+        ]
+    );
+}
+
+#[test]
+fn kv_receivers_reach_inherited_imported_and_nearest_methods() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "p/a.py",
+        b"class Base:\n    def f(self): pass\nclass Mid(Base): pass\nclass A(Mid): pass\nclass Q:\n    def f(self): pass\n    def make(self): pass\nclass Tool(MDApp):\n    def go(self): pass\nclass Z:\n    def go(self): pass\n",
+    );
+    write(tmp.path(), "p/util.py", b"def make(): pass\n");
+    write(
+        tmp.path(),
+        "p/a.kv",
+        b"#:import mk p.util.make\n<A>:\n    on_a: root.f()\n    on_b: mk()\n    on_c: app.go()\n    on_d: make()\n<Dyn@Base>:\n    on_e: root.f()\n<T>:\n    on_g: root.t()\n",
+    );
+    write(tmp.path(), "p/t.py", b"class T:\n    def t(self): pass\n");
+    write(tmp.path(), "q/t.py", b"class T:\n    def t(self): pass\n");
+    let mut found = edges(tmp.path());
+    found.retain(|e| e.0.contains(".on_"));
+    assert_eq!(
+        found,
+        vec![
+            edge("A.on_a:3", "a.Base.f", "high"),
+            edge("A.on_b:4", "util.make", "high"),
+            edge("A.on_c:5", "a.Tool.go", "high"),
+            edge("Dyn.on_e:8", "a.Base.f", "high"),
+            edge("T.on_g:10", "t.T.t", "medium"),
+        ]
+    );
+}

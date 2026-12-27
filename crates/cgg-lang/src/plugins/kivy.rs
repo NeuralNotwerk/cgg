@@ -13,6 +13,7 @@
 //! returns. The kv→python linker in `cgg-resolve::ffi` binds the refs
 //! to Python methods. See `vendor/kivy/PROVENANCE.md`.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use cgg_core::{DefRecord, DefVariant, FileFacts, RefRecord, Vis, ids::FileId};
@@ -101,6 +102,14 @@ impl LanguagePlugin for KivyPlugin {
             .filter(|s| s.starts_with(|c: char| c.is_ascii_uppercase() || c == '_'))
             .unwrap_or("")
             .to_string();
+        let names = KvNames::new(source);
+        for (class, bases) in &names.dynamic {
+            facts.classes.push(cgg_core::ClassDecl {
+                class_qn: class.clone(),
+                base_types: bases.clone(),
+                line: 0,
+            });
+        }
         let mut w = KivyWalker {
             source,
             facts: &mut facts,
@@ -109,10 +118,11 @@ impl LanguagePlugin for KivyPlugin {
             file_class,
             root_widget: String::new(),
             last_event_def: None,
+            names: &names,
         };
         w.walk(tree.root_node());
         drop(w);
-        harvest_unparsed_rule_calls(&mut facts, source);
+        harvest_unparsed_rule_calls(&mut facts, source, &names);
         facts
     }
 }
@@ -120,7 +130,7 @@ impl LanguagePlugin for KivyPlugin {
 struct KivyWalker<'a> {
     source: &'a [u8],
     facts: &'a mut FileFacts,
-    /// Enclosing `<ClassName>:` rules, innermost last.
+    /// Enclosing `<ClassName>:` rules, innermost last; `<A, B>:` is `A,B`.
     rule_stack: Vec<String>,
     /// Enclosing widget class names (`Button`, `BoxLayout`, …).
     widget_stack: Vec<String>,
@@ -131,6 +141,7 @@ struct KivyWalker<'a> {
     /// Non-event property refs are enclosed by this def so the FFI
     /// linker sees them as part of the event binding.
     last_event_def: Option<usize>,
+    names: &'a KvNames,
 }
 
 impl<'a> KivyWalker<'a> {
@@ -154,7 +165,11 @@ impl<'a> KivyWalker<'a> {
                 if let Some(sel) = first_named_child_of_kind(node, "selector")
                     && let Some(name_n) = sel.child_by_field_name("name")
                 {
-                    let name = self.text(name_n).to_string();
+                    let mut name = self.text(name_n).to_string();
+                    let line = &self.source[node.start_byte()..];
+                    if let Some(sel) = kv_selector(line) {
+                        name = sel.joined();
+                    }
                     if !name.is_empty() {
                         let saved = self.last_event_def.take();
                         self.rule_stack.push(name);
@@ -279,7 +294,7 @@ impl<'a> KivyWalker<'a> {
             let span_end = end.max(max_ref_byte);
             let end_line = line_at(self.source, span_end.saturating_sub(1).max(start));
             let el = end_line.max((node.end_position().row as u32) + 1);
-            let qn = format!("{owner}.{prop}:{sl}");
+            let qn = format!("{}.{prop}:{sl}", first_class(&owner));
             self.facts.definitions.push(DefRecord {
                 simple_name: prop.clone(),
                 qualified_name: qn,
@@ -323,10 +338,10 @@ impl<'a> KivyWalker<'a> {
         }
 
         for call in calls {
-            let preferred =
-                preferred_owner(&call.receiver, &owner, self.widget_stack.last());
+            let (name, preferred) =
+                self.names.target(&call, &owner, self.widget_stack.last());
             self.facts.references.push(RefRecord {
-                name: call.name,
+                name,
                 receiver_hint: call.receiver,
                 site_line: call.line,
                 site_byte: call.byte,
@@ -340,13 +355,7 @@ impl<'a> KivyWalker<'a> {
     /// Python statements the grammar could not attach to a property.
     fn record_anonymous_suite(&mut self, node: Node) {
         let mut calls = scan_text_calls(self.source, node.start_byte(), node.end_byte());
-        calls.retain(|c| {
-            !self
-                .facts
-                .references
-                .iter()
-                .any(|r| r.site_byte == c.byte && r.name == c.name)
-        });
+        calls.retain(|c| !self.facts.references.iter().any(|r| r.site_byte == c.byte));
         if calls.is_empty() {
             return;
         }
@@ -360,7 +369,7 @@ impl<'a> KivyWalker<'a> {
         let el = (node.end_position().row as u32) + 1;
         self.facts.definitions.push(DefRecord {
             simple_name: "kv_suite".into(),
-            qualified_name: format!("{owner}.kv_suite:{sl}"),
+            qualified_name: format!("{}.kv_suite:{sl}", first_class(&owner)),
             variant: DefVariant::InherentMethod,
             start_line: sl,
             end_line: el,
@@ -373,10 +382,10 @@ impl<'a> KivyWalker<'a> {
             ..Default::default()
         });
         for call in calls {
-            let preferred =
-                preferred_owner(&call.receiver, &owner, self.widget_stack.last());
+            let (name, preferred) =
+                self.names.target(&call, &owner, self.widget_stack.last());
             self.facts.references.push(RefRecord {
-                name: call.name,
+                name,
                 receiver_hint: call.receiver,
                 site_line: call.line,
                 site_byte: call.byte,
@@ -394,9 +403,191 @@ struct KvCall {
     byte: u32,
 }
 
+/// The first class of a rule's selector, which names its bindings.
+fn first_class(rule: &str) -> &str {
+    rule.split(',').next().unwrap_or(rule)
+}
+
+/// The class names of a rule's header.
+struct KvSelector {
+    classes: Vec<String>,
+    /// `Dyn@Base+Mixin`: a class made here, and its bases.
+    dynamic: Vec<(String, Vec<String>)>,
+}
+
+impl KvSelector {
+    fn joined(&self) -> String {
+        self.classes.join(",")
+    }
+}
+
+/// Read `<A>`, `<-A>`, `<A, B>`, `<Dyn@Base+Mixin>`, `<A,Dyn@Base>` at the
+/// start of a line, followed by a `:` or the line's end.
+fn kv_selector(line: &[u8]) -> Option<KvSelector> {
+    let line = line.split(|&b| b == b'\n').next()?.trim_ascii();
+    let inner = line.strip_prefix(b"<")?;
+    let close = inner.iter().position(|&b| b == b'>')?;
+    let after = inner[close + 1..].trim_ascii();
+    if !(after.is_empty() || after.starts_with(b":") || after.starts_with(b"#")) {
+        return None;
+    }
+    let inner = std::str::from_utf8(&inner[..close]).ok()?.trim();
+    let name = |s: &str| {
+        let s = s.trim();
+        let (first, rest) = s.split_at_checked(1)?;
+        (is_ident_start(first.as_bytes()[0])
+            && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        .then(|| s.to_string())
+    };
+    let mut out = KvSelector {
+        classes: Vec::new(),
+        dynamic: Vec::new(),
+    };
+    for item in inner.strip_prefix('-').unwrap_or(inner).split(',') {
+        // `<.style>` and `<#id>` select no class.
+        let Some((class, bases)) = item.split_once('@') else {
+            out.classes.extend(name(item));
+            continue;
+        };
+        let Some(class) = name(class) else { continue };
+        out.dynamic
+            .push((class.clone(), bases.split('+').filter_map(name).collect()));
+        out.classes.push(class);
+    }
+    (!out.classes.is_empty()).then_some(out)
+}
+
+/// Names a KV file gives: imports, widget ids and dynamic classes.
+#[derive(Default)]
+struct KvNames {
+    /// `#:import alias a.b.c`
+    imports: HashMap<String, String>,
+    /// An `id:` → the start of the top-level rule it is in, and the class of
+    /// its widget. In file order.
+    ids: HashMap<String, Vec<(usize, String)>>,
+    /// Starts of the top-level rules and widgets, ascending.
+    tops: Vec<usize>,
+    dynamic: Vec<(String, Vec<String>)>,
+}
+
+impl KvNames {
+    fn new(source: &[u8]) -> Self {
+        let mut out = Self::default();
+        // The headers the line is nested in: indent and class.
+        let mut open: Vec<(usize, String)> = Vec::new();
+        let mut at = 0;
+        for raw in source.split(|&b| b == b'\n') {
+            let start = at;
+            at += raw.len() + 1;
+            let line = raw.trim_ascii();
+            if let Some(d) = line.strip_prefix(b"#:import") {
+                let text = String::from_utf8_lossy(d);
+                let mut words = text.split_whitespace();
+                if let (Some(alias), Some(path)) = (words.next(), words.next()) {
+                    out.imports.insert(alias.to_string(), path.to_string());
+                }
+                continue;
+            }
+            if line.is_empty() || line[0] == b'#' {
+                continue;
+            }
+            let indent = raw.len() - raw.trim_ascii_start().len();
+            while open.last().is_some_and(|(i, _)| *i >= indent) {
+                open.pop();
+            }
+            if let Some(value) = line.strip_prefix(b"id:") {
+                let id = String::from_utf8_lossy(value)
+                    .split('#')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if let (Some((_, class)), Some(&top)) = (open.last(), out.tops.last()) {
+                    out.ids.entry(id).or_default().push((top, class.clone()));
+                }
+                continue;
+            }
+            let class = if line[0] == b'<' {
+                kv_selector(line).map(|s| {
+                    let joined = s.joined();
+                    out.dynamic.extend(s.dynamic);
+                    joined
+                })
+            } else {
+                let (name, end) = read_ident(line, 0);
+                (line[0].is_ascii_uppercase()
+                    && line[end..].trim_ascii().starts_with(b":"))
+                .then_some(name)
+            };
+            if let Some(class) = class {
+                if open.is_empty() {
+                    out.tops.push(start);
+                }
+                open.push((indent, class));
+            }
+        }
+        out
+    }
+
+    /// The class of the widget an `id` names, for a use at `byte`. Ids belong
+    /// to their rule; `elsewhere` accepts the only one of the file.
+    fn id_class(&self, id: &str, byte: u32, elsewhere: bool) -> Option<&str> {
+        let at = self.ids.get(id)?;
+        let top = self.tops.partition_point(|&t| t <= byte as usize);
+        let top = self.tops[..top].last();
+        let own = at.iter().find(|(t, _)| Some(t) == top);
+        own.or_else(|| at.first().filter(|_| elsewhere && at.len() == 1))
+            .map(|(_, class)| class.as_str())
+    }
+
+    /// The name a call means and the class or module that has it, for
+    /// [`RefRecord::context`]: `A,B` for classes, `import:a.b.c` for a path a
+    /// `#:import` names.
+    fn target(
+        &self,
+        call: &KvCall,
+        rule: &str,
+        widget: Option<&String>,
+    ) -> (String, String) {
+        let recv = call.receiver.trim();
+        let (first, rest) = recv.split_once('.').unwrap_or((recv, ""));
+        if recv.is_empty() {
+            // A bare name in KV is an import or a builtin, never a method of
+            // the rule's class.
+            if let Some((module, name)) = self
+                .imports
+                .get(&call.name)
+                .and_then(|p| p.rsplit_once('.'))
+            {
+                return (name.to_string(), format!("import:{module}"));
+            }
+            return (call.name.clone(), String::new());
+        }
+        if let Some(path) = self.imports.get(first) {
+            let dot = if rest.is_empty() { "" } else { "." };
+            return (call.name.clone(), format!("import:{path}{dot}{rest}"));
+        }
+        let owner = if rest.is_empty() {
+            self.id_class(first, call.byte, false)
+        } else {
+            recv.rsplit_once('.')
+                .filter(|(before, _)| *before == "ids" || before.ends_with(".ids"))
+                .and_then(|(before, id)| {
+                    let own = matches!(before, "ids" | "root.ids" | "self.ids");
+                    self.id_class(id, call.byte, !own)
+                })
+        };
+        let owner = match owner {
+            Some(class) => class.to_string(),
+            None => preferred_owner(recv, rule, widget),
+        };
+        (call.name.clone(), owner)
+    }
+}
+
 fn preferred_owner(receiver: &str, rule: &str, widget: Option<&String>) -> String {
     let recv = receiver.trim();
-    if recv.is_empty() || recv == "root" {
+    if recv == "root" {
         return rule.to_string();
     }
     if recv == "self" {
@@ -490,12 +681,15 @@ fn scan_expression_parts(node: Node, source: &[u8], out: &mut Vec<KvCall>) {
                 } else {
                     let line = (n.start_position().row as u32) + 1;
                     let byte = n.start_byte() as u32;
-                    if last_was_dot && !path.is_empty() {
-                        path.push((text, line, byte));
-                    } else {
+                    if !(last_was_dot && !path.is_empty()) {
                         path.clear();
-                        path.push((text, line, byte));
+                        if last_was_dot {
+                            // A member of a value no name stands for:
+                            // `f().g()`, `args[1].g()`.
+                            path.push(("?".into(), line, byte));
+                        }
                     }
+                    path.push((text, line, byte));
                     last_was_dot = false;
                 }
             }
@@ -571,6 +765,9 @@ fn scan_text_calls(source: &[u8], start: usize, end: usize) -> Vec<KvCall> {
         }
         if is_ident_start(b) {
             let mut parts: Vec<(String, usize)> = Vec::new();
+            if bytes[..i].trim_ascii_end().ends_with(b".") {
+                parts.push(("?".into(), i));
+            }
             loop {
                 let (name, next) = read_ident(bytes, i);
                 parts.push((name, i));
@@ -643,36 +840,12 @@ fn top_level_kv_rules(source: &[u8]) -> Vec<(String, usize, usize)> {
         while j < source.len() && matches!(source[j], b' ' | b'\t') {
             j += 1;
         }
-        if j >= source.len() || source[j] != b'<' {
-            i += 1;
-            continue;
-        }
-        j += 1;
-        if j >= source.len() || !is_ident_start(source[j]) {
-            i += 1;
-            continue;
-        }
-        let (name, after) = read_ident(source, j);
-        j = after;
-        if j < source.len() && source[j] == b'@' {
-            j += 1;
-            while j < source.len() && (is_ident_start(source[j]) || source[j] == b'+') {
-                j += 1;
-            }
-        }
-        if j < source.len() && source[j] == b'>' {
-            j += 1;
-        } else {
-            i += 1;
-            continue;
-        }
         // Accept both `<Rule>:` and `<Rule>` (colon-less headers).
-        let j = skip_ws(source, j);
         if j < source.len()
-            && (source[j] == b':' || source[j] == b'\n' || source[j] == b'\r')
-            && !name.is_empty()
+            && source[j] == b'<'
+            && let Some(sel) = kv_selector(&source[j..])
         {
-            starts.push((name, i));
+            starts.push((sel.joined(), i));
         }
         i += 1;
     }
@@ -691,20 +864,18 @@ fn top_level_kv_rules(source: &[u8]) -> Vec<(String, usize, usize)> {
 /// node when the rule contains existing references with no enclosing
 /// definition (e.g. `text: root.get_setting(...)` — a non-event property
 /// whose call was captured but has no `on_*` binding to live under).
-fn harvest_unparsed_rule_calls(facts: &mut FileFacts, source: &[u8]) {
+fn harvest_unparsed_rule_calls(facts: &mut FileFacts, source: &[u8], names: &KvNames) {
     for (rule, start, end) in top_level_kv_rules(source) {
         let calls = scan_text_calls(source, start, end);
         let mut added = false;
         for call in calls {
-            let preferred = preferred_owner(&call.receiver, &rule, None);
+            let (name, preferred) = names.target(&call, &rule, None);
             if let Some(existing) = facts
                 .references
                 .iter_mut()
-                .find(|r| r.site_byte == call.byte && r.name == call.name)
+                .find(|r| r.site_byte == call.byte)
             {
-                if existing.context != preferred
-                    && (call.receiver == "root" || call.receiver.is_empty())
-                {
+                if existing.context != preferred && call.receiver == "root" {
                     existing.context = preferred;
                 }
                 continue;
@@ -714,7 +885,7 @@ fn harvest_unparsed_rule_calls(facts: &mut FileFacts, source: &[u8]) {
                 let el = line_at(source, end.saturating_sub(1).max(start));
                 facts.definitions.push(DefRecord {
                     simple_name: "kv_rule".into(),
-                    qualified_name: format!("{rule}.kv_rule:{sl}"),
+                    qualified_name: format!("{}.kv_rule:{sl}", first_class(&rule)),
                     variant: DefVariant::InherentMethod,
                     start_line: sl,
                     end_line: el,
@@ -729,7 +900,7 @@ fn harvest_unparsed_rule_calls(facts: &mut FileFacts, source: &[u8]) {
                 added = true;
             }
             facts.references.push(RefRecord {
-                name: call.name,
+                name,
                 receiver_hint: call.receiver,
                 site_line: call.line,
                 site_byte: call.byte,
@@ -758,7 +929,7 @@ fn harvest_unparsed_rule_calls(facts: &mut FileFacts, source: &[u8]) {
                 let el = line_at(source, end.saturating_sub(1).max(start));
                 facts.definitions.push(DefRecord {
                     simple_name: "kv_rule".into(),
-                    qualified_name: format!("{rule}.kv_rule:{sl}"),
+                    qualified_name: format!("{}.kv_rule:{sl}", first_class(&rule)),
                     variant: DefVariant::InherentMethod,
                     start_line: sl,
                     end_line: el,
@@ -1413,5 +1584,83 @@ Button:\n    on_release:\n        if root.mode == 'Run': app.root.play(1)\n     
                 f.definitions
             );
         }
+    }
+
+    fn contexts(f: &FileFacts) -> Vec<(&str, &str)> {
+        f.references
+            .iter()
+            .map(|r| (r.name.as_str(), r.context.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn a_selector_of_several_classes_after_another_rule() {
+        let src = "\
+<C>:
+    Button:
+        on_press: root.c()
+
+<A, -B>:
+    x: 1
+<A,B>:
+    Button:
+        on_press: root.f()
+<-D>:
+    on_size: root.d()
+<E, Dyn@Base+Mixin>:
+    on_size: root.e()
+";
+        let f = extract(src, "/tmp/a.kv");
+        assert_eq!(
+            contexts(&f),
+            vec![("c", "C"), ("f", "A,B"), ("d", "D"), ("e", "E,Dyn")]
+        );
+        let names: Vec<_> = f
+            .definitions
+            .iter()
+            .map(|d| d.qualified_name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "C.on_press:3",
+                "A.on_press:9",
+                "D.on_size:11",
+                "E.on_size:13"
+            ]
+        );
+        assert_eq!(f.classes.len(), 1);
+        assert_eq!(f.classes[0].class_qn, "Dyn");
+        assert_eq!(f.classes[0].base_types, vec!["Base", "Mixin"]);
+    }
+
+    #[test]
+    fn imports_ids_and_bare_names() {
+        let src = "\
+#:import fmt util.helpers.make
+#:import h util.helpers
+<A>:
+    MyList:
+        id: lst
+    Button:
+        on_press: lst.refresh(); root.ids.lst.go()
+        on_text: fmt(1); h.other(); open('x'); args[1].index(2)
+<B>:
+    on_x: lst.refresh()
+";
+        let f = extract(src, "/tmp/a.kv");
+        assert_eq!(
+            contexts(&f),
+            vec![
+                ("refresh", "MyList"),
+                ("go", "MyList"),
+                ("make", "import:util.helpers"),
+                ("other", "import:util.helpers"),
+                ("open", ""),
+                ("index", "?"),
+                // Another rule's id is not in scope.
+                ("refresh", "Lst"),
+            ]
+        );
     }
 }

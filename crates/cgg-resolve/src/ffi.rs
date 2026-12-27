@@ -929,8 +929,10 @@ fn arch_of_component(name: &str) -> Option<(&'static str, u8)> {
         "i386" | "i486" | "i586" | "i686" | "x86_32" | "x86-32" | "ia32" => ("x86", 32),
         "x32" => ("x86", 33),
         "x86_64" | "x86-64" | "amd64" | "x64" => ("x86", 64),
-        "arm" => ("arm", 0),
-        "arm32" | "armv6" | "armv7" | "armv7a" | "armv7m" | "thumb" => ("arm", 32),
+
+        "arm" | "arm32" | "armv6" | "armv7" | "armv7a" | "armv7m" | "thumb" => {
+            ("arm", 32)
+        }
         "arm64" | "aarch64" | "armv8" => ("arm", 64),
         "riscv" => ("riscv", 0),
         "riscv32" => ("riscv", 32),
@@ -1029,110 +1031,118 @@ fn link_asm(
         }
         found
     };
+    // What a use of `name` in `f` reaches.
+    let targets_of = |f: &FileFacts, from_asm: bool, name: &str, value: bool| {
+        let mut targets: Vec<(CallableId, &str)> = Vec::new();
+        if from_asm {
+            let labels = if labels.contains(name) {
+                rows(name, f.file, true)
+            } else {
+                Vec::new()
+            };
+            let own: Vec<_> = labels.iter().filter(|n| n.file == f.file).collect();
+            // The file's own label is what its name means, unless it is
+            // a weak default that a C definition replaces.
+            if own.is_empty() || own.iter().any(|n| n.visibility == "weak") {
+                let mut c = rows(name, f.file, false);
+                if c.is_empty()
+                    && let Some(bare) = name.strip_prefix('_')
+                {
+                    c = rows(bare, f.file, false);
+                }
+                // Every program of the tree has a `main`.
+                let mut c = likeliest(graph, f, &c, fanout_cap);
+                if labels.iter().any(|n| beside(graph, f, n)) {
+                    c.retain(|n| beside(graph, f, n));
+                }
+                if c.len() <= fanout_cap {
+                    targets.extend(c.iter().map(|n| (n.id, "asm-c")));
+                }
+            }
+            if !value {
+                let mut near: Vec<_> = if own.len() > 1 {
+                    // One definition per `#if` branch; private ones are
+                    // as often the `loop` of several scopes.
+                    own.into_iter()
+                        .copied()
+                        .filter(|n| n.vis != cgg_core::Vis::Private)
+                        .collect()
+                } else if own.is_empty() {
+                    nearest(graph, f, &labels)
+                } else {
+                    Vec::new()
+                };
+                if near.len() > fanout_cap {
+                    near.clear();
+                }
+                targets.extend(near.iter().map(|n| (n.id, "asm-asm")));
+            }
+        } else {
+            let labels = if labels.contains(name) {
+                rows(name, f.file, true)
+            } else if underscored.contains(name)
+                    // A prototype says only that the function is elsewhere.
+                    && rows(name, f.file, false)
+                        .iter()
+                        .all(|n| n.signature_hint.trim_end().ends_with(';'))
+            {
+                rows(&format!("_{name}"), f.file, true)
+            } else {
+                return targets;
+            };
+            if labels.is_empty() {
+                return targets;
+            }
+            // The body the calling file holds itself is the one it calls,
+            // and one in its directory excludes a label of another
+            // component.
+            let bodies: Vec<_> = rows(name, f.file, false)
+                .into_iter()
+                .filter(|n| !n.signature_hint.trim_end().ends_with(';'))
+                .collect();
+            if bodies.iter().any(|n| n.file == f.file) {
+                return targets;
+            }
+            let local = bodies.iter().any(|n| beside(graph, f, n));
+            // A file that exports nothing is linked with no C, unless a
+            // macro this does not know exports for it: then the C is of
+            // the same component.
+            let labels: Vec<_> = likeliest(graph, f, &labels, fanout_cap)
+                .into_iter()
+                .filter(|n| {
+                    (n.vis == cgg_core::Vis::Public && !local)
+                        || same_component(graph, f, n)
+                })
+                .collect();
+            targets.extend(labels.iter().map(|n| (n.id, "c-asm")));
+        }
+        targets
+    };
     for f in facts {
         let from_asm = f.language == "asm";
         if !from_asm && !cgg_core::same_family(f.language.as_str(), "c") {
             continue;
         }
+        // A file calls the same names over and over.
+        let mut known: HashMap<(&str, bool), Vec<(CallableId, &str)>> = HashMap::new();
         for r in &f.references {
-            let mut targets: Vec<(CallableId, &str)> = Vec::new();
-            if from_asm {
-                let labels = if labels.contains(r.name.as_str()) {
-                    rows(&r.name, f.file, true)
-                } else {
-                    Vec::new()
-                };
-                let own: Vec<_> = labels.iter().filter(|n| n.file == f.file).collect();
-                // The file's own label is what its name means, unless it is
-                // a weak default that a C definition replaces.
-                if own.is_empty() || own.iter().any(|n| n.visibility == "weak") {
-                    let mut c = rows(&r.name, f.file, false);
-                    if c.is_empty()
-                        && let Some(bare) = r.name.strip_prefix('_')
-                    {
-                        c = rows(bare, f.file, false);
-                    }
-                    // Every program of the tree has a `main`.
-                    let mut c = likeliest(graph, f, &c, fanout_cap);
-                    if labels.iter().any(|n| beside(graph, f, n)) {
-                        c.retain(|n| beside(graph, f, n));
-                    }
-                    if c.len() <= fanout_cap {
-                        targets.extend(c.iter().map(|n| (n.id, "asm-c")));
-                    }
-                }
-                if !r.value_ref {
-                    let mut near: Vec<_> = if own.len() > 1 {
-                        // One definition per `#if` branch; private ones are
-                        // as often the `loop` of several scopes.
-                        own.into_iter()
-                            .copied()
-                            .filter(|n| n.vis != cgg_core::Vis::Private)
-                            .collect()
-                    } else if own.is_empty() {
-                        nearest(graph, f, &labels)
-                    } else {
-                        Vec::new()
-                    };
-                    if near.len() > fanout_cap {
-                        near.clear();
-                    }
-                    targets.extend(near.iter().map(|n| (n.id, "asm-asm")));
-                }
-            } else {
-                // A function handed to `atexit(_fini)` is a value, not a
-                // call made here; an FFI *call* edge would claim one. A call
-                // on an object (`s.start()`), and a C++ member initializer
-                // (`: name(x)`, receiver `super`), never names a label.
-                if r.value_ref || !r.receiver_hint.is_empty() {
-                    continue;
-                }
-                let name = r.name.as_str();
-                let labels = if labels.contains(name) {
-                    rows(name, f.file, true)
-                } else if underscored.contains(name)
-                    // A prototype says only that the function is elsewhere.
-                    && rows(name, f.file, false)
-                        .iter()
-                        .all(|n| n.signature_hint.trim_end().ends_with(';'))
-                {
-                    rows(&format!("_{name}"), f.file, true)
-                } else {
-                    continue;
-                };
-                if labels.is_empty() {
-                    continue;
-                }
-                // The body the calling file holds itself is the one it calls,
-                // and one in its directory excludes a label of another
-                // component.
-                let bodies: Vec<_> = rows(name, f.file, false)
-                    .into_iter()
-                    .filter(|n| !n.signature_hint.trim_end().ends_with(';'))
-                    .collect();
-                if bodies.iter().any(|n| n.file == f.file) {
-                    continue;
-                }
-                let local = bodies.iter().any(|n| beside(graph, f, n));
-                // A file that exports nothing is linked with no C, unless a
-                // macro this does not know exports for it: then the C is of
-                // the same component.
-                let labels: Vec<_> = likeliest(graph, f, &labels, fanout_cap)
-                    .into_iter()
-                    .filter(|n| {
-                        (n.vis == cgg_core::Vis::Public && !local)
-                            || same_component(graph, f, n)
-                    })
-                    .collect();
-                targets.extend(labels.iter().map(|n| (n.id, "c-asm")));
+            // A function handed to `atexit(_fini)` is a value, not a
+            // call made here; an FFI *call* edge would claim one. A call
+            // on an object (`s.start()`), and a C++ member initializer
+            // (`: name(x)`, receiver `super`), never names a label.
+            if !from_asm && (r.value_ref || !r.receiver_hint.is_empty()) {
+                continue;
             }
+            let targets = known
+                .entry((r.name.as_str(), r.value_ref))
+                .or_insert_with(|| targets_of(f, from_asm, &r.name, r.value_ref));
             if targets.is_empty() {
                 continue;
             }
             let Some(src) = enclosing_callable(by_file_idx, f, r.site_byte) else {
                 continue;
             };
-            for (dst, via) in targets {
+            for &(dst, via) in targets.iter() {
                 if dst == src || !seen.insert((src, dst, r.site_byte)) {
                     continue;
                 }
@@ -1240,24 +1250,10 @@ fn link_kivy_python(
     out: &mut FfiOutput,
 ) {
     let graph = by_file_idx.graph;
-    let (app_classes, app_roots) = kivy_app_context(graph, facts);
-
-    // Build a field→type index from class_fields so receiver chains
-    // like `root.remote_rv.goto_path()` resolve through declared fields:
-    // remote_rv = ObjectProperty(…) on the rule class → the type is used
-    // as preferred_owner instead of capitalising the attribute name.
-    let field_types: HashMap<(String, String), String> = facts
-        .iter()
-        .filter(|f| f.language == "python")
-        .flat_map(|f| {
-            f.class_fields.iter().map(|cf| {
-                (
-                    (cf.class_qn.clone(), cf.field_name.clone()),
-                    cf.type_name.clone(),
-                )
-            })
-        })
-        .collect();
+    if !facts.iter().any(|f| f.language == "kivy") {
+        return;
+    }
+    let kv = KivyClasses::new(graph, facts);
 
     for f in facts {
         if f.language != "kivy" {
@@ -1308,36 +1304,60 @@ fn link_kivy_python(
                 ));
                 continue;
             };
-            let preferred = r.context.as_str();
-            // Refine the preferred owner through declared class fields.
-            // `root.remote_rv.goto_path()` has context "Remote_rv" from
-            // the capitalisation heuristic; if the rule class declares
-            // `remote_rv = ObjectProperty(…)` the field type wins.
-            let refined =
-                refine_owner_via_fields(preferred, &r.receiver_hint, &field_types);
-            let preferred = refined.as_deref().unwrap_or(preferred);
-            let mut scored: Vec<(i32, CallableId)> = Vec::new();
-            for dst in &python {
-                if *dst == src_id {
-                    continue;
-                }
-                let Some(node) = graph.callables.get(dst) else {
-                    continue;
-                };
-                let owner = owner_from_qn(&node.qualified_name).unwrap_or("");
-                let score = kivy_owner_score(preferred, owner, &app_classes, &app_roots);
-                if score > 0 {
-                    scored.push((score, *dst));
+            let targets: Vec<(CallableId, &str)> = python
+                .iter()
+                .filter(|dst| **dst != src_id)
+                .filter_map(|dst| {
+                    let node = graph.callables.get(dst)?;
+                    Some((*dst, owner_from_qn(&node.qualified_name).unwrap_or("")))
+                })
+                .collect();
+            let rule = graph
+                .callables
+                .get(&src_id)
+                .map_or("", |n| n.qualified_name.split('.').next().unwrap_or(""));
+            // One pick per class of a `<A, B>:` rule.
+            let mut picks: Vec<(Confidence, Vec<CallableId>)> = Vec::new();
+            if let Some(path) = r.context.strip_prefix("import:") {
+                picks.extend(kv.imported(graph, path, &targets));
+            } else {
+                // `root.remote_rv.goto_path()` has the context `Remote_rv`,
+                // the attribute capitalised; a field the rule's class declares
+                // under the name says the type.
+                let refined = kv.field_type(rule, &r.receiver_hint);
+                let owners = refined.unwrap_or(&r.context);
+                for class in owners.split(',') {
+                    let Some((score, mut best)) = kv.methods_of(class, &targets) else {
+                        continue;
+                    };
+                    let several = best.len() > 1;
+                    if several {
+                        best = kivy_nearest(graph, f, &best);
+                    }
+                    let confidence = if several || score < 3 {
+                        Confidence::Medium
+                    } else {
+                        Confidence::High
+                    };
+                    picks.push((confidence, best));
                 }
             }
-            let (confidence, chosen) = if scored.is_empty() {
+            if picks.is_empty() {
                 // Name-only fallback: decide on receiver_hint, not
                 // context (which is the rule class name, never "root").
                 let hint = r.receiver_hint.as_str();
                 let first_seg = hint.split('.').next().unwrap_or(hint);
                 let bare = matches!(first_seg, "" | "root" | "self" | "app" | "App");
                 let rooted_chain = bare && hint.contains('.');
+                // A bare name is no method: KV looks it up among its globals.
+                let method = hint.is_empty()
+                    && graph
+                        .callables
+                        .get(&python[0])
+                        .is_some_and(|n| n.kind != CallableKind::Function);
                 let candidate_ok = python.len() == 1
+                    && !method
+                    && !r.context.starts_with("import:")
                     && python[0] != src_id
                     && bare
                     && graph
@@ -1350,7 +1370,7 @@ fn link_kivy_python(
                     } else {
                         Confidence::Medium
                     };
-                    (conf, vec![python[0]])
+                    picks.push((conf, vec![python[0]]));
                 } else {
                     out.unresolved.push(AuditUnresolvedCall::new(
                         Some(src_id),
@@ -1366,14 +1386,9 @@ fn link_kivy_python(
                     ));
                     continue;
                 }
-            } else {
-                let max = scored.iter().map(|(s, _)| *s).max().unwrap_or(0);
-                let best: Vec<CallableId> = scored
-                    .into_iter()
-                    .filter(|(s, _)| *s == max)
-                    .map(|(_, id)| id)
-                    .collect();
-                if best.len() > fanout_cap {
+            }
+            for (confidence, chosen) in picks {
+                if chosen.len() > fanout_cap {
                     out.unresolved.push(AuditUnresolvedCall::new(
                         Some(src_id),
                         f.file,
@@ -1382,67 +1397,283 @@ fn link_kivy_python(
                         r.name.clone(),
                         r.receiver_hint.clone(),
                         UnresolvedReason::FanoutCapExceeded {
-                            candidates: best.len() as u32,
+                            candidates: chosen.len() as u32,
                         },
                     ));
                     continue;
                 }
-                let conf = if best.len() == 1 && max >= 3 {
-                    Confidence::High
-                } else {
-                    Confidence::Medium
-                };
-                (conf, best)
-            };
-            let uncertain = crate::cross_file::cause_of(confidence, chosen.len());
-            for dst in chosen {
-                if !seen.insert((src_id, dst, r.site_byte)) {
-                    continue;
+                let uncertain = crate::cross_file::cause_of(confidence, chosen.len());
+                for dst in chosen {
+                    if !seen.insert((src_id, dst, r.site_byte)) {
+                        continue;
+                    }
+                    out.edges.push(CallEdge {
+                        src: src_id,
+                        dst,
+                        site_line: r.site_line,
+                        site_byte: r.site_byte,
+                        confidence,
+                        via: Via::Ffi("kv-python".into()),
+                        resolver: resolver.clone(),
+                        weight: 1,
+                        uncertain,
+                    });
                 }
-                out.edges.push(CallEdge {
-                    src: src_id,
-                    dst,
-                    site_line: r.site_line,
-                    site_byte: r.site_byte,
-                    confidence,
-                    via: Via::Ffi("kv-python".into()),
-                    resolver: resolver.clone(),
-                    weight: 1,
-                    uncertain,
-                });
             }
         }
     }
 }
 
-fn kivy_owner_score(
-    preferred: &str,
-    owner: &str,
-    app_classes: &HashSet<String>,
-    app_roots: &HashSet<String>,
-) -> i32 {
-    if preferred.is_empty() || owner.is_empty() {
-        return 0;
-    }
-    if preferred == "app.root" {
-        return if set_has(app_roots, owner) { 4 } else { 0 };
-    }
-    if preferred == "App" {
-        if set_has(app_classes, owner) {
-            return 4;
+/// The Python classes, modules and fields KV names can reach.
+struct KivyClasses {
+    app_classes: std::collections::BTreeSet<String>,
+    app_roots: std::collections::BTreeSet<String>,
+    /// Class → the last segment of each base, of Python classes and of
+    /// `<Dyn@Base>:` rules.
+    bases: HashMap<String, Vec<String>>,
+    /// Field → (class, type), as declared.
+    fields: HashMap<String, Vec<(String, String)>>,
+    /// Last segment of a module's path → its file and path segments.
+    modules: HashMap<String, Vec<(cgg_core::FileId, Vec<String>)>>,
+}
+
+fn last_segment(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
+}
+
+impl KivyClasses {
+    fn new(graph: &Graph, facts: &[FileFacts]) -> Self {
+        let mut bases: HashMap<String, Vec<String>> = HashMap::new();
+        let mut fields: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        let mut modules: HashMap<String, Vec<(cgg_core::FileId, Vec<String>)>> =
+            HashMap::new();
+        for f in facts {
+            if !matches!(f.language.as_str(), "python" | "kivy") {
+                continue;
+            }
+            for c in &f.classes {
+                let of = bases
+                    .entry(last_segment(&c.class_qn).to_string())
+                    .or_default();
+                for b in &c.base_types {
+                    let b = last_segment(b).to_string();
+                    if !of.contains(&b) {
+                        of.push(b);
+                    }
+                }
+            }
+            for c in &f.class_fields {
+                // A Kivy descriptor's name (`ObjectProperty`) is not the type
+                // of the value.
+                if !c.type_name.ends_with("Property") {
+                    fields.entry(c.field_name.clone()).or_default().push((
+                        last_segment(&c.class_qn).to_string(),
+                        c.type_name.clone(),
+                    ));
+                }
+            }
+            if f.language == "python" {
+                let path = f.path.with_extension("");
+                let mut segs: Vec<String> = path
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                if segs.last().is_some_and(|s| s == "__init__") {
+                    segs.pop();
+                }
+                if let Some(last) = segs.last().cloned() {
+                    modules.entry(last).or_default().push((f.file, segs));
+                }
+            }
         }
-        if owner.ends_with("App") {
-            return 2;
+        let (mut app_classes, app_roots) = kivy_app_context(graph, facts);
+        let mut out = Self {
+            app_classes: Default::default(),
+            app_roots: app_roots.into_iter().collect(),
+            bases,
+            fields,
+            modules,
+        };
+        // An `App` of its own with no `build`, and one through a base.
+        let mut derived: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (class, bases) in &out.bases {
+            for b in bases {
+                derived.entry(b).or_default().push(class);
+            }
         }
-        return 0;
+        // Those `kivy_app_context` found are walked from too.
+        let mut derived_seen: HashSet<&str> = HashSet::new();
+        let mut open: Vec<&str> = derived
+            .iter()
+            .filter(|(b, _)| is_kivy_app_base(b))
+            .flat_map(|(_, of)| of.iter().copied())
+            .collect();
+        while let Some(class) = open.pop() {
+            if derived_seen.insert(class) {
+                app_classes.insert(class.to_string());
+                open.extend(derived.get(class).into_iter().flatten().copied());
+            }
+        }
+        out.app_classes = app_classes.into_iter().collect();
+        out
     }
-    if owner == preferred {
-        return 4;
+
+    /// The class and the classes it inherits from, nearest first.
+    fn lineage<'a>(&'a self, class: &'a str) -> Vec<&'a str> {
+        let mut out = vec![class];
+        let mut seen: HashSet<&str> = out.iter().copied().collect();
+        let mut i = 0;
+        while i < out.len() {
+            for b in self.bases.get(out[i]).into_iter().flatten() {
+                if seen.insert(b) {
+                    out.push(b);
+                }
+            }
+            i += 1;
+        }
+        out
     }
-    if owner.eq_ignore_ascii_case(preferred) {
-        return 3;
+
+    /// The candidates that are the method of `class`, its own or inherited,
+    /// and how well the class matched: 4 by name, 3 but for case, 2 an app by
+    /// its name's ending.
+    fn methods_of(
+        &self,
+        class: &str,
+        targets: &[(CallableId, &str)],
+    ) -> Option<(i32, Vec<CallableId>)> {
+        if class.is_empty() {
+            return None;
+        }
+        let of = |accept: &dyn Fn(&str) -> bool| -> Vec<CallableId> {
+            targets
+                .iter()
+                .filter(|(_, owner)| !owner.is_empty() && accept(owner))
+                .map(|(id, _)| *id)
+                .collect()
+        };
+        let inherited = |class: &str| {
+            self.lineage(class)
+                .into_iter()
+                .map(|c| of(&|o| o == c))
+                .find(|v| !v.is_empty())
+                .unwrap_or_default()
+        };
+        let all = |classes: &std::collections::BTreeSet<String>| {
+            let mut found: Vec<CallableId> = Vec::new();
+            for id in classes.iter().flat_map(|c| inherited(c)) {
+                if !found.contains(&id) {
+                    found.push(id);
+                }
+            }
+            found
+        };
+        let picks: Vec<(i32, Vec<CallableId>)> = match class {
+            "app.root" => vec![(4, all(&self.app_roots))],
+            "App" => vec![
+                (4, all(&self.app_classes)),
+                (2, of(&|o| o.ends_with("App"))),
+            ],
+            _ => vec![
+                (4, inherited(class)),
+                (3, of(&|o| o.eq_ignore_ascii_case(class))),
+            ],
+        };
+        picks.into_iter().find(|(_, v)| !v.is_empty())
     }
-    0
+
+    /// The type of the last name of `receiver` as a field: of the rule's class
+    /// or one it inherits from, else the one type every class that declares
+    /// the field gives it.
+    fn field_type(&self, rule: &str, receiver: &str) -> Option<&str> {
+        let (_, field) = receiver.rsplit_once('.')?;
+        if matches!(field, "root" | "self" | "app" | "parent" | "ids") {
+            return None;
+        }
+        let declared = self.fields.get(field)?;
+        self.lineage(rule)
+            .into_iter()
+            .find_map(|c| declared.iter().find(|(class, _)| class == c))
+            .or_else(|| {
+                let first = declared.first()?;
+                declared.iter().all(|(_, t)| *t == first.1).then_some(first)
+            })
+            .map(|(_, t)| last_segment(t))
+    }
+
+    /// The function or method a `#:import` path leads to. The longest prefix
+    /// that is a module of the tree says the file; what follows is a class
+    /// (`high`) or a value (`medium`, when the file has one method so named).
+    fn imported(
+        &self,
+        graph: &Graph,
+        path: &str,
+        targets: &[(CallableId, &str)],
+    ) -> Option<(Confidence, Vec<CallableId>)> {
+        let segs: Vec<&str> = path.split('.').collect();
+        let (files, rest) = (1..=segs.len()).rev().find_map(|n| {
+            let files: Vec<cgg_core::FileId> = self
+                .modules
+                .get(segs[n - 1])?
+                .iter()
+                .filter(|(_, m)| {
+                    m.len() >= n
+                        && m[m.len() - n..].iter().zip(&segs).all(|(a, b)| a == b)
+                })
+                .map(|(f, _)| *f)
+                .collect();
+            (!files.is_empty()).then_some((files, &segs[n..]))
+        })?;
+        let inside: Vec<(CallableId, &str, bool)> = targets
+            .iter()
+            .filter_map(|(id, owner)| {
+                let n = graph.callables.get(id)?;
+                files.contains(&n.file).then_some((
+                    *id,
+                    *owner,
+                    n.kind == CallableKind::Function,
+                ))
+            })
+            .collect();
+        let pick = |accept: &dyn Fn(&str, bool) -> bool| -> Vec<CallableId> {
+            inside
+                .iter()
+                .filter(|(_, owner, function)| accept(owner, *function))
+                .map(|(id, _, _)| *id)
+                .collect()
+        };
+        let (confidence, found) = match rest.last() {
+            None => (Confidence::High, pick(&|_, function| function)),
+            Some(class) => match pick(&|owner, _| owner == *class) {
+                v if v.is_empty() => (Confidence::Medium, pick(&|_, function| !function)),
+                v => (Confidence::High, v),
+            },
+        };
+        match found.len() {
+            0 => None,
+            1 => Some((confidence, found)),
+            // Several classes of the module have the method, or several
+            // modules the path: no one of them is meant.
+            _ if confidence == Confidence::Medium => None,
+            _ => Some((Confidence::Medium, found)),
+        }
+    }
+}
+
+/// Of same-named classes' methods, those outside tests, and of these the ones
+/// nearest the KV file.
+fn kivy_nearest(graph: &Graph, f: &FileFacts, ids: &[CallableId]) -> Vec<CallableId> {
+    let nodes: Vec<_> = ids
+        .iter()
+        .filter_map(|id| graph.callables.get(id))
+        .collect();
+    let shipped: Vec<_> = nodes
+        .iter()
+        .copied()
+        .filter(|n| n.test_role.is_none())
+        .collect();
+    let from = if shipped.is_empty() { &nodes } else { &shipped };
+    nearest(graph, f, from).iter().map(|n| n.id).collect()
 }
 
 fn set_has(set: &HashSet<String>, owner: &str) -> bool {
@@ -1519,55 +1750,7 @@ fn kivy_app_context(
 fn is_kivy_app_base(b: &str) -> bool {
     b.rsplit('.')
         .next()
-        .unwrap_or(b)
-        .eq_ignore_ascii_case("App")
-}
-
-/// Resolve a receiver chain like `root.remote_rv.goto_path()` through
-/// class-field declarations.
-///
-/// The extraction pass produces context "Remote_rv" (capitalised
-/// heuristic), but the rule class may declare
-/// `remote_rv: DataRV` or `remote_rv = DataRV()`. When the field's type
-/// name matches a Python class, use that instead of the capitalised
-/// guess.  Kivy `*Property()` descriptors are skipped — their type name
-/// is the descriptor, not the stored value.
-fn refine_owner_via_fields(
-    preferred: &str,
-    receiver: &str,
-    field_types: &HashMap<(String, String), String>,
-) -> Option<String> {
-    if preferred.is_empty() || receiver.is_empty() || field_types.is_empty() {
-        return None;
-    }
-    let segments: Vec<&str> = receiver.split('.').collect();
-    if segments.len() < 2 {
-        return None;
-    }
-    let field = *segments.last()?;
-    if matches!(field, "root" | "self" | "app" | "parent" | "ids") {
-        return None;
-    }
-    // Prefer the rule class (preferred), but fall back to any class
-    // that declares this field.
-    let mut fallback: Option<&str> = None;
-    for ((class, fname), tname) in field_types {
-        if fname != field {
-            continue;
-        }
-        // Skip Kivy descriptor types — their name is the descriptor,
-        // not the value type stored in the attribute.
-        if tname.ends_with("Property") {
-            continue;
-        }
-        if class.rsplit('.').next() == Some(preferred) {
-            return Some(tname.clone());
-        }
-        if fallback.is_none() {
-            fallback = Some(tname.as_str());
-        }
-    }
-    fallback.map(|s| s.to_string())
+        .is_some_and(|b| b.eq_ignore_ascii_case("App") || b == "MDApp")
 }
 
 /// Smallest-enclosing-range callable for `(file, byte)`.

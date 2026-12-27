@@ -62,6 +62,7 @@ impl LanguagePlugin for AsmPlugin {
             data_section: false,
             go: false,
             macros: c_macros(path, source),
+            macro_budget: FILE_MACRO_BUDGET,
             no_macro_end: false,
             register_like: Vec::new(),
         };
@@ -877,7 +878,7 @@ fn label_at(s: &[u8]) -> Option<(String, usize)> {
         let inner = text.split_once('(')?.1;
         inner.trim_end_matches(')').trim().to_string()
     } else if name_end < end && s.get(end + 1).is_some_and(|b| !b.is_ascii_whitespace())
-        || is_register(&text) && s.get(end + 1).is_some_and(u8::is_ascii_digit)
+        || s.get(end + 1).is_some_and(u8::is_ascii_digit)
     {
         // ca65 `bcc :+`, a branch to an unnamed label; armasm `IF :DEF:X`;
         // Hexagon `r17:16 = memd(r0)`, a register pair.
@@ -981,6 +982,8 @@ struct AsmMacro {
 /// operations one use may read.
 const MACRO_DEPTH: usize = 6;
 const MACRO_BUDGET: usize = 256;
+/// The same for all the uses of a file.
+const FILE_MACRO_BUDGET: usize = 200_000;
 
 /// Replace each macro parameter in `text` by its argument.
 fn substitute(text: &str, args: &[(String, String)]) -> String {
@@ -1162,6 +1165,7 @@ struct AsmReader<'a> {
     /// Inside Go assembly, whose labels are all local to their `TEXT`.
     go: bool,
     macros: HashMap<String, AsmMacro>,
+    macro_budget: usize,
     /// A macro definition of the file has no end.
     no_macro_end: bool,
     /// Branches to a name that reads as a register (`bl f1`): calls when the
@@ -1256,6 +1260,7 @@ impl AsmReader<'_> {
         name: String,
         mut def: AsmMacro,
     ) -> usize {
+        let (refs, held) = (self.facts.references.len(), self.register_like.len());
         let mut depth = 1;
         let mut i = from;
         while i < stmts.len() {
@@ -1286,6 +1291,8 @@ impl AsmReader<'_> {
         if depth > 0 {
             // No end this knows: the lines after the header are code.
             self.no_macro_end = true;
+            self.facts.references.truncate(refs);
+            self.register_like.truncate(held);
             return from;
         }
         self.macros.insert(name, def);
@@ -1300,8 +1307,10 @@ impl AsmReader<'_> {
         }
         let mut labels = Vec::new();
         let mut calls = Vec::new();
-        let mut budget = MACRO_BUDGET;
+        let allowed = MACRO_BUDGET.min(self.macro_budget);
+        let mut budget = allowed;
         self.expand(head, ops, 0, &mut budget, &mut labels, &mut calls);
+        self.macro_budget -= allowed - budget;
         if labels.is_empty()
             && calls.is_empty()
             && let Some((name, token)) = function_begun(head, ops)
@@ -1762,5 +1771,102 @@ mod tests {
         assert_eq!(nasm.definitions[1].vis, Vis::Private);
         let plain = extract("f:\n\tret\n");
         assert_eq!(plain.definitions[0].vis, Vis::Unknown);
+    }
+
+    #[test]
+    fn function_macros_define_a_callable() {
+        let f = extract(
+            "#include <linux/linkage.h>\nSYM_FUNC_START(foo)\nfoo:\n\tcall bar\n\tret\n\
+             SYM_FUNC_END(foo)\nSYM_FUNC_START_LOCAL(bar)\n\tret\nSYM_FUNC_END(bar)\n\
+             ENTRY(old)\n\tjmp foo\nEND(old)\nWEAK(w)\n\tret\nFUNCTION(lk)\n\tbl foo\n\
+             ENTRY(CNAME(wrapped))\n\tret\ncglobal px_add, 4, 5, 6, dst\n\tcall foo\n\
+             SYM_DATA_START(tbl)\n\t.quad foo\nSYM_DATA_END(tbl)\n",
+        );
+        assert_eq!(
+            names(&f),
+            vec!["foo", "bar", "old", "w", "lk", "wrapped", "px_add"]
+        );
+        assert_eq!(calls(&f), vec!["bar", "foo", "foo", "foo"]);
+        let vis: Vec<&str> = f
+            .definitions
+            .iter()
+            .map(|d| d.visibility.as_str())
+            .collect();
+        assert_eq!(
+            vis,
+            vec![
+                "global", "local", "global", "weak", "global", "global", "global"
+            ]
+        );
+        // Not a function: an end macro, a register, a piece of a macro.
+        let f = extract("END(foo)\nENTRY(sp)\nENTRY(\\name)\nSYM_FUNC_END(x)\n");
+        assert!(f.definitions.is_empty(), "{:?}", f.definitions);
+    }
+
+    #[test]
+    fn macros_of_the_file_expand_at_their_use() {
+        // GAS, with a named and a default argument.
+        let f = extract(
+            "main:\n\tcall first\n\tret\n.macro FN name, to=dflt\n.globl \\name\n\\name:\n\
+             \tcall \\to\n.endm\nFN one\n\tret\nFN two, other\nFN three to=named\n",
+        );
+        assert_eq!(names(&f), vec!["main", "one", "two", "three"]);
+        let main_end = f.definitions[0].end_byte;
+        let body = f.references.iter().find(|r| r.name == "dflt").unwrap();
+        assert!(body.site_byte > main_end, "the body is not `main`'s");
+        assert_eq!(calls(&f), vec!["first", "dflt", "other", "named"]);
+        assert_eq!(f.definitions[1].vis, Vis::Public);
+        // The C preprocessor, over several lines, with a paste.
+        let f = extract(
+            "#define SYSCALL(name) \\\n  .globl name; \\\n  name: \\\n    movl $SYS_ ## name, %eax; \\\n    ret\n\
+             #define R(n) n ## _ret: call done\nSYSCALL(fork)\nSYSCALL(exit)\nR(x)\n",
+        );
+        assert_eq!(names(&f), vec!["fork", "exit", "x_ret"]);
+        assert_eq!(calls(&f), vec!["done"]);
+        // A definition with no end hides nothing.
+        let f = extract(".macro open x\nf:\n\tcall g\ng:\n\tret\n");
+        assert_eq!(names(&f), vec!["f", "g"]);
+        assert_eq!(calls(&f), vec!["g"]);
+    }
+
+    #[test]
+    fn statements_share_lines_and_comments_hold_none() {
+        let f = extract(
+            "f: call g; call h // call x\n\tcall i # call x\n\t/* call x */ call j\n\
+             \tsub sp, sp, #16\n\tbl k @ call x\n\t.type f, @function; g: ret\n",
+        );
+        assert_eq!(names(&f), vec!["f", "g"]);
+        assert_eq!(calls(&f), vec!["g", "h", "i", "j", "k"]);
+        // A line that begins with `;` makes `;` a comment.
+        let f = extract("; NASM\nf:\n\tcall g ; call x\n");
+        assert_eq!(calls(&f), vec!["g"]);
+        // Labels: MASM and ca65 procedures, not ca65's `:+`, armasm's `:DEF:`
+        // or a Hexagon register pair.
+        let f = extract(
+            "foo PROC\n\tcall g\nfoo ENDP\n.proc bar\n\tbcc :+\n@loc:\n:\n.endproc\n\
+             \tIF :DEF:X\n\tr17:16 = memd(r0)\nBUF: DS 4\n",
+        );
+        assert_eq!(names(&f), vec!["foo", "bar"]);
+    }
+
+    #[test]
+    fn branch_mnemonics_and_operands() {
+        let f = extract(
+            "m:\n\tbleq a1x\n\tb.w b1x\n\tblxne c1x\n\tbeq+ d1x\n\tcall *e1x@GOTPCREL(%rip)\n\
+             \tldr pc, =f1x\n\tbl CNAME(g1x)\n\tbl f7\n\tjr t0\n\tcall *tbl(,%rax,8)\n\
+             f7:\n\tret\n",
+        );
+        assert_eq!(
+            calls(&f),
+            vec!["a1x", "b1x", "c1x", "d1x", "e1x", "f1x", "g1x", "f7"]
+        );
+    }
+
+    #[test]
+    fn go_labels_are_local() {
+        let f = extract(
+            "#include \"textflag.h\"\nTEXT ·Foo(SB), NOSPLIT, $0-8\nloop:\n\tJMP loop\n\tRET\n",
+        );
+        assert!(f.definitions.is_empty() && f.references.is_empty());
     }
 }
