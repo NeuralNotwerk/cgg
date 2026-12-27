@@ -563,6 +563,12 @@ pub struct DefRecord {
     #[serde(skip)]
     pub cpp_member: bool,
 
+    /// C family: a body whose own file declares it `static` in a prototype
+    /// only (`static int f(void); int f(void) { … }`): no other file can
+    /// name it. In-memory only.
+    #[serde(skip)]
+    pub declared_static: bool,
+
     /// Rust: the generic parameters of the `impl` block the method is
     /// written in, with their bounds and the block's `where` clause
     /// (`B: Backend, T` for `impl<B: Backend, T> S<B, T>`), so a parameter

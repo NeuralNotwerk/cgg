@@ -11,6 +11,7 @@
 use std::collections::{HashMap, HashSet};
 
 use cgg_core::{CallableId, DefVariant, FileFacts, FileId};
+use cgg_lang::c_units::{is_source_file, says_static};
 
 use crate::cpp_scope::{last_segment, named_scopes, scope_of};
 use crate::modules::FileModules;
@@ -71,22 +72,6 @@ pub(crate) type Closure = (Vec<FileId>, HashSet<FileId>);
 
 fn is_c_family(f: &FileFacts) -> bool {
     matches!(f.language.as_str(), "c" | "cpp" | "objc")
-}
-
-/// A file compiled by itself, by its extension.
-fn is_source_file(path: &std::path::Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-        matches!(
-            e.to_ascii_lowercase().as_str(),
-            "c" | "cc" | "cpp" | "cxx" | "c++" | "cu" | "hip" | "m" | "mm"
-        )
-    })
-}
-
-/// Whether the head of a function's signature says `static`.
-fn says_static(signature: &str) -> bool {
-    let head = signature.split('(').next().unwrap_or(signature);
-    head.split_whitespace().any(|w| w == "static")
 }
 
 /// What the bases of the tree's C++ classes declare, by bare class name.
@@ -229,7 +214,8 @@ impl CppVisibility {
                 if unit {
                     let unnamed = scope.is_some_and(|s| s.contains("(anonymous)"));
                     let free = !d.class_member && d.variant != DefVariant::Constructor;
-                    let internal = free && says_static(&d.signature_hint);
+                    let internal = free
+                        && (d.declared_static || says_static(&d.signature_hint));
                     if declared_here.is_some() || unnamed || internal {
                         let derived = declared_here
                             .filter(|has_base| **has_base)
