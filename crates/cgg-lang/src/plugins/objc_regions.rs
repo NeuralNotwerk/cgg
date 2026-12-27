@@ -149,16 +149,13 @@ pub(super) fn merge_cpp(
     }
     let read = plugin.extract(ctx, file, path, &tree, &out);
     facts.member_scopes = read.member_scopes;
-    // The members only: a call of a namespace's function is found by its
-    // bare name, which is how the Objective-C plugin records one.
     let (mut found, rest): (Vec<DefRecord>, Vec<DefRecord>) = read
         .definitions
         .into_iter()
         .filter(|d| regions.at(d.start_byte as usize).is_none())
         .partition(|d| {
             d.qualified_name.contains("::")
-                && (d.class_member
-                    || d.signature_hint.contains(&format!("::{}", d.simple_name)))
+                && (d.class_member || names_its_scope(d))
         });
     for d in &mut found {
         d.cpp_member = true;
@@ -201,6 +198,20 @@ pub(super) fn merge_cpp(
             o.signature_hint = d.signature_hint.clone();
         }
     }
+    // A function of a namespace, which the Objective-C grammar reads through.
+    let scoped: std::collections::HashMap<(u32, &str), &str> = rest
+        .iter()
+        .filter(|d| free(d) && d.qualified_name.contains("::"))
+        .map(|d| ((d.end_byte, &*d.simple_name), &*d.qualified_name))
+        .collect();
+    for o in &mut facts.definitions {
+        if o.variant == cgg_core::DefVariant::FreeFunction
+            && o.has_body
+            && let Some(q) = scoped.get(&(o.end_byte, &o.simple_name))
+        {
+            o.qualified_name = q.to_string();
+        }
+    }
     // A function whose return type (`std::map<A, B>`) the Objective-C
     // grammar cannot read, or one of a namespace it lost.
     let kept: std::collections::HashSet<&str> = facts
@@ -219,7 +230,6 @@ pub(super) fn merge_cpp(
         })
         .collect();
     for d in &mut lost {
-        d.qualified_name = d.simple_name.clone();
         d.variant = cgg_core::DefVariant::FreeFunction;
     }
     // The head of one of these, read as a call of it.
@@ -232,6 +242,16 @@ pub(super) fn merge_cpp(
     });
     facts.definitions.extend(found);
     facts.definitions.extend(lost);
+}
+
+/// Whether a definition outside its class or namespace writes it
+/// (`int K::f() {…}`); `std::optional<int> opt()` does not.
+fn names_its_scope(d: &DefRecord) -> bool {
+    let name = format!("::{}", d.simple_name);
+    d.signature_hint.match_indices(&name).any(|(i, _)| {
+        !d.signature_hint[i + name.len()..]
+            .starts_with(|c: char| c.is_alphanumeric() || c == '_')
+    })
 }
 
 /// Blanks in `out` what C++ has no syntax for, reading `code` (`out` with its
