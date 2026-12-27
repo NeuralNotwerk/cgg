@@ -612,3 +612,16 @@ fn messages_do_not_depend_on_worker_count() {
     assert!(!one.is_empty());
     assert_eq!(one, many);
 }
+
+/// A C++ class above an unnamed namespace does not take the namespace's
+/// functions with it.
+#[test]
+fn a_class_before_an_unnamed_namespace_keeps_its_functions() {
+    for body in ["\nvoid launch(int) {}\n", " void launch(int) {} "] {
+        let src = format!(
+            "struct Dev {{ void take() {{}} }};\nnamespace {{{body}}}\nvoid own(Dev& d) {{ launch(2); }}\n"
+        );
+        let es = edges(&[("a.mm", &src)]);
+        assert_eq!(from(&es, "own"), ["launch high"], "{es:?}");
+    }
+}
