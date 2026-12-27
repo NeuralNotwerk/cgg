@@ -79,9 +79,9 @@ struct Types<'a> {
     by_stem: HashMap<&'a str, Vec<String>>,
     /// Path -> the methods it declares, of those some value is named like.
     methods: HashMap<String, HashSet<&'a str>>,
-    /// Scala: path and name of those of them that take arguments, and of
-    /// those with no body.
-    taking: HashSet<(String, &'a str)>,
+    /// Scala: path and name of those of them that have a parameter list, with
+    /// whether it has parameters, and of those with no body.
+    taking: HashSet<(String, &'a str, bool)>,
     bodyless: HashMap<(String, &'a str), Vec<Placed>>,
     /// The types that declare each of those methods.
     declaring: HashMap<&'a str, Vec<String>>,
@@ -107,8 +107,9 @@ enum Lent {
     Declared(Vec<Placed>),
 }
 
-/// Whether the Scala method `d` has a parameter list a call writes out.
-fn takes_arguments(d: &DefRecord) -> bool {
+/// Whether the parameter list of the Scala method `d` has parameters; `None`
+/// when it has no list that a call writes out.
+fn takes_arguments(d: &DefRecord) -> Option<bool> {
     let after = |s: &str, name: &str| {
         let at = s.find(&format!("def {name}"))? + 4 + name.len();
         let rest = s[at..].trim_start();
@@ -129,9 +130,9 @@ fn takes_arguments(d: &DefRecord) -> bool {
         };
         rest.strip_prefix('(').map(|p| p.trim_start().to_string())
     };
-    after(&d.signature_hint, &d.simple_name).is_some_and(|p| {
-        !p.starts_with(')') && !p.starts_with("implicit ") && !p.starts_with("using ")
-    })
+    after(&d.signature_hint, &d.simple_name)
+        .filter(|p| !p.starts_with("implicit ") && !p.starts_with("using "))
+        .map(|p| !p.starts_with(')'))
 }
 
 /// The path of the type `d` is a member of.
@@ -245,9 +246,11 @@ impl<'a> Types<'a> {
                     && let Some(path) = owner_of(f, d)
                 {
                     let name = d.simple_name.as_str();
-                    if lang == "scala" && takes_arguments(d) {
-                        t.taking.insert((path.clone(), name));
-                    } else if lang == "scala" && !d.has_body {
+                    let takes = (lang == "scala").then(|| takes_arguments(d)).flatten();
+                    if let Some(some) = takes {
+                        t.taking.insert((path.clone(), name, some));
+                    }
+                    if lang == "scala" && !d.has_body && takes != Some(true) {
                         t.bodyless
                             .entry((path.clone(), name))
                             .or_default()
@@ -379,8 +382,8 @@ impl<'a> Types<'a> {
     }
 
     /// Scala: the method of `s` or a base of it that the call `r` may mean
-    /// though a value has its name: one taking arguments, if the call passes
-    /// some, or the declaration that the value implements.
+    /// though a value has its name: one with a parameter list the call fits,
+    /// or the declaration that the value implements.
     fn lent_method(
         &self,
         fi: usize,
@@ -414,7 +417,8 @@ impl<'a> Types<'a> {
                     }
                 }
                 let at = (p, r.name.as_str());
-                if !r.paren_less && self.taking.contains(&at) {
+                let takes = |some| self.taking.contains(&(at.0.clone(), at.1, some));
+                if !r.paren_less && (takes(true) || r.arity == Some(0) && takes(false)) {
                     return Some(Lent::Overload);
                 }
                 if let Some(d) = self.bodyless.get(&at) {

@@ -581,3 +581,19 @@ class C(val children: Int) extends Mid { def r() = children }
         &["C::r -> Tree::children high"],
     );
 }
+
+#[test]
+fn a_scala_method_with_an_empty_list_is_an_overload_of_the_value() {
+    assert_edges(
+        &[(
+            "c.scala",
+            "class B { def cols() = 1 ; def fun(): Int = 1 }
+class C(cols: Int, fun: Int => Int) extends B {
+  def r() = cols()
+  def s() = fun(1) + cols
+}
+",
+        )],
+        &["C::r -> B::cols high"],
+    );
+}
