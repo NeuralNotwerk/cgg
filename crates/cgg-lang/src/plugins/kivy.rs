@@ -681,7 +681,7 @@ fn scan_expression_parts(node: Node, source: &[u8], out: &mut Vec<KvCall>) {
                 } else {
                     let line = (n.start_position().row as u32) + 1;
                     let byte = n.start_byte() as u32;
-                    if !(last_was_dot && !path.is_empty()) {
+                    if !last_was_dot || path.is_empty() {
                         path.clear();
                         if last_was_dot {
                             // A member of a value no name stands for:
