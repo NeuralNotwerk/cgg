@@ -203,7 +203,7 @@ cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
 | `--metrics` | sidecar | Force audit output to a specific file |
 | `--audit-format` | json | `json` (batched) or `jsonl` (streaming) |
 | `--no-update-check` | off | No effect — accepted for compatibility; cgg makes no network calls |
-| `-v` / `-q` | — | `-v`, `-vv` raise log verbosity; `-q` silences everything except errors and the notices the output cannot carry itself (a rollup, the `--since` summary, "no path", files `--lang` excluded, an `--ignore-attributes` that matched nothing) |
+| `-v` / `-q` | — | `-v`, `-vv` raise log verbosity; `-q` silences everything except errors and the notices the output cannot carry itself (a rollup, the `--since` summary, "no path", a `--filter` or `--exclude-*` that left no callable, files `--lang` excluded, an `--ignore-attributes` that matched nothing) |
 
 ## Library
 
@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(16154 callables, 53554 edges, 12906 cross-file, 4093ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(16154 callables, 53554 edges, 12906 cross-file, 5596ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -1699,7 +1699,11 @@ function each call site actually targets:
    language boundaries. A Rust `extern` item, a .NET `[DllImport]` stub and
    a cgo `C.f()` reach the C-linkage definition; so does a name looked up in
    a loaded library (Rust `lib.get(b"f")`, Python `ctypes` and cffi, `dlsym`,
-   `GetProcAddress`, koffi), at `medium`, in every library that defines it
+   `GetProcAddress`, koffi), at `medium`, in every library that defines it, or
+   only in the one the load names when a path in the tree has that name. Past
+   16 definitions (or `--fanout-cap`, if larger) no edge is drawn and the site
+   is listed as unresolved. A name the C library exports (`malloc`) needs the
+   library's name on the path, and a system library (`kernel32`) binds nothing
 5. **Descriptor linking** — `$ref` and shape-member edges for the
    interface languages (Smithy, Protobuf, GraphQL, OpenAPI, AsyncAPI)
 6. **Framework entry points** — recognise where control enters from
@@ -1786,7 +1790,7 @@ never changes an in-tree edge
 | `third-party` | A package, crate, module or namespace imported from outside the tree |
 | `stdlib` | The language's standard library, runtime and builtins |
 | `system` | The OS interface: syscall instructions, POSIX/Win32 APIs, OS-binding modules (`libc`, `golang.org/x/sys`) |
-| `native` | FFI and dynamic loading: `DllImport`, `#[link]` blocks, `foreign import`, OCaml `external`, cgo, `dlopen`, `ctypes.CDLL`, `System.loadLibrary`, and calls through a loaded handle (`dlsym`, `GetProcAddress`, `lib.f()`), each hung off the declaring or calling function |
+| `native` | FFI and dynamic loading: `DllImport`, `#[link]` blocks, `foreign import`, OCaml `external`, cgo calls of functions the tree does not define, `dlopen`, `ctypes.CDLL`, `System.loadLibrary`, and calls through a loaded handle (`dlsym`, `GetProcAddress`, `lib.f()`), each hung off the declaring or calling function |
 | `process` | Programs the code runs: shell commands, `subprocess`, `exec.Command`, `Runtime.exec`, `Process.Start`, `system()`, backticks, `execute_process`, `fork`; named by the program run (`<dynamic>` when computed, `<fork>` for a bare fork) |
 | `sql` | Calls that send SQL to a database ([SQL labelling](#sql-labelling)): named by the database API's library and the statement's first verb (`<sql>::sqlite3::SELECT`, `<sql>::psycopg2::CALL`, `<sql>::pg::<dynamic>` for text built at run time with no literal head); each site carries `sql: {verbs, procedures, dynamic, parameter, groups}`, plus `groups_inferred` when the groups came from the API's name and `conflicting_api_group` when the text overrode it. The call's own library site becomes this one, so it is still counted once |
 | `unattributed` | Calls that leave the tree with no evidence naming the library |
@@ -2771,8 +2775,9 @@ Kotlin and Groovy trees that call Scala or mix JVM languages, for
 0.22.10, which changes them in Clojure, Zig and Solidity, for
 0.22.11, which changes them in CMake, Nix and Starlark, for
 0.22.12, which changes them in Fortran, VHDL and Apex, or for
-0.22.13, which changes them in C, C++, C#, Dart, Swift, Groovy and Kotlin,
-and in Rust, Go and Python trees that call C**:
+0.22.13, which changes them in C, C++, Objective-C, C#, Dart, Swift, Groovy
+and Kotlin, and in Rust, Go, Python, JavaScript and TypeScript trees that call
+C**:
 with 0.22.0, edges on the whole
 UVVM repository (VHDL) go from 896 to 41,138, and on Alamofire from 9,700
 to 7,517.

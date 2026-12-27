@@ -125,7 +125,31 @@ C (see Compatibility).
 
 ### Performance
 
-PERFORMANCE_TBD
+Release comparison against v0.22.12 (`scripts/compare-release.py`, all 500
+corpus repos, one at a time, cgg on its default threads; 0.22.12's timings read
+from the cache, only 0.22.13 timed): **747.4 s → 941.4 s (+25.9%), median
+per-repo delta +16.9%**. That is a busier machine, not a slower cgg: the 458
+repos whose edge counts do not change read 596.3 s → 755.4 s (+26.7%). Two
+measurements that do not depend on when each version ran:
+
+- 39 repos with unchanged edge counts, both release builds started together at
+  `--jobs 1`: 238.0 s → 234.1 s of CPU time (−1.6%), median −1.4%.
+- Instructions executed by development builds of both versions, counted with
+  valgrind at `--jobs 1`:
+
+| Repositories | Change per repository |
+| --- | --- |
+| C, C++, CUDA: FujiNet, cuda-samples, Redis, squeezelite-esp32, spdlog | +8.5%, +4.7%, +4.1%, +3.9%, +3.4% |
+| 10 of other languages or that looked slower in the timings above | −0.6% to +2.4% |
+
+FujiNet holds SQLite in one 9 MB file that mentions `dlsym`, which is now read
+for the names it looks up. That reading was quadratic in the length of a
+function, and under `--externals` it was so in earlier releases too; the file
+now takes 1.2 s of it, where it took 14 s.
+
+42 repos change. Edges go from 14,966,053 to 14,954,374 (26 repos have fewer,
+16 more), unresolved calls from 6,566,061 to 6,464,732 and dead-code findings
+from 1,481,809 to 1,480,430; the 5,967,080 callables are the same.
 
 ### Compatibility
 
