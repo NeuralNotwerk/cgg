@@ -594,7 +594,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(16503 callables, 54997 edges, 13086 cross-file, 3759ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(16503 callables, 54997 edges, 13086 cross-file, 4035ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -2780,7 +2780,7 @@ Kotlin and Groovy trees that call Scala or mix JVM languages, for
 0.22.13, which changes them in C, C++, Objective-C, C#, Dart, Swift, Groovy
 and Kotlin, and in Rust, Go, Python, JavaScript and TypeScript trees that call
 C, or for 0.23.0, which changes them in Verilog, HCL, Lean, C, C++,
-Objective-C++, Scala, Dart, Swift and Kotlin, and in VHDL trees with
+Objective-C, Objective-C++, Scala, Dart, Swift and Kotlin, and in VHDL trees with
 components written in Verilog**:
 with 0.22.0, edges on the whole
 UVVM repository (VHDL) go from 896 to 41,138, and on Alamofire from 9,700
@@ -2956,9 +2956,11 @@ know](#adding-a-framework-cgg-does-not-know).
   machine-generated data, never hand-written code) is skipped and audited
   as `skip_reason: too-deep` instead of overflowing the stack and aborting
   the process, which is what 0.8.4 and earlier did. Lean and Verilog, which
-  cgg reads itself, are skipped the same way when blocks, `ifdef`s or local
-  names nest past 4,000, or a Lean file has over 256 namespaces and `open`s
-  in force.
+  cgg reads itself, are skipped the same way when Verilog blocks, brackets or
+  `ifdef`s or Lean local names nest past 4,000, or a Lean file has over 256
+  namespaces and `open`s in force. In a Verilog file that is read, a call
+  inside more than 200 nested brackets is not recorded, and the audit does
+  not list it.
 - Source lines exceeding a per-grammar byte threshold are skipped before
   parsing (`skip_reason: long-line`). Some tree-sitter grammars (Kivy KV)
   parse in time quadratic in line length; the guard prevents a multi-second
@@ -2982,7 +2984,8 @@ know](#adding-a-framework-cgg-does-not-know).
   and (opt-in via `--dynamic-dispatch`) dispatch to known implementors and
   overrides: Rust traits, C++ virtuals, class inheritance in Python, Java, C#,
   Kotlin, Scala, Groovy, TS, JS, Swift, Dart, PHP, Ruby, Solidity, Apex and
-  QL, Objective-C superclasses, protocols and categories, Go interfaces
+  QL, SystemVerilog classes (a virtual method to its overrides),
+  Objective-C superclasses, protocols and categories, Go interfaces
   (satisfied structurally) and Clojure protocols and multimethods; does not
   handle generics or fully dynamic typing in general. What it does read:
   TypeScript computed types on function locals and `this.` fields
@@ -2998,8 +3001,9 @@ know](#adding-a-framework-cgg-does-not-know).
   a cache is the obvious speedup for repeated runs over an unchanged
   tree — it is not implemented, and `--cache` / `--no-cache` were
   removed in 0.4.1 rather than left as flags that do nothing.
-- Languages without a published Rust tree-sitter grammar are not supported:
-  notably Tcl and Hack. Adding them would require vendoring C grammar sources.
+- Tcl and Hack are not supported: neither has a published Rust tree-sitter
+  grammar. Adding them would require vendoring C grammar sources or writing a
+  reader, as cgg does for Lean and Verilog.
 - `--stack-graphs` has no effect. The integration was removed in the
   tree-sitter 0.26 upgrade because upstream `tree-sitter-stack-graphs` pins
   tree-sitter 0.24 (ABI 14); the flag is still accepted so existing command
@@ -3045,8 +3049,9 @@ flight.
   implementation fan-out (`--dynamic-dispatch`) is wired for Rust traits,
   C++ virtual methods and member-pointer tables, class inheritance in
   Python, Java, C#, F#, Kotlin, Scala, Groovy, TS, JS, Swift, Dart, PHP,
-  Ruby, Solidity, Apex and QL, Objective-C superclasses, protocols and
-  categories, Go interfaces, and Clojure protocols and multimethods.
+  Ruby, Solidity, Apex and QL, SystemVerilog classes, Objective-C
+  superclasses, protocols and categories, Go interfaces, and Clojure
+  protocols and multimethods.
   An Objective-C protocol in a header that C or C++ reads too
   (`#ifdef __OBJC__`, or C++ beside it) has no callable, so only its
   adopters' overrides are linked. The members of a C++ class in an `.mm`

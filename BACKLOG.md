@@ -1386,6 +1386,10 @@ Left for later releases:
 
 ### Objective-C
 
+- **Objective-C++: `@available` loses the namespace.** In a `.mm` file with
+  `namespace n { int f() { if (@available(macOS 10.11, *)) … } }`, `f` is read
+  as `f` and not `n::f`, so callers stop at the header's prototype and
+  `--dead-code` lists what only `f` uses (58 findings in flutter's Metal code).
 - **UIKit and Cocoa delegate rows.** Add the UIScene set, view-controller hooks
   and delegate keywords, requiring a `:` for short keywords (prototype: Monal
   1,123 to 986, Hammerspoon 3,759 to 3,532).

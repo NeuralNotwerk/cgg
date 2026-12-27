@@ -132,7 +132,26 @@ Compatibility).
 
 ### Performance
 
-PERFORMANCE_TBD
+Release comparison against v0.22.13 (`scripts/compare-release.py`, all 500
+corpus repos, one at a time, cgg on its default threads; 0.22.13's timings read
+from the cache, only 0.23.0 timed): **941.4 s → 987.6 s (+4.9%), median
+per-repo delta +6.3%**. That is a busier machine more than a slower cgg: the 448
+repos whose edge counts do not change read 673.2 s → 699.2 s (+3.9%, median
++6.4%). Measured without that effect:
+
+- 21 repos with unchanged edge counts, both release builds started together at
+  `--jobs 1`: 118.1 s → 118.8 s of CPU time (+0.6%), median +0.1%.
+- Instructions executed by development builds of both versions, counted with
+  valgrind at `--jobs 1`: Batteries (Lean) −46.6%, picorv32 (Verilog) −3.7%,
+  terraform-aws-vpc +8.2%, C, C++, Scala and other repos −0.4% to +0.6%.
+- terraform-provider-aws, whose edges grow by 6.3%, takes 5% more CPU time.
+
+52 repos change. Edges go from 14,954,374 to 14,996,409 (22 repos have fewer,
+30 more), callables from 5,967,080 to 5,969,489, unresolved calls from
+6,464,732 to 6,466,314 and dead-code findings from 1,480,430 to 1,470,444.
+Ten repos have more findings, most of them in squeezelite-esp32 (+870): more
+C++ entry points are known there, which takes root coverage from 24% to 28%,
+and from 25% on cgg reports what no entry point reaches.
 
 ### Compatibility
 
