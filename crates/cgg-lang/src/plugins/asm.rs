@@ -61,7 +61,7 @@ impl LanguagePlugin for AsmPlugin {
             globals: HashMap::new(),
             data_section: false,
             go: false,
-            macros: HashMap::new(),
+            macros: c_macros(path, source),
             register_like: Vec::new(),
         };
         w.read(&statements(path, source));
@@ -577,6 +577,7 @@ struct Statement {
     kind: StatementKind,
 }
 
+#[derive(Clone)]
 enum StatementKind {
     /// `name:`, or `CNAME(name):` for the `name` in it.
     Label(String),
@@ -863,7 +864,16 @@ fn label_at(s: &[u8]) -> Option<(String, usize)> {
     }
     let text = String::from_utf8_lossy(&s[..name_end]);
     let name = if name_end > i {
-        unwrap_symbol_macro(&text)?.to_string()
+        // `CNAME(\name):` in a macro body.
+        unwrap_symbol_macro(&text.replace('\\', ""))?;
+        let inner = text.split_once('(')?.1;
+        inner.trim_end_matches(')').trim().to_string()
+    } else if name_end < end && is_call_mnemonic(&text)
+        || is_register(&text) && s.get(end + 1).is_some_and(u8::is_ascii_digit)
+    {
+        // ca65 `bcc :+`, a branch to an unnamed label; Hexagon
+        // `r17:16 = memd(r0)`, a register pair.
+        return None;
     } else {
         text.into_owned()
     };
@@ -990,8 +1000,109 @@ fn substitute(text: &str, args: &[(String, String)]) -> String {
     out
 }
 
+/// The `#define`s of the file that lay down a label or make a call
+/// (`#define SYSCALL(name) .globl name; name: …`), as macros whose
+/// parameters are written `\name`.
+fn c_macros(path: &Path, source: &[u8]) -> HashMap<String, AsmMacro> {
+    let mut out: HashMap<String, AsmMacro> = HashMap::new();
+    let text = String::from_utf8_lossy(source);
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let Some(rest) = line
+            .trim_start()
+            .strip_prefix('#')
+            .and_then(|l| l.trim_start().strip_prefix("define"))
+            .filter(|l| l.starts_with([' ', '\t']))
+        else {
+            continue;
+        };
+        let mut joined = rest.trim().to_string();
+        while joined.ends_with('\\') {
+            joined.pop();
+            joined.push(' ');
+            match lines.next() {
+                Some(l) => joined.push_str(l.trim_end()),
+                None => break,
+            }
+        }
+        let name_len = joined
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(joined.len());
+        let (name, rest) = joined.split_at(name_len);
+        let (params, body) = match rest.strip_prefix('(').and_then(|r| r.split_once(')'))
+        {
+            Some((params, body)) => (params, body),
+            None => ("", rest),
+        };
+        let mut def = AsmMacro {
+            params: params
+                .split(',')
+                .map(|p| (p.trim().to_string(), String::new()))
+                .filter(|(p, _)| !p.is_empty())
+                .collect(),
+            ..Default::default()
+        };
+        // Mark the parameters as GAS does, and paste.
+        let mut marked = String::new();
+        let mut rest = body;
+        while !rest.is_empty() {
+            let word = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len());
+            if word > 0 {
+                if def.params.iter().any(|(p, _)| p == &rest[..word]) {
+                    marked.push('\\');
+                }
+                marked.push_str(&rest[..word]);
+                rest = &rest[word..];
+            } else if let Some(r) = rest.strip_prefix("##") {
+                marked.truncate(marked.trim_end().len());
+                // `\a##b` is the parameter `a`, then `b`.
+                marked.push_str("\\()");
+                rest = r.trim_start();
+            } else {
+                let c = rest.chars().next().map_or(1, char::len_utf8);
+                marked.push_str(&rest[..c]);
+                rest = &rest[c..];
+            }
+        }
+        for s in statements(path, marked.as_bytes()) {
+            def.add(s.kind, &out);
+        }
+        if !(name.is_empty() || def.labels.is_empty() && def.ops.is_empty()) {
+            out.entry(name.to_string()).or_insert(def);
+        }
+    }
+    out
+}
+
 impl AsmMacro {
+    /// Keep a statement of the body if it lays down a label named by a
+    /// parameter, makes a call, exports a symbol or uses another macro.
+    fn add(&mut self, s: StatementKind, macros: &HashMap<String, AsmMacro>) {
+        match s {
+            StatementKind::Label(l) => {
+                if l.contains(['\\', '%']) {
+                    self.labels.push(l);
+                }
+            }
+            StatementKind::Op { head, ops } => {
+                if is_call_mnemonic(&head)
+                    || macros.contains_key(&head)
+                    || function_macro(&head).is_some()
+                    || export_directive(&head).is_some()
+                {
+                    self.ops.push((head, ops));
+                }
+            }
+        }
+    }
+
     fn arguments(&self, ops: &str) -> Vec<(String, String)> {
+        let ops = match ops.strip_prefix('(').and_then(|o| o.strip_suffix(')')) {
+            Some(inner) => inner.trim(),
+            None => ops,
+        };
         let given: Vec<&str> = if ops.is_empty() {
             Vec::new()
         } else if ops.contains(',') {
@@ -1133,11 +1244,10 @@ impl AsmReader<'_> {
             let s = &stmts[i];
             i += 1;
             match &s.kind {
-                StatementKind::Label(l) => {
-                    if l.contains(['\\', '%']) {
-                        def.labels.push(l.clone());
-                    }
+                StatementKind::Label(_) if depth == 1 => {
+                    def.add(s.kind.clone(), &self.macros)
                 }
+                StatementKind::Label(_) => {}
                 StatementKind::Op { head, ops } => {
                     if macro_header(head, ops).is_some() {
                         depth += 1;
@@ -1150,13 +1260,7 @@ impl AsmReader<'_> {
                         if is_call_mnemonic(head) {
                             self.operation(s.byte, head, ops);
                         }
-                        if is_call_mnemonic(head)
-                            || self.macros.contains_key(head)
-                            || function_macro(head).is_some()
-                            || export_directive(head).is_some()
-                        {
-                            def.ops.push((head.clone(), ops.clone()));
-                        }
+                        def.add(s.kind.clone(), &self.macros);
                     }
                 }
             }

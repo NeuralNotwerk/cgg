@@ -927,6 +927,7 @@ fn arch_of_component(name: &str) -> Option<(&'static str, u8)> {
     Some(match name.as_str() {
         "x86" => ("x86", 0),
         "i386" | "i486" | "i586" | "i686" | "x86_32" | "x86-32" | "ia32" => ("x86", 32),
+        "x32" => ("x86", 33),
         "x86_64" | "x86-64" | "amd64" | "x64" => ("x86", 64),
         "arm" => ("arm", 0),
         "arm32" | "armv6" | "armv7" | "armv7a" | "armv7m" | "thumb" => ("arm", 32),
@@ -1051,7 +1052,11 @@ fn link_asm(
                     {
                         c = rows(bare, f.file, false);
                     }
-                    targets.extend(c.iter().map(|n| (n.id, "asm-c")));
+                    // Every program of the tree has a `main`.
+                    let c = nearest(graph, f, &c);
+                    if c.len() <= fanout_cap {
+                        targets.extend(c.iter().map(|n| (n.id, "asm-c")));
+                    }
                 }
                 if !r.value_ref {
                     let mut near: Vec<_> = if own.len() > 1 {
@@ -1088,6 +1093,15 @@ fn link_asm(
                 } else {
                     continue;
                 };
+                // The body the calling file holds itself is the one it calls.
+                if labels.is_empty()
+                    || rows(name, f.file, false).iter().any(|n| {
+                        n.file == f.file && !n.signature_hint.trim_end().ends_with(';')
+                    })
+                {
+                    continue;
+                }
+                let labels = nearest(graph, f, &labels);
                 targets.extend(labels.iter().map(|n| (n.id, "c-asm")));
             }
             if targets.is_empty() {
