@@ -508,8 +508,8 @@ pub struct DefRecord {
     /// nothing in the tree defines it — stays, with this flag false. The
     /// C, C++ and Objective-C plugins set it from the grammar node;
     /// `..Default::default()` leaves it false and the prototype is never
-    /// absorbed. Not copied onto the graph. On a Scala constructor: the
-    /// class body's own code is part of it.
+    /// absorbed. Not copied onto the graph. Scala: a `def` with a body; on a
+    /// constructor, that the class body's own code is part of it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_body: bool,
 

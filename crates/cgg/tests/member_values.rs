@@ -405,6 +405,8 @@ object Top {
   class D extends PV(null) { def r() = go() }
   class E { self: TV => def r() = go() }
   object F { lazy val go = () => () ; def r() = go() }
+  trait Conc { def go: () => Unit = null }
+  class G(override val go: () => Unit) extends Conc { def r() = go() }
 }
 ",
         )],
@@ -433,6 +435,8 @@ object Top {
   def g() = new Has(go()) { val go = () => () }
   trait Many { def go[A](a: A): Unit = {} }
   class H(go: Seq[Int]) extends Many { def r() = go(1) ; def s() = go.size }
+  trait Decl { def name: String ; def go: Int }
+  class I(val name: String, val go: Int) extends Decl { def r = name + go }
 }
 ",
         )],
@@ -444,6 +448,8 @@ object Top {
             "Top::E::r -> Top::go high",
             "Top::F::r -> Top::F::go high",
             "Top::H::r -> Top::Many::go high",
+            "Top::I::r -> Top::Decl::go high",
+            "Top::I::r -> Top::Decl::name high",
             "Top::g -> Top::go high",
         ],
     );

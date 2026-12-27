@@ -34,7 +34,7 @@
 use std::collections::{HashMap, HashSet};
 
 use cgg_core::facts::{MemberScope, MemberValue, NsCall};
-use cgg_core::{DefRecord, FileFacts, RefRecord};
+use cgg_core::{DefRecord, FileFacts, FileId, RefRecord};
 use cgg_lang::member_values::CS_DELEGATE_KIND;
 use rayon::prelude::*;
 
@@ -79,8 +79,10 @@ struct Types<'a> {
     by_stem: HashMap<&'a str, Vec<String>>,
     /// Path -> the methods it declares, of those some value is named like.
     methods: HashMap<String, HashSet<&'a str>>,
-    /// Scala: path and name of those of them that take arguments.
+    /// Scala: path and name of those of them that take arguments, and of
+    /// those with no body.
     taking: HashSet<(String, &'a str)>,
+    bodyless: HashMap<(String, &'a str), Vec<Placed>>,
     /// The types that declare each of those methods.
     declaring: HashMap<&'a str, Vec<String>>,
     /// C#: the names of the tree's delegates and of its other types.
@@ -93,6 +95,15 @@ fn path(f: &FileFacts, owner: &str) -> String {
         "csharp" => crate::cs_types::type_path(f, owner),
         _ => owner.to_string(),
     }
+}
+
+/// A definition's qualified name, and where it is.
+type Placed = (String, (FileId, u32));
+
+/// What a Scala type has under the name of a value ([`Types::lent_method`]).
+enum Lent {
+    Overload,
+    Declared(Vec<Placed>),
 }
 
 /// Whether the Scala method `d` has a parameter list a call writes out.
@@ -195,6 +206,7 @@ impl<'a> Types<'a> {
             by_stem: HashMap::new(),
             methods: HashMap::new(),
             taking: HashSet::new(),
+            bodyless: HashMap::new(),
             declaring: HashMap::new(),
             delegates: HashSet::new(),
         };
@@ -231,6 +243,11 @@ impl<'a> Types<'a> {
                     let name = d.simple_name.as_str();
                     if lang == "scala" && takes_arguments(d) {
                         t.taking.insert((path.clone(), name));
+                    } else if lang == "scala" && !d.has_body {
+                        t.bodyless
+                            .entry((path.clone(), name))
+                            .or_default()
+                            .push((d.qualified_name.clone(), (f.file, d.start_byte)));
                     }
                     if t.methods.entry(path.clone()).or_default().insert(name) {
                         t.declaring.entry(name).or_default().push(path);
@@ -260,20 +277,24 @@ impl<'a> Types<'a> {
             }
             let on_self = matches!(r.receiver_hint.as_str(), "this" | "self");
             let bare = r.receiver_hint.is_empty() && !r.dot_call;
-            if (on_self || bare) && self.calls_value(fi, f, r, on_self) {
-                out.push((i, NsCall::new(r.name.clone(), Vec::new())));
+            if (on_self || bare)
+                && let Some(call) = self.what_runs(fi, f, r, on_self)
+            {
+                out.push((i, call));
             }
         }
         out
     }
 
-    fn calls_value(
+    /// The callee of the call `r` when a value has its name: none, or the
+    /// `def` the value implements. `None` leaves the call to the resolver.
+    fn what_runs(
         &self,
         fi: usize,
         f: &FileFacts,
         r: &RefRecord,
         on_self: bool,
-    ) -> bool {
+    ) -> Option<NsCall> {
         let site = r.site_byte;
         let within = |a: u32, b: u32| a <= site && site < b;
         let mut around: Vec<&MemberScope> = f
@@ -283,7 +304,7 @@ impl<'a> Types<'a> {
             .collect();
         around.sort_by_key(|s| s.end_byte - s.start_byte);
         if around.is_empty() {
-            return false;
+            return None;
         }
         // A local or a function declared in a block is nearer.
         if !on_self
@@ -296,10 +317,10 @@ impl<'a> Types<'a> {
                         && d.nested_in.is_some_and(|(a, b)| within(a, b))
                 }))
         {
-            return false;
+            return None;
         }
         if f.language == "groovy" && !on_self && statically_imported(f, &r.name) {
-            return false;
+            return None;
         }
         let dart = f.language == "dart";
         let scala = f.language == "scala";
@@ -315,7 +336,7 @@ impl<'a> Types<'a> {
                         && (i.alias == r.name || type_stem(&i.path) == r.name)
                 })
             {
-                return false;
+                return None;
             }
             // In its own declaration the name is something else.
             if !scala
@@ -324,38 +345,46 @@ impl<'a> Types<'a> {
                     .filter(own)
                     .any(|v| within(v.start_byte, v.end_byte))
             {
-                return false;
+                return None;
             }
             let nearest = if dart && !on_self {
                 s.values.iter().any(|v| own(&v)).then_some(Nearest::Value)
             } else {
                 self.nearest(fi, f, s, &r.name)
             };
-            // Scala: a value and a method that takes arguments are overloads.
-            if scala
-                && !r.paren_less
-                && nearest == Some(Nearest::Value)
-                && self.lends_method(fi, f, s, &r.name)
-            {
-                return false;
+            // Scala: a value and a method that takes arguments are overloads,
+            // and what a trait declares is reached there, its value or not.
+            let mut defs = Vec::new();
+            if scala && nearest == Some(Nearest::Value) {
+                match self.lent_method(fi, f, s, r) {
+                    Some(Lent::Overload) => return None,
+                    Some(Lent::Declared(d)) => defs = d,
+                    None => {}
+                }
             }
             if let Some(n) = nearest {
-                return n == Nearest::Value
+                let runs = n == Nearest::Value
                     && (matches!(f.language.as_str(), "csharp" | "scala")
                         || !self.overridden(&path(f, &s.owner), &r.name));
+                let name = defs.first().map_or(&r.name, |(qn, _)| qn).clone();
+                let at = defs.into_iter().map(|(_, at)| at).collect();
+                return runs.then(|| NsCall::new(name, at));
             }
         }
-        false
+        None
     }
 
-    /// Whether `s` or a base of it has a method `name` taking arguments.
-    fn lends_method(
+    /// Scala: the method of `s` or a base of it that the call `r` may mean
+    /// though a value has its name: one taking arguments, if the call passes
+    /// some, or the declaration that the value implements.
+    fn lent_method(
         &self,
         fi: usize,
         f: &FileFacts,
         s: &MemberScope,
-        name: &str,
-    ) -> bool {
+        r: &RefRecord,
+    ) -> Option<Lent> {
+        let mut declared: Option<&Vec<Placed>> = None;
         let mut seen: HashSet<String> = HashSet::new();
         let mut frontier = vec![path(f, &s.owner)];
         for _ in 0..DEPTH {
@@ -367,13 +396,15 @@ impl<'a> Types<'a> {
                 for (i, b) in self.bodies(&p, fi, &f.language) {
                     next.extend(b.bases.iter().filter_map(|b| self.base(i, &p, b)));
                 }
-                if self.taking.contains(&(p, name)) {
-                    return true;
+                let at = (p, r.name.as_str());
+                if !r.paren_less && self.taking.contains(&at) {
+                    return Some(Lent::Overload);
                 }
+                declared = declared.or_else(|| self.bodyless.get(&at));
             }
             frontier = next;
         }
-        false
+        declared.map(|d| Lent::Declared(d.clone()))
     }
 
     /// What `name` is in the type `s` or, failing that, its bases.
