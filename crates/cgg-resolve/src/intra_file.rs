@@ -1574,6 +1574,12 @@ pub fn link_file_in(
     let nesting = Nesting::build(&facts.definitions);
     let rust_modules = crate::rust_modules::RustModules::build(facts);
     let spans = SpanIndex::build(&facts.definitions);
+    // Definition indices by simple name, in order.
+    let mut defs_named: std::collections::HashMap<&str, Vec<usize>> =
+        std::collections::HashMap::new();
+    for (i, d) in facts.definitions.iter().enumerate() {
+        defs_named.entry(&d.simple_name).or_default().push(i);
+    }
     // Built on the first `self`/`this` call that needs it.
     let file_classes: std::cell::OnceCell<FileClasses> = std::cell::OnceCell::new();
     let zig_types: std::cell::OnceCell<ZigTypes> = std::cell::OnceCell::new();
@@ -1738,11 +1744,11 @@ pub fn link_file_in(
                 .filter(|_| facts.language == "rust")
                 .map(|q| q.rsplit("::").next().unwrap_or(q))
                 .filter(|o| !matches!(*o, "self" | "Self" | "super" | "crate"));
-            let matches: Vec<Candidate> = facts
-                .definitions
-                .iter()
-                .enumerate()
-                .filter(|(_, d)| d.simple_name == rref.name)
+            let matches: Vec<Candidate> = defs_named
+                .get(rref.name.as_str())
+                .into_iter()
+                .flatten()
+                .map(|&i| (i, &facts.definitions[i]))
                 .filter(|(_, d)| {
                     of.is_none_or(|o| owner_from_qn(&d.qualified_name) == Some(o))
                 })
@@ -1838,16 +1844,20 @@ pub fn link_file_in(
                 .collect()
         });
         let ns_hidden = facts.ns_hidden.contains_key(&ri);
+        let every: Vec<usize>;
         let by_name = if settled.is_some() || facts.dep_receivers.contains_key(&ri) {
             &[]
+        } else if erlang_own {
+            every = (0..facts.definitions.len()).collect();
+            every.as_slice()
         } else {
-            facts.definitions.as_slice()
+            defs_named.get(rref.name.as_str()).map_or(&[][..], |v| v)
         };
         let rust_file = facts.language == "rust";
         let lua_file = facts.language == "lua";
         let mut candidates: Vec<(u32, &DefRecord)> = by_name
             .iter()
-            .enumerate()
+            .map(|&i| (i, &facts.definitions[i]))
             .filter(|(_, d)| {
                 d.simple_name == rref.name
                     || (erlang_own && d.qualified_name == rref.name)

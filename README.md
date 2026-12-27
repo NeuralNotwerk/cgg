@@ -583,8 +583,8 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Nix | `import`, `callPackage` and `imports`/`modules` paths, `with`/`inherit` of an import | — | function-valued bindings; a file that is a function (module, package, overlay) is a callable named after it (`vim.nix`, `git/default.nix`) | `.nix` |
 | Verilog / SV | `include`, package imports | Declared types, `new`, results, `typedef` | Modules, interfaces, programs, primitives, tasks, functions, class methods; instances (also of VHDL entities), `bind`, task, function and method calls through `` `include ``, package imports, declared types and hierarchical names | `.v` `.vh` `.sv` `.svh` |
 | VHDL | library, use clauses | Declared types of signals, variables, constants, parameters, record fields, array elements, results | Entities, architectures, processes, procedures/functions and their calls, overloads by argument type, component and entity instantiations, `attribute foreign` → C; members named by path (`top.rtl`) | `.vhd` `.vhdl` |
-| Assembly | — | — | x86 / ARM / RISC-V / MIPS: labels + `call`/`jmp`/`bl`/`jal` | `.s` `.S` `.asm` |
-| Kivy KV | KV → Python methods | — | `.kv` event bindings (`on_release: root.foo()`, indented suites, `app.root`) resolve into Python; indent-sensitive, vendored grammar | `.kv` |
+| Assembly | — | — | x86 / ARM / RISC-V / MIPS / PowerPC: labels, function macros (`SYM_FUNC_START`, `ENTRY`, `cglobal`) and macros of the file + `call`/`jmp`/`bl`/`jal`; calls join exported labels of other files and C by name | `.s` `.S` `.asm` |
+| Kivy KV | KV → Python methods | — | `.kv` event bindings (`on_release: root.foo()`, indented suites, `app.root`, ids, `#:import`, `<A,B>:` and `<Dyn@Base>:` rules) resolve into Python, inherited methods included; indent-sensitive, vendored grammar | `.kv` |
 | QL | `import a.b.C` → `a/b/C.qll`, read module by module: re-exports, `private`, `as` names, `module M = N<…>` at any depth and across files | declared variables (`Expr e`), `result`, casts (`x.(T)`, `(T)x`), `this`, `super`, `B.super` | CodeQL queries and libraries: classless, member and characteristic predicates, `newtype` branches, the `select` clause; names qualified by file and `module` (`DataFlow::Node::getType`); predicates overloaded by arity; an unqualified call is the innermost enclosing module's or class's; vendored upstream grammar | `.ql` `.qll` |
 | Smithy | `use`, the file's namespace, absolute ids (`ns#Shape`) | — | API models: `service`→`operation`→`structure`→shape-member edges; an operation → the Rust function a smithy-rs server registers for it; traits & prelude primitives skipped | `.smithy` |
 | Protobuf | packages, imports (`import public` too), nested and relative names | — | messages, nested ones too; message field types + gRPC `service` rpc → request/response message edges | `.proto` |
@@ -594,7 +594,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(16616 callables, 55305 edges, 13140 cross-file, 3898ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(16691 callables, 55527 edges, 13170 cross-file, 3881ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -1131,7 +1131,6 @@ flowchart LR
   N120 --> N73
   N121 -->|4x| N172
   N123 -->|4x| N75
-  N128 --> N73
   N133 --> N172
   N141 --> N172
   N145 -->|20x| N75
