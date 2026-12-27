@@ -155,7 +155,8 @@ pub(super) fn merge_cpp(
         .filter(|d| regions.at(d.start_byte as usize).is_none())
         .partition(|d| {
             d.qualified_name.contains("::")
-                && (d.class_member || names_its_scope(d))
+                && (d.class_member
+                    || crate::c_units::names_scope(&d.signature_hint, &d.simple_name))
         });
     for d in &mut found {
         d.cpp_member = true;
@@ -247,16 +248,6 @@ pub(super) fn merge_cpp(
     });
     facts.definitions.extend(found);
     facts.definitions.extend(lost);
-}
-
-/// Whether a definition outside its class or namespace writes it
-/// (`int K::f() {…}`); `std::optional<int> opt()` does not.
-fn names_its_scope(d: &DefRecord) -> bool {
-    let name = format!("::{}", d.simple_name);
-    d.signature_hint.match_indices(&name).any(|(i, _)| {
-        !d.signature_hint[i + name.len()..]
-            .starts_with(|c: char| c.is_alphanumeric() || c == '_')
-    })
 }
 
 /// Blanks in `out` what C++ has no syntax for, reading `code` (`out` with its

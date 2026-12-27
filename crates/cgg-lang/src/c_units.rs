@@ -20,6 +20,16 @@ pub fn says_static(signature: &str) -> bool {
     head_words(signature).any(|w| w == "static")
 }
 
+/// Whether the signature of `name` writes the scope it belongs to
+/// (`int K::f() {…}`); `std::optional<int> opt()` does not.
+pub fn names_scope(signature: &str, name: &str) -> bool {
+    let word = format!("::{name}");
+    signature.match_indices(&word).any(|(i, _)| {
+        !signature[i + word.len()..]
+            .starts_with(|c: char| c.is_alphanumeric() || c == '_')
+    })
+}
+
 fn head_words(signature: &str) -> impl Iterator<Item = &str> {
     let head = signature.split('(').next().unwrap_or(signature);
     head.split_whitespace()

@@ -622,6 +622,65 @@ fn a_class_before_an_unnamed_namespace_keeps_its_functions() {
             "struct Dev {{ void take() {{}} }};\nnamespace {{{body}}}\nvoid own(Dev& d) {{ launch(2); }}\n"
         );
         let es = edges(&[("a.mm", &src)]);
-        assert_eq!(from(&es, "own"), ["launch high"], "{es:?}");
+        assert_eq!(from(&es, "own"), ["(anonymous)::launch high"], "{es:?}");
+    }
+}
+
+/// A function in a namespace of an `.mm` file has the namespace in its name,
+/// so a header's prototype and the callers in C++ files are its own,
+/// whatever Objective-C its body holds.
+#[test]
+fn a_namespace_function_of_an_mm_file_keeps_its_namespace() {
+    let bodies = [
+        "return early(a);",
+        "if (@available(macOS 10.11, *)) { return early(a); } return 0;",
+        "@autoreleasepool { return early(a); }",
+        "@try { return early(a); } @catch (NSException *e) { return 1; }",
+        "@synchronized(x) { return early(a); }",
+        "for (NSString *s in arr) { early(1); } return 0;",
+        "for (id s in [d keys]) { early(1); } return 0;",
+        "NSArray *s = @[ @1, @(a) ]; [o run:^(int z) { early(z); }]; return 0;",
+        "for (auto& y : v) { early(y); } return early(a);",
+    ];
+    for body in bodies {
+        let mm = format!(
+            "#import \"f.h\"\nnamespace n {{\n\
+             static int early(int a) {{ return a; }}\n\
+             int f(int a) {{ {body} }}\n\
+             std::optional<int> opt(int a) {{ return early(a); }}\n\
+             int K::m() {{ return early(3); }}\n}}\n\
+             @implementation W\n- (void)run {{ n::f(1); }}\n@end\n"
+        );
+        let o = run(
+            &[
+                (
+                    "f.h",
+                    "namespace n { int f(int); struct K { int m(); }; }\n",
+                ),
+                ("f.mm", &mm),
+                (
+                    "c.cc",
+                    "#include \"f.h\"\nnamespace n { int go() { return f(1); } }\n",
+                ),
+            ],
+            |_| {},
+        );
+        let mut names: Vec<&str> = o
+            .graph
+            .callables
+            .values()
+            .map(|c| c.qualified_name.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            ["W::run", "n::K::m", "n::early", "n::f", "n::go", "n::opt"],
+            "{body}"
+        );
+        let es = edges_of(&o);
+        assert_eq!(from(&es, "n::go"), ["n::f high"], "{body}");
+        assert_eq!(from(&es, "n::opt"), ["n::early high"], "{body}");
+        assert_eq!(from(&es, "n::K::m"), ["n::early high"], "{body}");
+        assert_eq!(from(&es, "W::run"), ["n::f high"], "{body}");
     }
 }

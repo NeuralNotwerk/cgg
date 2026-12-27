@@ -649,3 +649,73 @@ template <typename Args> void base(int n) { struct Mine : public Args { int k; }
         ]
     );
 }
+
+/// A member a base declares in a header, its body outside the tree, hides a
+/// free function of the name from a bare call and from `this->f()`; not
+/// where the class's own chain has no such member, where the member takes
+/// other arguments, or where C++ does not look (`::f()`, a base that depends
+/// on a template parameter, a block's `using`).
+#[test]
+fn a_member_only_a_header_declares_hides_a_free_function() {
+    let base = "namespace x { struct B { void hook(); void loc(); }; }\n\
+                namespace y { struct B { int z; }; }\n\
+                struct Two { void hook(int, int); };\n\
+                template <class T> struct TB { void hook(); };\n";
+    let calls = "#include \"b.h\"\n\
+                 void hook() {}\n\
+                 void loc() {}\n\
+                 struct A : x::B { void run(); };\n\
+                 void A::run() { hook(); }\n\
+                 struct A1 : A { void run() { hook(); } };\n\
+                 struct A2 : A { void run() { this->hook(); } };\n\
+                 struct A3 : A { struct In { void run() { hook(); } }; };\n\
+                 struct A4 : TB<int> { void run() { hook(); } };\n\
+                 struct N1 : A { void run() { ::hook(); } };\n\
+                 struct N2 : y::B { void run() { hook(); } };\n\
+                 struct N3 : Two { void run() { hook(); } };\n\
+                 struct N4 { x::B b; void run() { hook(); } };\n\
+                 struct N5 : Outside { void run() { hook(); } };\n\
+                 template <class T> struct N6 : TB<T> { void run() { hook(); } };\n\
+                 struct N7 : A { void run() { using ::loc; loc(); } };\n\
+                 void run() { hook(); }\n";
+    let got = edges(&[("b.h", base), ("a.cpp", calls)]);
+    assert_eq!(
+        got,
+        [
+            "A1::run:6 -> x::B::hook high",
+            "A2::run:7 -> x::B::hook high",
+            "A3::In::run:8 -> x::B::hook high",
+            "A4::run:9 -> TB::hook high",
+            "A::run:5 -> x::B::hook high",
+            "N1::run:10 -> hook high",
+            "N2::run:11 -> hook high",
+            "N3::run:12 -> hook high",
+            "N4::run:13 -> hook high",
+            "N5::run:14 -> hook high",
+            "N6::run:15 -> hook high",
+            "N7::run:16 -> loc medium out-of-scope",
+            "run:17 -> hook high",
+        ]
+    );
+}
+
+/// Of two classes with one bare name, a base is the one its path names, also
+/// where the member has a body.
+#[test]
+fn a_base_is_not_a_class_that_shares_its_name() {
+    let src = "namespace x { struct B { void hook() {} }; }\n\
+               namespace y { struct B {}; struct C : B { void run() { hook(); } }; }\n\
+               void hook() {}\n\
+               struct D : y::B { void run() { hook(); } };\n\
+               struct E : x::B { void run() { hook(); } };\n\
+               namespace z { using namespace x; struct F : B { void run() { hook(); } }; }\n";
+    assert_eq!(
+        edges(&[("a.cpp", src)]),
+        [
+            "D::run:4 -> hook high",
+            "E::run:5 -> x::B::hook high",
+            "y::C::run:2 -> hook high",
+            "z::F::run:6 -> x::B::hook high",
+        ]
+    );
+}

@@ -470,6 +470,15 @@ impl CppScope<'_> {
         cids.iter().copied().filter(member).collect()
     }
 
+    /// Whether none of `cids` is a member, by what the tree declares or as
+    /// it is written (`void K::f() {…}`).
+    pub(crate) fn are_free(&self, cids: &[CallableId]) -> bool {
+        cids.iter().all(|c| {
+            self.member_of(*c).is_none()
+                && self.node(*c).is_some_and(|n| !defined_out_of_line(n))
+        })
+    }
+
     /// Whether `owner`, the class path a member is written under, is the
     /// class `path`. A definition under a `using namespace` leaves scopes
     /// off, unless what it writes is a class of its own.
@@ -518,8 +527,7 @@ impl CppScope<'_> {
             .is_some_and(|named| named.len() > 1);
         several && {
             let owner = named_scopes(owner);
-            self.tables.classes.contains(&owner)
-                && self.tables.read.misses(class, &owner)
+            self.tables.classes.contains(&owner) && self.tables.read.misses(class, &owner)
         }
     }
 
@@ -1304,7 +1312,7 @@ fn misread_name(qn: &str) -> bool {
 
 /// Whether a definition names the scope it belongs to (`void K::f() {…}`).
 fn defined_out_of_line(n: &CallableNode) -> bool {
-    n.signature_hint.contains(&format!("::{}", n.simple_name))
+    cgg_lang::c_units::names_scope(&n.signature_hint, &n.simple_name)
 }
 
 /// `path` without its last segment, template arguments skipped:

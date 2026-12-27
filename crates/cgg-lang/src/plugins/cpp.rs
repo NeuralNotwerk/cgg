@@ -2591,7 +2591,9 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
             });
             // Nor is a `static` prototype of a source file one of a
             // function of another.
-            if units.is_unit(file_idx) && is_free(def) && is_static(file_idx, def_idx, def)
+            if units.is_unit(file_idx)
+                && is_free(def)
+                && is_static(file_idx, def_idx, def)
             {
                 hits.retain(|b| b.file == file_idx || units.reaches(file_idx, b.file));
             }

@@ -4572,7 +4572,7 @@ pub fn resolve(
                             // `this->f()` runs no function that is no member.
                             hiding = cpp_scope
                                 .of_this(src, &all)
-                                .filter(|_| cpp_scope.members(&hidden).is_empty())
+                                .filter(|_| cpp_scope.are_free(&hidden))
                                 .filter(|m| !hidden.iter().any(|c| m.contains(c)))
                                 .unwrap_or_default();
                         } else if all.len() > hidden.len()
@@ -4591,6 +4591,7 @@ pub fn resolve(
                             // member's names its class wherever it stands.
                             && (!found.cids.iter().all(|c| cpp_scope.is_bodiless(*c))
                                 || found.in_class
+                                    && cpp_scope.are_free(&hidden)
                                     && found.cids.iter().any(|c| {
                                         cpp_scope.takes(*c, r.arity)
                                     }))
@@ -5405,75 +5406,89 @@ pub fn resolve(
                 // C++: the scopes around the caller decide which of the
                 // names the include closure brings is meant.
                 let mut adl_open = false;
-                let resolved =
-                    if !hiding.is_empty() {
-                        out.retracted.extend(enclosing.iter().flat_map(|src| {
+                let resolved = if !hiding.is_empty() {
+                    out.retracted.extend(
+                        enclosing.iter().flat_map(|src| {
                             hidden.iter().map(|d| (*src, *d, r.site_byte))
-                        }));
-                        Some(hiding)
-                    } else if lang != "cpp" {
-                        resolved
-                    } else if rooted {
-                        let found = resolved.map(|cids| {
-                            cpp_scope.rooted(&r.receiver_hint, &cpp_using, &cids)
-                        });
-                        if let Some([one]) = found.as_deref()
-                            && cpp_scope.is_at(*one, &r.receiver_hint)
-                        {
-                            module_certain = import_binding_certain(
-                                graph,
-                                *one,
-                                facts.file,
-                                &qn_collisions,
-                                &by_simple,
-                                &file_mods,
-                            );
-                        }
-                        found.filter(|cids| !cids.is_empty())
-                    } else if r.path_receiver
-                        && !r.receiver_hint.is_empty()
-                        && let Some(src) = enclosing
-                        && let Some(named) = cpp_scope.relative(
-                            src,
-                            &r.receiver_hint,
-                            &cpp_using,
-                            match &resolved {
-                                Some(cids) => cids,
-                                None if capped > 0 || cpp_std_namesake(r) => by_simple
-                                    .get(&(lang.clone(), r.name.clone()))
-                                    .map_or(&[][..], Vec::as_slice),
-                                None => &[],
-                            },
-                            r.arity,
-                        )
-                        && (fanout_cap == 0 || named.len() <= fanout_cap)
-                    {
-                        capped = 0;
-                        module_certain = named.len() == 1
+                        }),
+                    );
+                    if r.receiver_hint == "this" {
+                        module_certain = hiding.len() == 1
+                            && enclosing
+                                .is_some_and(|src| cpp_scope.this_settled(src, &hiding))
                             && import_binding_certain(
                                 graph,
-                                named[0],
+                                hiding[0],
                                 facts.file,
                                 &qn_collisions,
                                 &by_simple,
                                 &file_mods,
                             );
-                        Some(named)
-                    } else if let (Some(cids), Some(src)) = (&resolved, enclosing)
-                        && r.receiver_hint == "this"
-                        && let Some(members) = cpp_scope.of_this(src, cids)
+                    }
+                    Some(hiding)
+                } else if lang != "cpp" {
+                    resolved
+                } else if rooted {
+                    let found = resolved.map(|cids| {
+                        cpp_scope.rooted(&r.receiver_hint, &cpp_using, &cids)
+                    });
+                    if let Some([one]) = found.as_deref()
+                        && cpp_scope.is_at(*one, &r.receiver_hint)
                     {
-                        module_certain = members.len() == 1
-                            && import_binding_certain(
-                                graph,
-                                members[0],
-                                facts.file,
-                                &qn_collisions,
-                                &by_simple,
-                                &file_mods,
-                            );
-                        Some(members)
-                    } else if let (Some(cids), Some(src)) = (&resolved, enclosing)
+                        module_certain = import_binding_certain(
+                            graph,
+                            *one,
+                            facts.file,
+                            &qn_collisions,
+                            &by_simple,
+                            &file_mods,
+                        );
+                    }
+                    found.filter(|cids| !cids.is_empty())
+                } else if r.path_receiver
+                    && !r.receiver_hint.is_empty()
+                    && let Some(src) = enclosing
+                    && let Some(named) = cpp_scope.relative(
+                        src,
+                        &r.receiver_hint,
+                        &cpp_using,
+                        match &resolved {
+                            Some(cids) => cids,
+                            None if capped > 0 || cpp_std_namesake(r) => by_simple
+                                .get(&(lang.clone(), r.name.clone()))
+                                .map_or(&[][..], Vec::as_slice),
+                            None => &[],
+                        },
+                        r.arity,
+                    )
+                    && (fanout_cap == 0 || named.len() <= fanout_cap)
+                {
+                    capped = 0;
+                    module_certain = named.len() == 1
+                        && import_binding_certain(
+                            graph,
+                            named[0],
+                            facts.file,
+                            &qn_collisions,
+                            &by_simple,
+                            &file_mods,
+                        );
+                    Some(named)
+                } else if let (Some(cids), Some(src)) = (&resolved, enclosing)
+                    && r.receiver_hint == "this"
+                    && let Some(members) = cpp_scope.of_this(src, cids)
+                {
+                    module_certain = members.len() == 1
+                        && import_binding_certain(
+                            graph,
+                            members[0],
+                            facts.file,
+                            &qn_collisions,
+                            &by_simple,
+                            &file_mods,
+                        );
+                    Some(members)
+                } else if let (Some(cids), Some(src)) = (&resolved, enclosing)
                         && !by_name
                         && is_bare_call(r)
                         // The class such a function is a member of is written
@@ -5488,16 +5503,16 @@ pub fn resolve(
                             },
                             cids,
                         )
-                    {
-                        if found.in_class {
-                            let overrides = cpp_scope.unseen_overrides(cids, &found.cids);
-                            found.cids.extend(overrides);
-                        }
-                        adl_open = found.doubt;
-                        (!found.cids.is_empty()).then_some(found.cids)
-                    } else {
-                        resolved
-                    };
+                {
+                    if found.in_class {
+                        let overrides = cpp_scope.unseen_overrides(cids, &found.cids);
+                        found.cids.extend(overrides);
+                    }
+                    adl_open = found.doubt;
+                    (!found.cids.is_empty()).then_some(found.cids)
+                } else {
+                    resolved
+                };
                 // Go: a receiver whose declared type is a dependency's.
                 let resolved = match facts.dep_receivers.get(&ri) {
                     None => resolved,
