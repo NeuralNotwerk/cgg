@@ -893,9 +893,19 @@ impl CppScope<'_> {
                     && encloses(&self.home(*c), &within)
             })
         };
+        // `using Box<T>::f;` in the class brings it all the same.
+        let brought = || {
+            call.using.iter().any(|u| {
+                !u.directive
+                    && u.block.is_none()
+                    && last_segment(&u.path) == name
+                    && encloses(&named_scopes(&u.within), &within)
+                    && self.tables.classes.contains(&named_scopes(&u.within))
+            })
+        };
         if let Some(mut hits) = self
             .class_hits(path, cids)
-            .filter(|h| !(self.only_dependent(path, h) && free_around()))
+            .filter(|h| !(self.only_dependent(path, h) && free_around() && !brought()))
         {
             // `using Base::f;` beside the class's own `f`: one set.
             let homes: Vec<String> = hits.iter().map(|h| self.home(*h)).collect();
