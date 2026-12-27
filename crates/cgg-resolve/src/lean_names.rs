@@ -546,8 +546,21 @@ impl<'a> LeanNames<'a> {
             && !matches!(s.how, LeanUse::Dot | LeanUse::Pattern)
             && let Some(all) = self.tokens.get(names[0])
         {
-            let mut found: Vec<usize> =
-                all.iter().copied().filter(|k| self.sees(*k, at)).collect();
+            // `exact` of a `conv` block is not the tactic, nor is a tactic a
+            // term.
+            let fits = |k: &usize| match &self.decls[*k].facts.result {
+                LeanType::Named(c) if c == "tactic" => s.how == LeanUse::Tactic,
+                LeanType::Named(c) if c == "term" || c == "command" => {
+                    s.how != LeanUse::Tactic
+                }
+                LeanType::Named(_) => false,
+                _ => true,
+            };
+            let mut found: Vec<usize> = all
+                .iter()
+                .copied()
+                .filter(|k| fits(k) && self.sees(*k, at))
+                .collect();
             // Each section may have its own: the last one before the use.
             if let Some(k) = found
                 .iter()

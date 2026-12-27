@@ -1431,6 +1431,13 @@ impl Reader<'_, '_> {
                     && matches!(tokens(n)[..], [ref t] if t.kind == Kind::Word)
                     && !KEYWORDS.contains(&n.as_str())
             });
+        // `… : tactic`: where the word can be written.
+        let category = match arrow.checked_sub(2) {
+            Some(k) if k > i && self.is(k, ":") && word(&self.t[k + 1]) => {
+                LeanType::Named(self.t[k + 1].name().to_string())
+            }
+            _ => LeanType::Unknown,
+        };
         let owner = name.map(|name| {
             let ns = self.namespace();
             let scope = self.scope(ns);
@@ -1438,7 +1445,7 @@ impl Reader<'_, '_> {
                 kind: LeanDeclKind::Token,
                 scope,
                 group: self.group,
-                result: LeanType::Unknown,
+                result: category.clone(),
                 ..LeanDecl::default()
             };
             let signature = self.signature(i, arrow);

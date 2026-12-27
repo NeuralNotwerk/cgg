@@ -54,7 +54,8 @@ pub struct LeanDecl {
     pub scope: u32,
     /// The command it is declared by; those of one `mutual` block agree.
     pub group: u32,
-    /// What applying it gives.
+    /// What applying it gives; for a [`LeanDeclKind::Token`], its syntax
+    /// category (`tactic`, `term`, …).
     pub result: LeanType,
     /// What a structure `extends`.
     pub parents: Vec<String>,

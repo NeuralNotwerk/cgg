@@ -1162,6 +1162,21 @@ def f := g 1
         ],
         &["C.lean:f -> g"],
     ),
+    (
+        "category",
+        &[(
+            "A.lean",
+            r#"macro "exact " t:term : conv => `(conv| tactic => exact $t)
+macro "absurd " t:term : tactic => `(tactic| exact $t)
+macro "five" : term => `(5)
+theorem a (h : 1 = 1) : 1 = 1 := by exact h
+theorem b (h : 1 = 1) : 1 = 1 := absurd h h
+theorem c (h : 1 = 1) : 1 = 1 := by absurd h
+def d := five
+"#,
+        )],
+        &["c -> absurd", "d -> five"],
+    ),
 ];
 
 /// Every edge as `file:src -> file:dst`, with ` ?` after one that is not
