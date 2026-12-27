@@ -684,3 +684,27 @@ fn a_namespace_function_of_an_mm_file_keeps_its_namespace() {
         assert_eq!(from(&es, "W::run"), ["n::f high"], "{body}");
     }
 }
+
+/// The prototype of a namespace's function and its body are one node in an
+/// `.mm` file, and a call between them reaches the body.
+#[test]
+fn a_prototype_in_a_namespace_of_an_mm_file_is_its_bodys_node() {
+    let mm = "namespace {\nvoid Handle(bool handled);\n}\n\
+              namespace n { int named(int a); }\n\
+              @implementation R\n- (void)go { Handle(1); n::named(1); }\n@end\n\
+              namespace {\nvoid Handle(bool handled) { }\n}\n\
+              namespace n { int named(int a) { return a; } }\n";
+    let o = run(&[("a.mm", mm)], |_| {});
+    let mut names: Vec<&str> = o
+        .graph
+        .callables
+        .values()
+        .map(|c| c.qualified_name.as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["(anonymous)::Handle", "R::go", "n::named"]);
+    assert_eq!(
+        from(&edges_of(&o), "R::go"),
+        ["(anonymous)::Handle high", "n::named high"]
+    );
+}

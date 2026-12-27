@@ -178,14 +178,14 @@ pub(super) fn merge_cpp(
         let inside = i > 0 && d.end_byte <= bodies[i - 1].1;
         !inside && !starts.contains(&d.start_byte)
     });
-    let free = |d: &DefRecord| {
-        d.has_body
-            && !d.class_member
+    let function = |d: &DefRecord| {
+        !d.class_member
             && matches!(
                 d.variant,
                 cgg_core::DefVariant::FreeFunction | cgg_core::DefVariant::InherentMethod
             )
     };
+    let free = |d: &DefRecord| d.has_body && function(d);
     // The Objective-C grammar reads a class before an unnamed namespace, and
     // all up to the next function, as that function's return type.
     for d in rest.iter().filter(|d| free(d)) {
@@ -199,20 +199,20 @@ pub(super) fn merge_cpp(
             o.signature_hint = d.signature_hint.clone();
         }
     }
-    // A function of a namespace, which the Objective-C grammar reads through.
+    // A function of a namespace, which the Objective-C grammar reads through,
+    // or its prototype.
     // Where the two end it apart, the C++ grammar is right.
-    let mut scoped: std::collections::HashMap<(u32, &str), &DefRecord> =
+    let mut scoped: std::collections::HashMap<(u32, &str, bool), &DefRecord> =
         std::collections::HashMap::new();
-    for d in rest.iter().filter(|d| free(d)) {
-        scoped.insert((d.start_byte, &d.simple_name), d);
-        scoped.insert((d.end_byte, &d.simple_name), d);
+    for d in rest.iter().filter(|d| function(d)) {
+        scoped.insert((d.start_byte, &d.simple_name, d.has_body), d);
+        scoped.insert((d.end_byte, &d.simple_name, d.has_body), d);
     }
     for o in &mut facts.definitions {
         if o.variant == cgg_core::DefVariant::FreeFunction
-            && o.has_body
             && let Some(d) = scoped
-                .get(&(o.end_byte, &o.simple_name))
-                .or_else(|| scoped.get(&(o.start_byte, &o.simple_name)))
+                .get(&(o.end_byte, &o.simple_name, o.has_body))
+                .or_else(|| scoped.get(&(o.start_byte, &o.simple_name, o.has_body)))
         {
             o.qualified_name.clone_from(&d.qualified_name);
             o.declared_return.clone_from(&d.declared_return);

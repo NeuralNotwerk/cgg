@@ -719,3 +719,95 @@ fn a_base_is_not_a_class_that_shares_its_name() {
         ]
     );
 }
+
+/// `using Box<T>::go;` in a class brings the member of a base that depends
+/// on a template parameter.
+#[test]
+fn a_using_of_a_dependent_bases_member_is_followed() {
+    let src = "template <class T> struct Box { void go() {} void stay() {} };\n\
+               void go() {}\n\
+               void stay() {}\n\
+               template <class T> struct Y : Box<T> {\n\
+               using Box<T>::go;\n\
+               void a() { go(); }\n\
+               void b() { stay(); }\n\
+               void c() { this->stay(); }\n\
+               };\n";
+    assert_eq!(
+        edges(&[("a.cpp", src)]),
+        [
+            "Y::a:6 -> Box::go high",
+            "Y::b:7 -> stay high",
+            "Y::c:8 -> Box::stay high",
+        ]
+    );
+}
+
+/// `this->make().f()` and `auto x = this->make(); x.f();` are typed by the
+/// member's declared result, the class's own or a base's, and never by a
+/// function or an unrelated class's member of the name.
+#[test]
+fn a_member_called_on_this_types_its_result() {
+    let src = "struct Q { void f() {} };\n\
+               struct R { void f() {} };\n\
+               R mine();\n\
+               struct Base { std::unique_ptr<Q> up() { return nullptr; } };\n\
+               struct Other { Q* layout() { return nullptr; } };\n\
+               struct Y : Base {\n\
+               Q mine() { return Q(); }\n\
+               Q* ptr(int a) { return nullptr; }\n\
+               void y1() { this->mine().f(); }\n\
+               void y2() { auto w = this->mine(); w.f(); }\n\
+               void y3() { this->ptr(1)->f(); }\n\
+               void y4() { this->up()->f(); }\n\
+               };\n\
+               struct W : ext::Widget {\n\
+               void w1() { this->layout()->f(); }\n\
+               void w2() { layout()->f(); }\n\
+               };\n";
+    let got = edges(&[("a.cpp", src)]);
+    let to_f: Vec<&str> = got
+        .iter()
+        .filter(|e| e.contains("::f "))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        to_f,
+        [
+            "W::w1:15 -> Q::f medium candidates",
+            "W::w1:15 -> R::f medium candidates",
+            "W::w2:16 -> Q::f medium candidates",
+            "W::w2:16 -> R::f medium candidates",
+            "Y::y1:9 -> Q::f high",
+            "Y::y2:10 -> Q::f high",
+            "Y::y3:11 -> Q::f high",
+            "Y::y4:12 -> Q::f high",
+        ]
+    );
+}
+
+/// `T x = 3;` runs a constructor, and a constant is never copied: a copy or
+/// move constructor is no candidate. A variable or a user-defined literal
+/// may be one.
+#[test]
+fn a_constant_constructs_without_the_copy_constructor() {
+    let src = "struct T { T(int a) {}\n\
+               T(const T& o) {}\n\
+               T(T&& o) {} };\n\
+               typedef int Num;\n\
+               void a() { T x = 3; }\n\
+               void b() { T x(-3); }\n\
+               void c() { T x{3}; }\n\
+               void d() { T x(5_km); }\n\
+               void e(T y) { T x = y; }\n\
+               void f() { Num n = 3; }\n";
+    assert_eq!(
+        edges(&[("a.cpp", src)]),
+        [
+            "a:5 -> T::T high",
+            "b:6 -> T::T high",
+            "c:7 -> T::T high",
+            "d:8 -> T::T medium candidates",
+        ]
+    );
+}
