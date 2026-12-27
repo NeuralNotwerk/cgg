@@ -24,6 +24,7 @@ use cgg_core::{
     ClassDecl, DefRecord, DefVariant, FileFacts, ImportRecord, LocalBinding, LocalType,
     MacroAlias, RefRecord, ids::FileId,
 };
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use tree_sitter::{Node, Tree};
 use tree_sitter_language::LanguageFn;
@@ -95,19 +96,19 @@ impl LanguagePlugin for QlPlugin {
         // `import Cached` / `import Input` where the file declares a module
         // or a module parameter of that name names that module, not a
         // file: it must not reach a same-named `.qll` elsewhere.
-        let mut local = std::mem::take(&mut w.local_modules);
+        let local = std::mem::take(&mut w.local_modules);
         let mut declared = std::mem::take(&mut w.declared_modules);
         let ql = std::mem::take(&mut w.ql);
         facts.ql = Some(Box::new(ql));
         // An import's `as` name is local too: `import codeql.ssa.Ssa as
-        // SsaImplCommon` then `import SsaImplCommon::Make<…>`.
-        local.extend(
-            facts
-                .imports
-                .iter()
-                .filter(|i| !i.alias.is_empty())
-                .map(|i| i.alias.clone()),
-        );
+        // SsaImplCommon` then `import SsaImplCommon::Make<…>`. It is no
+        // other name for itself (`import A as A` names the file).
+        let aliases: HashMap<String, u32> = facts
+            .imports
+            .iter()
+            .filter(|i| !i.alias.is_empty())
+            .map(|i| (i.alias.clone(), i.site_byte))
+            .collect();
         // The modules the file declares are names other files import
         // (`import Aliases` of a module an imported file declares).
         declared.sort();
@@ -118,10 +119,25 @@ impl LanguagePlugin for QlPlugin {
         for imp in facts.imports.iter_mut().filter(|i| i.kind == "include") {
             let head = imp.path.split("::").next().unwrap_or(&imp.path);
             let head = head.trim_end_matches(".qll");
-            if !head.contains('/') && local.iter().any(|m| m == head) {
+            if !head.contains('/')
+                && (local.iter().any(|m| m == head)
+                    || aliases.get(head).is_some_and(|at| *at != imp.site_byte))
+            {
                 imp.kind = LOCAL_MODULE_IMPORT.into();
             }
         }
+        // `module Flow = …;` in two modules of the file: by name alone,
+        // `Flow` is neither (`cgg_resolve::ql_modules` tells them apart).
+        let mut targets: HashMap<&str, &str> = HashMap::new();
+        let mut twice: HashSet<String> = HashSet::new();
+        for i in facts.imports.iter().filter(|i| i.kind == "module-alias") {
+            if *targets.entry(&i.alias).or_insert(&i.path) != i.path {
+                twice.insert(i.alias.clone());
+            }
+        }
+        facts
+            .imports
+            .retain(|i| i.kind != "module-alias" || !twice.contains(&i.alias));
         facts
     }
 }

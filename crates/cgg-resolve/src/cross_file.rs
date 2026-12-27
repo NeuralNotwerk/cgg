@@ -5500,7 +5500,8 @@ pub fn resolve(
                 // declares an `Expr` with a `getType`; the one the caller
                 // can see is the call's, and the cap applies to what is
                 // left (a receiver typed by name used to bind them all).
-                let resolved = if lang == "ql" {
+                // What `ql_modules` settled was read through the imports.
+                let resolved = if lang == "ql" && !facts.ns_calls.contains_key(&ri) {
                     resolved.and_then(|cids| {
                         let visible: Vec<CallableId> =
                             cids.iter()
