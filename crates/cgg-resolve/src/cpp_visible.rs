@@ -200,7 +200,9 @@ impl CppVisibility {
             let stored: HashSet<&str> =
                 f.cpp_stored_functions.iter().map(String::as_str).collect();
             for (i, d) in f.definitions.iter().enumerate() {
-                let cpp = d.cpp_member || f.language == "cpp";
+                let cpp = d.cpp_member
+                    || f.language == "cpp"
+                    || d.qualified_name.contains("(anonymous)");
                 if d.is_minted_closure() || d.attributes.iter().any(|a| a == "macro") {
                     continue;
                 }

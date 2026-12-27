@@ -242,6 +242,13 @@ impl<'a> CWalker<'a> {
                 return;
             }
             "preproc_def" | "preproc_call" => {
+                if node.kind() == "preproc_def" {
+                    super::c_family::record_specifier_macro(
+                        node,
+                        self.source,
+                        self.facts,
+                    );
+                }
                 if let Some(o) = &mut self.overloads
                     && let Some(name) = node.child_by_field_name("name")
                     && let Some(value) = node.child_by_field_name("value")

@@ -397,6 +397,11 @@ impl<'a> CppWalker<'a> {
             "preproc_def" | "preproc_call" => {
                 if node.kind() == "preproc_def" {
                     self.record_object_macro(node);
+                    super::c_family::record_specifier_macro(
+                        node,
+                        self.source,
+                        self.facts,
+                    );
                 }
                 if let Some(d) = super::c_macro::non_function_directive(node, self.source)
                 {
@@ -2485,7 +2490,12 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
                 DefVariant::FreeFunction | DefVariant::InherentMethod
             )
     };
-    let mut made_static: Vec<(usize, usize)> = Vec::new();
+    // `STATIC int f(void)`.
+    let mut made_static: Vec<(usize, usize)> = units.static_by_macro();
+    let by_macro: HashSet<(usize, usize)> = made_static.iter().copied().collect();
+    let is_static = |file: usize, i: usize, d: &DefRecord| {
+        says_static(&d.signature_hint) || by_macro.contains(&(file, i))
+    };
     let mut bodies: std::collections::HashMap<String, Vec<Body>> =
         std::collections::HashMap::new();
     for (file_idx, facts) in files.iter().enumerate() {
@@ -2497,10 +2507,11 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
         let declared_static: HashSet<(&str, String)> = facts
             .definitions
             .iter()
-            .filter(|d| {
-                unit && !d.has_body && is_free(d) && says_static(&d.signature_hint)
+            .enumerate()
+            .filter(|(i, d)| {
+                unit && !d.has_body && is_free(d) && is_static(file_idx, *i, d)
             })
-            .filter_map(|d| {
+            .filter_map(|(_, d)| {
                 Some((d.qualified_name.as_str(), overload_key(&d.signature_hint)?))
             })
             .collect();
@@ -2513,7 +2524,7 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
             };
             let is_macro = def.attributes.iter().any(|a| a == "macro");
             let mut private = unit && is_free(def) && !is_macro;
-            if private && !says_static(&def.signature_hint) {
+            if private && !is_static(file_idx, def_idx, def) {
                 private = !declared_static.is_empty()
                     && declared_static
                         .contains(&(def.qualified_name.as_str(), key.clone()));
@@ -2580,7 +2591,7 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
             });
             // Nor is a `static` prototype of a source file one of a
             // function of another.
-            if units.is_unit(file_idx) && is_free(def) && says_static(&def.signature_hint)
+            if units.is_unit(file_idx) && is_free(def) && is_static(file_idx, def_idx, def)
             {
                 hits.retain(|b| b.file == file_idx || units.reaches(file_idx, b.file));
             }

@@ -566,9 +566,9 @@ pub struct DefRecord {
     #[serde(skip)]
     pub cpp_member: bool,
 
-    /// C family: a body whose own file declares it `static` in a prototype
-    /// only (`static int f(void); int f(void) { … }`): no other file can
-    /// name it. In-memory only.
+    /// C family: `static` where the signature does not say so. Its file
+    /// declares it in a prototype (`static int f(void); int f(void) { … }`),
+    /// or a macro writes the word. In-memory only.
     #[serde(skip)]
     pub declared_static: bool,
 
@@ -1749,6 +1749,11 @@ pub struct FileFacts {
     /// `@selector` naming one names an accessor nothing writes out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objc_properties: Vec<String>,
+    /// C family: the object-like macros that stand for words or nothing,
+    /// and whether `static` is one (`#define STATIC static`). In-memory
+    /// only.
+    #[serde(skip)]
+    pub specifier_macros: Vec<(String, bool)>,
     /// C++: the type parameters of the file's templates (`T`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cpp_type_params: Vec<String>,
@@ -3840,6 +3845,7 @@ impl FileFacts {
             cpp_scope_macros: Vec::new(),
             cpp_macro_lines: Vec::new(),
             cpp_typed: Vec::new(),
+            specifier_macros: Vec::new(),
             cpp_type_params: Vec::new(),
             cpp_type_param_spans: Vec::new(),
             cpp_stored_functions: Vec::new(),
