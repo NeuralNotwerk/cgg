@@ -650,7 +650,7 @@ Common reasons calls don't resolve:
 
 - Dynamic dispatch through generics or trait objects
 - Reflection / eval / dynamic require
-- Languages that yield no cross-file edges at all — HCL, Verilog/SV and
+- Languages that yield no cross-file edges at all — Verilog/SV and
   Assembly. (Verilog parses `` `include ``, but task/function calls are
   never captured, so nothing crosses a file either way.) Most other
   languages *do* have it (Bash `source`, Clojure `:require`, Elixir

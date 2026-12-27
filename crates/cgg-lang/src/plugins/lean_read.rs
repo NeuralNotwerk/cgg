@@ -494,7 +494,7 @@ impl Reader<'_, '_> {
         self.group += 1;
         let same_line = |r: &Self, k: usize| r.t.get(k).is_some_and(|t| !t.first);
         let end = self.command_end(i + 1, col);
-        let next = match kw.text {
+        match kw.text {
             "import" => {
                 let mut k = i + 1;
                 while same_line(self, k) && matches!(self.t[k].text, "all" | "meta") {
@@ -672,8 +672,7 @@ impl Reader<'_, '_> {
                     }
                 }
             }
-        };
-        next
+        }
     }
 
     /// The command after an `… in`, whose lines still start at `col`.
@@ -2080,9 +2079,8 @@ impl Reader<'_, '_> {
                 // `∀ x y : A,`, `∑ i ∈ s,`, `∃ x > 0,`: the names, then a term.
                 let names = self
                     .find(k, comma, |t| {
-                        !opens(t)
-                            && !closes(t)
-                            && !(t.kind == Kind::Word && t.text != "in")
+                        let name = t.kind == Kind::Word && t.text != "in";
+                        !(opens(t) || closes(t) || name)
                     })
                     .unwrap_or(comma);
                 let ty = if self.is(names, ":") {

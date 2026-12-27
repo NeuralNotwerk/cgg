@@ -934,3 +934,48 @@ fn hcl_references_reach_the_block_they_name() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// Names of the dead-code findings, at any confidence.
+fn dead(files: &[(&str, &str)]) -> BTreeSet<String> {
+    let tmp = TempDir::new().unwrap();
+    for (name, body) in files {
+        fs::write(tmp.path().join(name), body).unwrap();
+    }
+    let out = Command::cargo_bin("cgg")
+        .unwrap()
+        .arg(tmp.path())
+        .args(["--dead-code", "--no-graph", "--dead-code-format", "json"])
+        .args(["--dead-code-confidence", "low"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    doc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["qualified_name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn only_a_block_that_does_nothing_by_itself_can_be_dead() {
+    let found = dead(&[(
+        "main.tf",
+        r#"variable "used" {}
+variable "unused" {}
+locals {
+  used   = var.used
+  unused = 1
+}
+data "aws_ami" "unused" {}
+resource "aws_vpc" "main" { cidr_block = local.used }
+output "id" { value = aws_vpc.main.id }
+module "m" { source = "example/m/aws" }
+"#,
+    )]);
+    let want = ["data::aws_ami::unused", "local::unused", "variable::unused"]
+        .map(String::from)
+        .into();
+    assert_eq!(found, want);
+}

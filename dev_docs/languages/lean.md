@@ -1,5 +1,7 @@
 # lean
 
+> Changed after 0.22.13, and not yet revised below: files are read from their words, not the grammar's tree, and names are looked up as Lean does (`plugins/lean_read.rs`, `cgg_resolve::lean_names`; see `dev_docs/architecture.md`). `private`/`protected`, `mutual`, `where`/`let rec`, fields, constructors, anonymous instances, aliases, dot notation and `macro`/`elab`/`syntax`/`notation` words are read, so the "not supported" entries for them in §02 to §06 and §10 no longer hold.
+>
 > 0.17.1 (`integrate/0171`, 2026-12-08): an `open` inside `section … end` / `namespace … end` holds until that `end` (scoped imports, §04). Evidence: `crates/cgg/tests/scoped_imports.rs` and fixtures under `target/scratch/fx0171docs/sc/`.
 >
 > Re-checked against 0.17.0 (2026-12-08): `open … in <command>` definitions, previously dropped, are extracted and the namespace is open in that command only (0.16.1), and `-t json` edges below `high` carry an `uncertain` cause (0.17.0). `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.

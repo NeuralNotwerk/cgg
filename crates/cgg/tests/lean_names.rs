@@ -1237,3 +1237,49 @@ fn lean_names_reach_what_lean_would_find() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// Names of the dead-code findings, at any confidence.
+fn dead(files: &[(&str, &str)]) -> BTreeSet<String> {
+    let tmp = TempDir::new().unwrap();
+    for (name, body) in files {
+        fs::write(tmp.path().join(name), body).unwrap();
+    }
+    let out = Command::cargo_bin("cgg")
+        .unwrap()
+        .arg(tmp.path())
+        .args(["--dead-code", "--no-graph", "--dead-code-format", "json"])
+        .args(["--dead-code-confidence", "low"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    doc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["qualified_name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_declaration_lean_finds_by_attribute_is_not_dead() {
+    let found = dead(&[(
+        "A.lean",
+        r#"class Sh (α : Type) where
+  sh : α
+@[simp] theorem s : 1 = 1 := rfl
+@[ext] theorem e : 1 = 1 := rfl
+instance : Sh Nat := ⟨1⟩
+macro "mytac" : tactic => `(tactic| trivial)
+structure Mentioned where
+  x : Nat
+@[simp] theorem m (p : Mentioned) : 1 = 1 := rfl
+private def used (n : Nat) := n
+@[simp] theorem u (p : Mentioned) : used p.x = Sh.sh := rfl
+@[inline] def unused (n : Nat) := n
+private theorem alone : 1 = 1 := rfl
+"#,
+    )]);
+    let want = ["alone", "unused"].map(String::from).into();
+    assert_eq!(found, want);
+}

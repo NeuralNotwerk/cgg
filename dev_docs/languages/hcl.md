@@ -1,5 +1,7 @@
 # hcl
 
+> Changed after 0.22.13, and not yet revised below: references are edges (`cgg_resolve::hcl_refs`; see `dev_docs/architecture.md`). Variables, locals, resources, data sources, modules and their outputs, providers and `depends_on` bind within their module directory, `locals` entries are callables, nested Terraform blocks are not, `.tofu` files are read, and the dead-code report no longer lists used or applied blocks, so the "not captured" entries for them in §01 to §04, §10 and §15 no longer hold.
+>
 > Re-checked against 0.17.0 (2026-12-08): no plugin change since 0.15.1; still no `medium` edge, so no `uncertain` cause arises (§14); the depth-guard and ignored-test citations are corrected. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
 >
 > Re-checked against 0.15.1 (2026-12-04): the plugin is unchanged since 0.11.0 and every gap still holds (the false `high` label edge re-confirmed); the only Terraform rule is Go's provider-side `terraform-plugin-framework` (0.14.0), `tests/externals.rs` has an HCL row, and citations and the `dynuse` list are refreshed.
