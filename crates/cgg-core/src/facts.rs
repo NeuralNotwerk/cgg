@@ -1595,6 +1595,11 @@ pub struct FileFacts {
     /// directories above the root cannot change the graph.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tree_path: String,
+    /// Whether the file has syntax errors. A type around an error may be
+    /// lost, and its methods then read as functions of the file's own
+    /// level. Set by the driver. In-memory only.
+    #[serde(skip)]
+    pub parse_errors: bool,
     /// The path below the analysis root, with nothing of the root itself
     /// (`pkg/mod.py`): what a decision about a file's *role* reads (a
     /// test, template, helper or route directory), since neither the
@@ -1888,7 +1893,7 @@ pub struct FileFacts {
     /// In-memory only.
     #[serde(skip)]
     pub ns_calls: HashMap<usize, NsCall>,
-    /// C#, Dart, Swift, Groovy: the types the file declares or extends,
+    /// C#, Dart, Swift, Groovy, Scala, C++: the types the file declares or extends,
     /// with the values each declares, read once before linking
     /// (`cgg_resolve::member_values`). In-memory only.
     #[serde(skip)]
@@ -3745,6 +3750,7 @@ impl FileFacts {
             file,
             path,
             tree_path: String::new(),
+            parse_errors: false,
             root_path: String::new(),
             language: language.into(),
             definitions: Vec::new(),

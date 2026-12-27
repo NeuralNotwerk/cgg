@@ -4317,8 +4317,12 @@ pub(crate) fn clause_params(hint: &str, name: &str) -> Option<(u32, u32)> {
 }
 
 /// Kotlin, Dart, Swift: whether `d` is a function written outside every type
-/// that extends none: a call with a receiver never means it.
+/// that extends none: a call with a receiver never means it. In a file with
+/// syntax errors nothing is: it may be a method whose type was lost.
 fn is_plain_top_level(facts: &FileFacts, d: &DefRecord) -> bool {
+    if facts.parse_errors {
+        return false;
+    }
     let named_alone = |package: &str| {
         d.qualified_name
             .strip_prefix(package)

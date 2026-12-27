@@ -373,8 +373,10 @@ impl CppVisibility {
         &'a self,
         caller: &'a FileFacts,
         mods: &'a FileModules,
+        twins: &'a HashMap<CallableId, Vec<CallableId>>,
     ) -> CppView<'a> {
         CppView {
+            twins,
             table: self,
             caller: caller.file,
             mods,
@@ -395,6 +397,8 @@ pub(crate) struct CppView<'a> {
     table: &'a CppVisibility,
     caller: FileId,
     mods: &'a FileModules,
+    /// Each definition with the others of its `#if` chain.
+    twins: &'a HashMap<CallableId, Vec<CallableId>>,
     active: bool,
     instantiated: bool,
     /// A C file: `ops->close(f)` calls whatever the field holds, and that is
@@ -404,6 +408,24 @@ pub(crate) struct CppView<'a> {
 }
 
 impl CppView<'_> {
+    /// Whether `cids` are the calling file's own definitions of one name, one
+    /// per branch of an `#if` chain: no include is needed to see them.
+    pub(crate) fn are_own_alternatives(
+        &self,
+        graph: &cgg_core::Graph,
+        cids: &[CallableId],
+    ) -> bool {
+        cids.first().is_some_and(|first| {
+            graph
+                .callables
+                .get(first)
+                .is_some_and(|n| n.file == self.caller)
+                && self.twins.get(first).is_some_and(|set| {
+                    set.len() == cids.len() && cids.iter().all(|c| set.contains(c))
+                })
+        })
+    }
+
     fn sees(&self, f: FileId) -> bool {
         f == self.caller || self.mods.includes.contains_key(&f) || self.around_holds(f)
     }

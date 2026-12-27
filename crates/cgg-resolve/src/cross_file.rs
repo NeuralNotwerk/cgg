@@ -4305,7 +4305,7 @@ pub fn resolve(
             }
 
             drop(_sp_imports);
-            let cpp_view = cpp_visible.from(facts, &file_mods);
+            let cpp_view = cpp_visible.from(facts, &file_mods, &c_branch_twins);
             // C++: the `using`s written here or in the include closure.
             let mut cpp_using: Vec<&cgg_core::CppUsing> = Vec::new();
             if lang == "cpp" && !using_by_file.is_empty() {
@@ -16484,20 +16484,13 @@ fn try_resolve_ref(
         // of a directory) is called by name. Only the tree's one function
         // of a name no program would have, and never a test's stand-in from
         // production code.
-        // C family: the file's own definitions of the name (one per `#if`)
-        // need no include to be seen.
+        // C family: the file's own definitions of the name, each in an `#if`
+        // of its own, need no include to be seen.
         let own_alternatives = !has_imports
             && cgg_core::same_family(lang, "c")
             && by_simple
                 .get(&(lang.to_string(), r.name.clone()))
-                .is_some_and(|c| {
-                    c.iter().all(|c| {
-                        graph
-                            .callables
-                            .get(c)
-                            .is_some_and(|n| n.file == caller_file)
-                    })
-                });
+                .is_some_and(|c| cpp_view.are_own_alternatives(graph, c));
         let sourced_elsewhere = !has_imports
             && match lang {
                 "bash" => r.name.contains(['_', ':']),
@@ -18286,12 +18279,17 @@ fn try_resolve_ref(
                         .collect()
                 } else if matches!(lang, "dart" | "swift") {
                     // Nor is a top-level Dart or Swift function a member of
-                    // any value (`widget.onTap()`).
+                    // any value (`widget.onTap()`). One of a file with syntax
+                    // errors may be a method whose type was lost.
                     cids.into_iter()
                         .filter(|c| {
                             graph.callables.get(c).is_none_or(|n| {
                                 n.kind != CallableKind::Function
                                     || n.qualified_name != n.simple_name
+                                    || graph
+                                        .files
+                                        .get(&n.file)
+                                        .is_some_and(|f| f.parse_status == "error")
                             })
                         })
                         .collect()
