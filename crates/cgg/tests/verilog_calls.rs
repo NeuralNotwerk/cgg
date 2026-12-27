@@ -461,6 +461,25 @@ endmodule
 }
 
 #[test]
+fn each_generate_block_has_functions_of_its_own() {
+    let src = "\
+module m;
+  if (P) begin
+    wire a = f(1);
+    function f(input x); f = x; endfunction
+  end else begin
+    wire a = f(2);
+    function f(input x); f = !x; endfunction
+  end
+endmodule
+";
+    edges(
+        &[("m.sv", src)],
+        &["m.sv:3 -> m.sv:4 m.f high", "m.sv:6 -> m.sv:7 m.f high"],
+    );
+}
+
+#[test]
 fn verilog_and_vhdl_instantiate_each_other() {
     let vhdl = "\
 entity ent is port (a : in bit); end entity;

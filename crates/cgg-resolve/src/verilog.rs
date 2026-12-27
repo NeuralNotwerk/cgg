@@ -631,7 +631,7 @@ impl<'a> VerilogUnits<'a> {
     /// What the imports of scope `at` make of `name`.
     fn imported(&self, at: At, name: &str, s: &mut Search) -> Option<Vec<Thing>> {
         let imports = self.imports.get(&at)?;
-        for (package, _) in imports.iter().filter(|(_, n)| *n == name) {
+        if let Some((package, _)) = imports.iter().find(|(_, n)| *n == name) {
             let found = self.package(at, package, s);
             // Named from a package: nothing further out is meant.
             return Some(self.package_member(&found, name, s));

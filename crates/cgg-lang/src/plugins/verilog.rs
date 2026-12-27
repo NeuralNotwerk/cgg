@@ -1502,7 +1502,9 @@ impl<'a> Reader<'a> {
             before.map(str::to_string)
         };
         let around = self.scope();
-        let (scope, own) = match name {
+        // A generate block may name what it declares further down.
+        let generate = kind == BlockKind::Begin && !self.procedural();
+        let (scope, own) = match name.or(generate.then(String::new)) {
             Some(name) => (
                 self.new_scope(VerilogScope {
                     kind: VerilogScopeKind::Block,
