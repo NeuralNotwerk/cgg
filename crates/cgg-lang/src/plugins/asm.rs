@@ -9,14 +9,22 @@
 //! symbol whose address is taken (`la`/`lla`/`adr`/`lea`, `ldr =sym`,
 //! AT&T `$sym`), laid down in a table (`.word`/`.quad`/`dd`…) or aliased
 //! (`.set a, sym`) is a value reference. `.globl`/`.weak`/`global`/
-//! `PUBLIC` set visibility. tree-sitter-asm produces a flat sequence of
-//! `label`, `instruction` and `meta` nodes — we walk it once.
+//! `PUBLIC` set visibility.
+//!
+//! Assembly is one statement per line in every dialect, but the dialects
+//! share neither comment characters nor operand syntax, and the tree-sitter
+//! grammar drops a line it cannot read (`f: call g`, `ENTRY(f)`). So the
+//! statements are read from the text ([`statements`]), not from the tree.
+//! A function-defining macro (`SYM_FUNC_START(f)`, `cglobal f`, and any
+//! `.macro` of the file whose body lays down `\\name:`) defines a callable
+//! like a label does, and a use of a `.macro` of the file makes the calls of
+//! its body.
 
 use crate::LanguagePlugin;
 use cgg_core::{DefRecord, DefVariant, FileFacts, RefRecord, Vis, ids::FileId};
 use std::collections::HashMap;
 use std::path::Path;
-use tree_sitter::{Node, Tree};
+use tree_sitter::Tree;
 
 #[derive(Debug)]
 pub struct AsmPlugin;
@@ -37,50 +45,47 @@ impl LanguagePlugin for AsmPlugin {
         ctx: &crate::ExtractCtx<'_>,
         file: FileId,
         path: &Path,
-        tree: &Tree,
+        _tree: &Tree,
         source: &[u8],
     ) -> FileFacts {
         let mut facts = FileFacts::new(file, path.to_path_buf(), "asm");
         if is_symbol_list(source) {
             return facts;
         }
-        let mut w = AsmWalker {
-            source,
+        let lines = LineIndex::new(source);
+        let mut w = AsmReader {
+            lines: &lines,
             facts: &mut facts,
             reference_sites: ctx.reference_sites,
             bounds: Vec::new(),
             globals: HashMap::new(),
             data_section: false,
+            go: false,
+            macros: HashMap::new(),
+            register_like: Vec::new(),
         };
-        w.walk(tree.root_node());
-        let AsmWalker {
+        w.read(&statements(path, source));
+        let AsmReader {
             mut bounds,
             globals,
             ..
         } = w;
         // Stretch each label's owned range to cover the instructions that
-        // follow it — up to the next code or data label, section switch or
-        // EOF. tree-sitter-asm gives a `label` node only the `name:` token
-        // itself, so without this fixup the body of the function lies
-        // outside the def's byte range and refs inside it can't be
-        // attributed to the caller. Local labels (`1:`, `.L1:`) are not
-        // boundaries: they sit inside the function.
+        // follow it — up to the next code or data label, section switch,
+        // macro definition or EOF, so that the calls after the label are
+        // attributed to it. Local labels (`1:`, `.L1:`) are not boundaries:
+        // they sit inside the function.
         let total = source.len() as u32;
         bounds.extend(facts.definitions.iter().map(|d| d.start_byte));
         bounds.sort_unstable();
         bounds.dedup();
         for def in facts.definitions.iter_mut() {
             let next = bounds
-                .iter()
-                .find(|&&b| b > def.start_byte)
+                .get(bounds.partition_point(|&b| b <= def.start_byte))
                 .copied()
                 .unwrap_or(total);
             def.end_byte = next.saturating_sub(1).max(def.end_byte);
-            def.end_line = source[..next as usize]
-                .iter()
-                .filter(|&&b| b == b'\n')
-                .count() as u32
-                + 1;
+            def.end_line = lines.line(next);
         }
         // `.globl`/`.global`/`.weak` (GAS), `global` (NASM) and `PUBLIC`
         // (MASM) export a symbol to the linker. In a file that declares
@@ -193,8 +198,38 @@ fn is_call_mnemonic(mn: &str) -> bool {
     if let Some(cond) = mn.strip_prefix("b.") {
         return !cond.is_empty() && cond.chars().all(|c| c.is_ascii_alphabetic());
     }
+    // Thumb width suffixes (`b.w`, `bl.n`) and PowerPC branch hints (`beq+`).
+    let mn = mn
+        .strip_suffix(".w")
+        .or_else(|| mn.strip_suffix(".n"))
+        .unwrap_or(&mn)
+        .trim_end_matches(['+', '-']);
+    // Conditional ARM calls (`bleq f`, `blxne r3`).
+    if let Some(cond) = mn.strip_prefix("blx").or_else(|| mn.strip_prefix("bl"))
+        && matches!(
+            cond,
+            "eq" | "ne"
+                | "cs"
+                | "cc"
+                | "hs"
+                | "lo"
+                | "mi"
+                | "pl"
+                | "vs"
+                | "vc"
+                | "hi"
+                | "ls"
+                | "ge"
+                | "lt"
+                | "gt"
+                | "le"
+                | "al"
+        )
+    {
+        return true;
+    }
     matches!(
-        mn.as_str(),
+        mn,
         // x86
         "call" | "callq" | "calll" | "callw"
         | "jmp" | "jmpq" | "jmpl" | "jmpw"
@@ -215,6 +250,11 @@ fn is_call_mnemonic(mn: &str) -> bool {
         | "bgtz" | "bgtu" | "bleu"
         // MIPS / PowerPC-ish
         | "bal" | "bgezal" | "bltzal" | "jr"
+        | "beql" | "bnel" | "beqzl" | "bnezl" | "blezl" | "bgtzl" | "bgezl" | "bltzl"
+        | "bdnz" | "bdz"
+        // s390, Xtensa, AVR, m68k and 6502, Z80
+        | "brasl" | "call0" | "call4" | "call8" | "call12"
+        | "rcall" | "rjmp" | "jsr" | "bsr" | "bra" | "djnz"
     )
 }
 
@@ -288,7 +328,7 @@ fn is_data_layout_directive(d: &str) -> bool {
 /// recorded as their visibility.
 fn export_directive(d: &str) -> Option<&'static str> {
     match d.to_ascii_lowercase().as_str() {
-        ".globl" | ".global" | "global" | "public" => Some("global"),
+        ".globl" | ".global" | "global" | "public" | "export" => Some("global"),
         ".weak" | "weak" => Some("weak"),
         _ => None,
     }
@@ -320,6 +360,8 @@ fn section_switch(d: &str, operands: &str) -> Option<bool> {
     };
     match d.as_str() {
         ".text" => Some(false),
+        // MASM; `.code 16` is GAS for an operand size.
+        ".code" if operands.is_empty() => Some(false),
         ".data" | ".bss" | ".rodata" => Some(true),
         ".section" | "section" | "segment" => {
             let first = operands.split([',', ' ', '\t']).next().unwrap_or("");
@@ -461,6 +503,9 @@ fn operand_symbol(op: &str, immediate: bool) -> Option<&str> {
         s = rest.trim_start();
         s = s.strip_prefix("rel ").unwrap_or(s).trim_start();
     }
+    if let Some(inner) = unwrap_symbol_macro(s) {
+        s = inner;
+    }
     // RISC-V relocation operators: `%pcrel_hi(sym)`, `%lo(sym)`.
     if s.starts_with('%') {
         let open = s.find('(')?;
@@ -506,172 +551,744 @@ fn split_operands(s: &str) -> Vec<&str> {
     out
 }
 
-struct AsmWalker<'a> {
-    source: &'a [u8],
+/// Byte offset → 1-based line.
+struct LineIndex {
+    starts: Vec<u32>,
+}
+
+impl LineIndex {
+    fn new(source: &[u8]) -> Self {
+        let newlines = source.iter().enumerate().filter(|(_, b)| **b == b'\n');
+        Self {
+            starts: std::iter::once(0)
+                .chain(newlines.map(|(i, _)| i as u32 + 1))
+                .collect(),
+        }
+    }
+
+    fn line(&self, byte: u32) -> u32 {
+        self.starts.partition_point(|&s| s <= byte) as u32
+    }
+}
+
+/// One statement of the file.
+struct Statement {
+    byte: u32,
+    kind: StatementKind,
+}
+
+enum StatementKind {
+    /// `name:`, or `CNAME(name):` for the `name` in it.
+    Label(String),
+    /// A mnemonic, directive or macro, and the text of its operands.
+    Op { head: String, ops: String },
+}
+
+/// The words GAS writes after `@` in `.type`, `.section` and relocations,
+/// where `@` begins no comment.
+fn is_at_word(w: &[u8]) -> bool {
+    matches!(
+        w,
+        b"function"
+            | b"object"
+            | b"progbits"
+            | b"nobits"
+            | b"note"
+            | b"notype"
+            | b"common"
+            | b"tls_object"
+            | b"unwind"
+            | b"init_array"
+            | b"fini_array"
+            | b"preinit_array"
+            | b"gnu_indirect_function"
+            | b"gnu_unique_object"
+    )
+}
+
+fn is_symbol_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(b, b'_' | b'.' | b'$' | b'@' | b'?')
+        || b >= 0x80
+}
+
+/// The source with comments, preprocessor lines and the bodies of `#define`s
+/// blanked and every statement separator turned into a newline. Every byte
+/// keeps its offset.
+///
+/// `;` begins a comment in NASM, MASM and armasm and separates statements in
+/// GAS. A `.asm` file, or one with a line that begins with `;`, is of the
+/// first kind. `#` and `@` are comments only where the operand syntax of ARM
+/// (`#16`) and GAS (`f@PLT`, `@function`) leaves no other reading.
+fn blank_comments(path: &Path, source: &[u8]) -> Vec<u8> {
+    let first_byte = |line: &[u8]| line.iter().copied().find(|b| !b" \t\r".contains(b));
+    let semicolon_comments = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("asm"))
+        || source
+            .split(|&b| b == b'\n')
+            .any(|l| first_byte(l) == Some(b';'));
+    let mut out = source.to_vec();
+    let n = source.len();
+    let line_end = |from: usize| {
+        source[from..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(n, |p| from + p)
+    };
+    let mut i = 0;
+    // The last non-blank byte of the statement so far, and whether a second
+    // word has begun.
+    let (mut last, mut words) = (0u8, 0u32);
+    // Set once a `/*` has no end, so that no later one looks for it.
+    let mut no_block_end = false;
+    while i < n {
+        let b = source[i];
+        let after_space = i == 0 || source[i - 1].is_ascii_whitespace();
+        let comment = match b {
+            b'\n' => {
+                (last, words) = (0, 0);
+                i += 1;
+                continue;
+            }
+            b'/' if source.get(i + 1) == Some(&b'/') => true,
+            b'/' if source.get(i + 1) == Some(&b'*') && !no_block_end => {
+                match source[i + 2..].windows(2).position(|w| w == b"*/") {
+                    Some(p) => {
+                        let end = i + 2 + p + 2;
+                        for c in &mut out[i..end] {
+                            if *c != b'\n' {
+                                *c = b' ';
+                            }
+                        }
+                        i = end;
+                    }
+                    None => {
+                        no_block_end = true;
+                        i += 2;
+                    }
+                }
+                continue;
+            }
+            b';' if semicolon_comments => true,
+            b';' => {
+                out[i] = b'\n';
+                (last, words) = (0, 0);
+                i += 1;
+                continue;
+            }
+            b'#' if last == 0 => {
+                // A preprocessor line, with the lines a `\` continues it by.
+                let mut end = line_end(i);
+                while end < n && source[..end].trim_ascii_end().ends_with(b"\\") {
+                    let next = line_end(end + 1);
+                    if source[end..next].trim_ascii().is_empty() {
+                        break;
+                    }
+                    end = next;
+                }
+                for c in &mut out[i..end] {
+                    if *c != b'\n' {
+                        *c = b' ';
+                    }
+                }
+                i = end;
+                continue;
+            }
+            b'#' => {
+                let immediate = source
+                    .get(i + 1)
+                    .is_some_and(|c| !c.is_ascii_whitespace() && *c != b'#')
+                    && (words < 2 || b",[({+-=".contains(&last));
+                after_space && !immediate
+            }
+            b'@' => {
+                let word = source[i + 1..]
+                    .iter()
+                    .position(|c| !c.is_ascii_alphanumeric() && *c != b'_')
+                    .map_or(&source[i + 1..], |p| &source[i + 1..i + 1 + p]);
+                after_space && !is_at_word(word)
+            }
+            b'"' | b'\'' => {
+                let end = line_end(i);
+                // GAS writes a character as `'c`, with no closing quote.
+                let close = source[i + 1..end]
+                    .iter()
+                    .position(|&c| c == b)
+                    .filter(|&p| b == b'"' || semicolon_comments || p <= 2);
+                last = b;
+                i = match close {
+                    Some(mut p) => {
+                        // An escaped quote of a GAS string does not end it.
+                        while !semicolon_comments
+                            && source[i + 1..i + 1 + p]
+                                .iter()
+                                .rev()
+                                .take_while(|&&c| c == b'\\')
+                                .count()
+                                % 2
+                                == 1
+                        {
+                            match source[i + 2 + p..end].iter().position(|&c| c == b) {
+                                Some(q) => p += 1 + q,
+                                None => break,
+                            }
+                        }
+                        i + 2 + p
+                    }
+                    None => i + 1,
+                };
+                continue;
+            }
+            _ => false,
+        };
+        if comment {
+            let end = line_end(i);
+            out[i..end].fill(b' ');
+            i = end;
+            continue;
+        }
+        if !b.is_ascii_whitespace() {
+            if after_space {
+                words += 1;
+            }
+            last = b;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The name in `CNAME(name)`, `_C_LABEL(name)`, `EXT(name)`: a macro that
+/// decorates a symbol. Not `sym(%rip)`, `sym(a0)` or `sym(PLT)`.
+fn unwrap_symbol_macro(s: &str) -> Option<&str> {
+    let (outer, rest) = s.split_once('(')?;
+    let (inner, rest) = rest.split_once(')')?;
+    let (outer, inner) = (outer.trim(), inner.trim());
+    (rest.trim_start().is_empty()
+        && is_symbol_name(outer)
+        && !outer.starts_with('.')
+        && outer.bytes().any(|b| b.is_ascii_uppercase())
+        && !outer.bytes().any(|b| b.is_ascii_lowercase())
+        && is_symbol_name(inner)
+        && !is_register(inner)
+        && !matches!(
+            inner.to_ascii_uppercase().as_str(),
+            "PLT" | "GOT" | "GOTOFF" | "GOTPCREL" | "TLSGD" | "TLSLDM" | "SB"
+        ))
+    .then_some(inner)
+}
+
+/// A whole symbol name, as opposed to a piece of a macro (`\name`, `%1`,
+/// `a##b`) or a number.
+fn is_symbol_name(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with(|c: char| c.is_ascii_digit())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$' | b'?'))
+}
+
+/// The statements of a file, in order.
+fn statements(path: &Path, source: &[u8]) -> Vec<Statement> {
+    let text = blank_comments(path, source);
+    let mut out = Vec::new();
+    let mut start = 0;
+    for line in text.split(|&b| b == b'\n') {
+        let line_start = start;
+        start += line.len() + 1;
+        let mut at = 0;
+        loop {
+            at += line[at..]
+                .iter()
+                .take_while(|b| b.is_ascii_whitespace())
+                .count();
+            let rest = &line[at..];
+            if rest.is_empty() {
+                break;
+            }
+            let byte = (line_start + at) as u32;
+            if let Some((name, len)) = label_at(rest) {
+                out.push(Statement {
+                    byte,
+                    kind: StatementKind::Label(name),
+                });
+                at += len;
+                continue;
+            }
+            let head_len = rest
+                .iter()
+                .position(|&b| b.is_ascii_whitespace() || b == b'(')
+                .unwrap_or(rest.len());
+            out.push(Statement {
+                byte,
+                kind: StatementKind::Op {
+                    head: String::from_utf8_lossy(&rest[..head_len]).into_owned(),
+                    ops: String::from_utf8_lossy(&rest[head_len..])
+                        .trim()
+                        .to_string(),
+                },
+            });
+            break;
+        }
+    }
+    out
+}
+
+/// The label a statement begins with, and the bytes it takes. The name may
+/// hold a macro parameter (`\name\()_end`, `%1`).
+fn label_at(s: &[u8]) -> Option<(String, usize)> {
+    let blanks =
+        |from: usize| s[from..].iter().take_while(|b| b" \t".contains(b)).count();
+    let mut i = 0;
+    while i < s.len() {
+        if s[i..].starts_with(b"\\()") {
+            i += 3;
+        } else if is_symbol_byte(s[i]) || matches!(s[i], b'\\' | b'%' | b'&') {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    if i == 0 {
+        return None;
+    }
+    let mut name_end = i;
+    let mut end = i + blanks(i);
+    if s.get(end) == Some(&b'(') {
+        name_end = end + s[end..].iter().position(|&b| b == b')')? + 1;
+        end = name_end + blanks(name_end);
+    }
+    if s.get(end) != Some(&b':') || s.get(end + 1) == Some(&b'=') {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&s[..name_end]);
+    let name = if name_end > i {
+        unwrap_symbol_macro(&text)?.to_string()
+    } else {
+        text.into_owned()
+    };
+    // MASM `name::`.
+    let colons = s[end..].iter().take_while(|&&b| b == b':').count();
+    Some((name, end + colons))
+}
+
+/// Macros that begin a function, by the project or library that defines
+/// them, and the visibility each gives the symbol.
+fn function_macro(head: &str) -> Option<&'static str> {
+    Some(match head {
+        // Linux
+        "SYM_FUNC_START"
+        | "SYM_FUNC_START_NOALIGN"
+        | "SYM_FUNC_START_PI"
+        | "SYM_TYPED_FUNC_START"
+        | "SYM_CODE_START"
+        | "SYM_CODE_START_NOALIGN"
+        | "SYM_INNER_LABEL"
+        | "SYM_INNER_LABEL_ALIGN"
+        | "_GLOBAL"
+        | "_GLOBAL_TOC" => "global",
+        "SYM_FUNC_START_LOCAL"
+        | "SYM_FUNC_START_LOCAL_NOALIGN"
+        | "SYM_CODE_START_LOCAL"
+        | "SYM_CODE_START_LOCAL_NOALIGN" => "local",
+        "SYM_FUNC_START_WEAK" | "SYM_FUNC_START_WEAK_NOALIGN" => "weak",
+        // Linux before 5.5, glibc, the BSDs, bionic, newlib, MIPS
+        "ENTRY" | "ENTRY_NP" | "ENTRY_CFI" | "ENTRY_CHK" | "ENTRY_P2ALIGN"
+        | "ENTRY_NO_DWARF" | "ENTRY_TOCLESS" | "NENTRY" | "EENTRY" | "ARM_ENTRY"
+        | "THUMB_ENTRY" | "LEAF" | "NESTED" | "FEXPORT" | "FUNC_START" => "global",
+        "ENTRY_PRIVATE" | "ENTRY_LOCAL" | "STATIC_ENTRY" => "local",
+        "WEAK" | "WEAK_ENTRY" => "weak",
+        // LK, Zephyr-style and Trusted Firmware
+        "FUNCTION" | "func" => "global",
+        "LOCAL_FUNCTION" => "local",
+        "WEAK_FUNCTION" => "weak",
+        // LLVM runtimes
+        "DEFINE_COMPILERRT_FUNCTION"
+        | "DEFINE_COMPILERRT_THUMB_FUNCTION"
+        | "DEFINE_LIBUNWIND_FUNCTION" => "global",
+        "DEFINE_COMPILERRT_PRIVATE_FUNCTION" => "local",
+        // x86inc, FFmpeg's asm.S, Windows ksamd64/ksarm64
+        "cglobal" | "cvisible" | "LEAF_ENTRY" | "NESTED_ENTRY" => "global",
+        "function" => "local",
+        _ => return None,
+    })
+}
+
+/// The function a macro use or a MASM/armasm `name PROC` begins, and its
+/// visibility.
+fn function_begun<'s>(head: &'s str, ops: &'s str) -> Option<(&'s str, &'static str)> {
+    let first_word = ops.split_whitespace().next().unwrap_or("");
+    if first_word.eq_ignore_ascii_case("proc") && is_symbol_name(head) {
+        return Some((head, "global"));
+    }
+    let token = function_macro(head)?;
+    let args = match ops.strip_prefix('(') {
+        Some(inner) => &inner[..inner.rfind(')')?],
+        // These two are words of other languages and mnemonics' neighbours:
+        // read them only as the macro calls they are.
+        None if matches!(head, "WEAK" | "ENTRY") => return None,
+        None => ops,
+    };
+    let mut args = args.split(',').map(str::trim);
+    let name = args.next()?;
+    let name = unwrap_symbol_macro(name).unwrap_or(name);
+    if !is_symbol_name(name) || is_register(name) || name.starts_with(".L") {
+        return None;
+    }
+    let token = match args.next() {
+        Some("SYM_L_LOCAL") => "local",
+        Some("SYM_L_WEAK") => "weak",
+        Some("export=1") if head == "function" => "global",
+        _ => token,
+    };
+    Some((name, token))
+}
+
+/// A `.macro` (GAS), `%macro` (NASM) or `name MACRO` (MASM) of the file.
+#[derive(Default)]
+struct AsmMacro {
+    /// Parameter names, each with its default; empty for NASM, whose
+    /// parameters are `%1`, `%2`, …
+    params: Vec<(String, String)>,
+    /// Labels and operations of the body that hold a call or another macro.
+    labels: Vec<String>,
+    ops: Vec<(String, String)>,
+}
+
+/// How deep macros used by macros are followed, and how many of their
+/// operations one use may read.
+const MACRO_DEPTH: usize = 6;
+const MACRO_BUDGET: usize = 256;
+
+/// Replace each macro parameter in `text` by its argument.
+fn substitute(text: &str, args: &[(String, String)]) -> String {
+    if !text.contains(['\\', '%']) {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(['\\', '%']) {
+        out.push_str(&rest[..i]);
+        let sigil = &rest[i..i + 1];
+        rest = &rest[i + 1..];
+        if sigil == "\\" && rest.starts_with("()") {
+            rest = &rest[2..];
+            continue;
+        }
+        let len = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        match args.iter().find(|(p, _)| p == &rest[..len]) {
+            Some((_, v)) if len > 0 => {
+                out.push_str(v);
+                rest = &rest[len..];
+            }
+            _ => out.push_str(sigil),
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+impl AsmMacro {
+    fn arguments(&self, ops: &str) -> Vec<(String, String)> {
+        let given: Vec<&str> = if ops.is_empty() {
+            Vec::new()
+        } else if ops.contains(',') {
+            split_operands(ops).into_iter().map(str::trim).collect()
+        } else {
+            // GAS also separates arguments by blanks.
+            ops.split_whitespace().collect()
+        };
+        if self.params.is_empty() {
+            return given
+                .iter()
+                .enumerate()
+                .map(|(i, v)| ((i + 1).to_string(), v.to_string()))
+                .collect();
+        }
+        let mut args = self.params.clone();
+        let mut next = 0;
+        for v in given {
+            if let Some((k, v)) = v.split_once('=')
+                && let Some(p) = args.iter_mut().find(|(p, _)| p == k.trim())
+            {
+                p.1 = v.trim().to_string();
+                continue;
+            }
+            if let Some(p) = args.get_mut(next) {
+                p.1 = v.to_string();
+            }
+            next += 1;
+        }
+        args
+    }
+}
+
+struct AsmReader<'a> {
+    lines: &'a LineIndex,
     facts: &'a mut FileFacts,
     reference_sites: bool,
     /// Byte offsets that end the previous label's range without being a
-    /// callable: data labels and section switches.
+    /// callable: data labels, section switches and macro definitions.
     bounds: Vec<u32>,
     /// Exported symbol → its directive token (`global`, `weak`).
     globals: HashMap<String, String>,
     /// Inside `.data`/`.bss`/`.rodata` (or a `.section` of those).
     data_section: bool,
+    /// Inside Go assembly, whose labels are all local to their `TEXT`.
+    go: bool,
+    macros: HashMap<String, AsmMacro>,
+    /// Branches to a name that reads as a register (`bl f1`): calls when the
+    /// file has a label of that name.
+    register_like: Vec<(u32, String)>,
 }
 
-impl<'a> AsmWalker<'a> {
-    fn text(&self, n: Node) -> &str {
-        n.utf8_text(self.source).unwrap_or("")
-    }
-
-    fn walk(&mut self, node: Node) {
-        match node.kind() {
-            "label" => {
-                self.record_label(node);
-                return;
-            }
-            "instruction" | "meta" => {
-                self.record_statement(node);
-                return;
-            }
-            // The grammar cannot read an AArch64 `b.ne target`: `b.ne` is
-            // an ERROR and `target` an instruction of its own, on the
-            // same line.
-            "ERROR" if self.record_dotted_branch(node) => return,
-            _ => {}
+impl AsmReader<'_> {
+    fn read(&mut self, stmts: &[Statement]) {
+        // Whether the next operation at or after each statement lays down
+        // data.
+        let mut data_next = vec![false; stmts.len() + 1];
+        for (i, s) in stmts.iter().enumerate().rev() {
+            data_next[i] = match &s.kind {
+                StatementKind::Op { head, .. } => is_data_layout_directive(head),
+                StatementKind::Label(_) => data_next[i + 1],
+            };
         }
-        let mut c = node.walk();
-        if c.goto_first_child() {
-            loop {
-                self.walk(c.node());
-                if !c.goto_next_sibling() {
-                    break;
+        self.go = stmts.iter().any(|s| {
+            matches!(&s.kind, StatementKind::Op { head, ops }
+                if head == "TEXT" && ops.contains("(SB)"))
+        });
+        // A name just defined, with no operation since: `SYM_FUNC_START(f)`
+        // followed by `f:` is one function.
+        let mut fresh: Option<String> = None;
+        let mut i = 0;
+        while i < stmts.len() {
+            let s = &stmts[i];
+            i += 1;
+            match &s.kind {
+                StatementKind::Label(name) => {
+                    if is_local_label(name) || !is_symbol_name(name) || self.go {
+                        continue;
+                    }
+                    if fresh.as_ref() != Some(name) {
+                        self.define(s.byte, name, data_next[i]);
+                    }
+                }
+                StatementKind::Op { head, ops } => {
+                    if let Some((name, def)) = macro_header(head, ops) {
+                        self.bounds.push(s.byte);
+                        i = self.read_macro(stmts, i, name, def);
+                        fresh = None;
+                        continue;
+                    }
+                    if self.use_macro(s.byte, head, ops, data_next[i]) {
+                        fresh = None;
+                        continue;
+                    }
+                    if let Some((name, token)) = function_begun(head, ops) {
+                        self.globals
+                            .entry(name.to_string())
+                            .or_insert_with(|| token.to_string());
+                        self.define(s.byte, name, data_next[i]);
+                        fresh = Some(name.to_string());
+                        continue;
+                    }
+                    if !head.starts_with('.') {
+                        fresh = None;
+                    }
+                    self.operation(s.byte, head, ops);
                 }
             }
         }
+        let labels: std::collections::HashSet<&str> = self
+            .facts
+            .definitions
+            .iter()
+            .map(|d| d.simple_name.as_str())
+            .collect();
+        let calls: Vec<(u32, String)> = std::mem::take(&mut self.register_like)
+            .into_iter()
+            .filter(|(_, name)| labels.contains(name.as_str()))
+            .collect();
+        for (byte, name) in calls {
+            self.push_ref(byte, &name, false);
+        }
     }
 
-    /// `b.ne target` read as an ERROR (`b.ne`) and a one-word
-    /// instruction (`target`) on the same line: record the branch.
-    fn record_dotted_branch(&mut self, node: Node) -> bool {
-        let text = self.text(node);
-        if !(text.starts_with("b.") && is_call_mnemonic(text)) {
+    /// Read a macro's body, from the statement after its header, and return
+    /// the index after its end. The calls of the body are recorded where
+    /// they stand too: outside every function, they say that their targets
+    /// are used.
+    fn read_macro(
+        &mut self,
+        stmts: &[Statement],
+        from: usize,
+        name: String,
+        mut def: AsmMacro,
+    ) -> usize {
+        let mut depth = 1;
+        let mut i = from;
+        while i < stmts.len() {
+            let s = &stmts[i];
+            i += 1;
+            match &s.kind {
+                StatementKind::Label(l) => {
+                    if l.contains(['\\', '%']) {
+                        def.labels.push(l.clone());
+                    }
+                }
+                StatementKind::Op { head, ops } => {
+                    if macro_header(head, ops).is_some() {
+                        depth += 1;
+                    } else if is_macro_end(head) {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else if depth == 1 {
+                        if is_call_mnemonic(head) {
+                            self.operation(s.byte, head, ops);
+                        }
+                        if is_call_mnemonic(head)
+                            || self.macros.contains_key(head)
+                            || function_macro(head).is_some()
+                            || export_directive(head).is_some()
+                        {
+                            def.ops.push((head.clone(), ops.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        self.macros.insert(name, def);
+        i
+    }
+
+    /// `head ops` as a use of a macro of the file: define the labels its body
+    /// lays down and record the calls it makes, at the use.
+    fn use_macro(&mut self, byte: u32, head: &str, ops: &str, data: bool) -> bool {
+        if !self.macros.contains_key(head) {
             return false;
         }
-        let Some(next) = node.next_sibling() else {
-            return false;
-        };
-        if next.kind() != "instruction"
-            || next.start_position().row != node.end_position().row
-            || next.named_child_count() != 1
+        let mut labels = Vec::new();
+        let mut calls = Vec::new();
+        let mut budget = MACRO_BUDGET;
+        self.expand(head, ops, 0, &mut budget, &mut labels, &mut calls);
+        if labels.is_empty()
+            && calls.is_empty()
+            && let Some((name, token)) = function_begun(head, ops)
         {
-            return false;
+            // The body hands the name to a directive this does not read.
+            labels.push(name.to_string());
+            self.globals
+                .entry(name.to_string())
+                .or_insert_with(|| token.to_string());
         }
-        let Some(sym) = operand_symbol(self.text(next), false).map(str::to_string) else {
-            return false;
-        };
-        self.push_ref(node, &sym, false);
+        for l in labels {
+            self.define(byte, &l, data);
+        }
+        for (head, ops) in calls {
+            self.operation(byte, &head, &ops);
+        }
         true
     }
 
-    /// The statement after `node`, skipping comments and further labels.
-    fn next_statement<'n>(&self, node: Node<'n>) -> Option<Node<'n>> {
-        let mut n = node.next_named_sibling();
-        while let Some(s) = n {
-            if s.kind() == "instruction" || s.kind() == "meta" {
-                return Some(s);
+    fn expand(
+        &self,
+        head: &str,
+        ops: &str,
+        depth: usize,
+        budget: &mut usize,
+        labels: &mut Vec<String>,
+        calls: &mut Vec<(String, String)>,
+    ) {
+        let Some(def) = self.macros.get(head).filter(|_| depth < MACRO_DEPTH) else {
+            return;
+        };
+        let args = def.arguments(ops);
+        for l in &def.labels {
+            if *budget == 0 {
+                return;
             }
-            n = s.next_named_sibling();
+            *budget -= 1;
+            let l = substitute(l, &args);
+            if !is_local_label(&l) && is_symbol_name(&l) && !labels.contains(&l) {
+                labels.push(l);
+            }
         }
-        None
+        for (h, o) in &def.ops {
+            if *budget == 0 {
+                return;
+            }
+            *budget -= 1;
+            let o = substitute(o, &args);
+            if self.macros.contains_key(h) {
+                self.expand(h, &o, depth + 1, budget, labels, calls);
+            } else if let Some((name, _)) = function_begun(h, &o) {
+                if !labels.iter().any(|l| l == name) {
+                    labels.push(name.to_string());
+                }
+            } else if !o.contains('\\') && !calls.iter().any(|(_, c)| *c == o) {
+                calls.push((h.clone(), o));
+            }
+        }
     }
 
-    fn record_label(&mut self, node: Node) {
-        let name = node
-            .children(&mut node.walk())
-            .find(|c| c.kind() == "ident")
-            .map(|n| self.text(n).to_string())
-            .unwrap_or_default();
-        if name.is_empty() || is_local_label(&name) {
-            return;
-        }
+    fn define(&mut self, byte: u32, name: &str, data: bool) {
         // A label in a data section, or one laying down data, names a
         // datum: not a callable, but it ends the code label before it.
-        let is_data = self.data_section
-            || self
-                .next_statement(node)
-                .and_then(|s| s.child(0))
-                .is_some_and(|k| is_data_layout_directive(self.text(k)));
-        if is_data {
-            self.bounds.push(node.start_byte() as u32);
+        if self.data_section || data {
+            self.bounds.push(byte);
             return;
         }
-        let (sl, el) = (
-            (node.start_position().row as u32) + 1,
-            (node.end_position().row as u32) + 1,
-        );
+        let line = self.lines.line(byte);
         self.facts.definitions.push(DefRecord {
-            simple_name: name.clone(),
-            qualified_name: name,
+            simple_name: name.to_string(),
+            qualified_name: name.to_string(),
             variant: DefVariant::FreeFunction,
-            start_line: sl,
-            end_line: el,
-            start_byte: node.start_byte() as u32,
-            end_byte: node.end_byte() as u32,
-            signature_hint: super::extract_signature(self.text(node)),
+            start_line: line,
+            end_line: line,
+            start_byte: byte,
+            end_byte: byte + name.len() as u32,
+            signature_hint: format!("{name}:"),
             visibility: String::new(),
             attributes: vec!["label".into()],
             ..Default::default()
         });
     }
 
-    /// The mnemonic or directive of an `instruction`/`meta` node and the
-    /// source text of its operands (comments excluded).
-    fn split_statement<'n>(&self, node: Node<'n>) -> Option<(String, String)> {
-        let head = node.child(0)?;
-        if !matches!(head.kind(), "word" | "meta_ident") {
-            return None;
-        }
-        let mut c = node.walk();
-        let ops: Vec<Node> = node
-            .children(&mut c)
-            .skip(1)
-            .filter(|n| !n.kind().ends_with("comment"))
-            .collect();
-        let text = match (ops.first(), ops.last()) {
-            (Some(a), Some(b)) => self
-                .source
-                .get(a.start_byte()..b.end_byte())
-                .and_then(|b| std::str::from_utf8(b).ok())
-                .unwrap_or("")
-                .to_string(),
-            _ => String::new(),
-        };
-        Some((self.text(head).to_string(), text))
-    }
-
-    fn push_ref(&mut self, node: Node, name: &str, value: bool) {
+    fn push_ref(&mut self, byte: u32, name: &str, value: bool) {
         self.facts.references.push(RefRecord {
             name: name.to_string(),
             receiver_hint: String::new(),
-            site_line: (node.start_position().row as u32) + 1,
-            site_byte: node.start_byte() as u32,
+            site_line: self.lines.line(byte),
+            site_byte: byte,
             value_ref: value,
             ..Default::default()
         });
     }
 
-    fn record_statement(&mut self, node: Node) {
-        let Some((head, ops)) = self.split_statement(node) else {
-            return;
+    fn operation(&mut self, byte: u32, head: &str, ops: &str) {
+        // x86 prefixes a branch may carry.
+        let (head, ops) = match head {
+            "notrack" | "bnd" => {
+                let end = ops.find(char::is_whitespace).unwrap_or(ops.len());
+                (&ops[..end], ops[end..].trim_start())
+            }
+            _ => (head, ops),
         };
-        if let Some(data) = section_switch(&head, &ops) {
+        if let Some(data) = section_switch(head, ops) {
             self.data_section = data;
-            self.bounds.push(node.start_byte() as u32);
+            self.bounds.push(byte);
             return;
         }
-        if let Some(token) = export_directive(&head) {
-            for op in split_operands(&ops) {
+        if head.starts_with("SYM_DATA") {
+            self.bounds.push(byte);
+            return;
+        }
+        if let Some(token) = export_directive(head) {
+            for op in split_operands(ops) {
                 // NASM `global f:function`.
                 let op = op.split(':').next().unwrap_or(op);
                 if let Some(sym) = operand_symbol(op, false) {
@@ -682,15 +1299,29 @@ impl<'a> AsmWalker<'a> {
             }
             return;
         }
-        if is_call_mnemonic(&head) {
+        if is_call_mnemonic(head) {
+            if self.go {
+                return;
+            }
             // The target is the last symbol operand: RISC-V and ARM write
             // the compared registers first (`beq a0, a1, target`,
             // `jal ra, target`).
-            let target = split_operands(&ops)
-                .into_iter()
+            let operands = split_operands(ops);
+            let target = operands
+                .iter()
                 .rev()
                 .find_map(|op| {
                     let op = op.trim();
+                    // `call *f@GOTPCREL(%rip)` calls `f` through its slot.
+                    if let Some((before, _)) = op.split_once("@GOTPCREL") {
+                        let at = before
+                            .rfind(|c: char| {
+                                !(c.is_ascii_alphanumeric()
+                                    || matches!(c, '_' | '.' | '$'))
+                            })
+                            .map_or(0, |i| i + 1);
+                        return operand_symbol(&before[at..], false);
+                    }
                     // `call *%rax` / `jmp *table(,%rax,8)` is indirect.
                     if op.starts_with('*') || op.starts_with('%') {
                         return None;
@@ -699,16 +1330,32 @@ impl<'a> AsmWalker<'a> {
                 })
                 .map(str::to_string);
             if let Some(t) = target {
-                self.push_ref(node, &t, false);
+                self.push_ref(byte, &t, false);
+            } else if let Some(last) = operands.last().map(|o| o.trim())
+                && is_symbol_name(last)
+                && is_register(last)
+            {
+                self.register_like.push((byte, last.to_string()));
+            }
+            return;
+        }
+        // `ldr pc, =f` jumps to `f`.
+        if head.eq_ignore_ascii_case("ldr")
+            && let Some((dst, src)) = ops.split_once(',')
+            && dst.trim().eq_ignore_ascii_case("pc")
+            && src.trim_start().starts_with('=')
+        {
+            if let Some(t) = operand_symbol(src, false) {
+                self.push_ref(byte, t, false);
             }
             return;
         }
         if !self.reference_sites {
             return;
         }
-        let operands = split_operands(&ops);
+        let operands = split_operands(ops);
         let mut values: Vec<String> = Vec::new();
-        if is_address_mnemonic(&head) || is_data_directive(&head) {
+        if is_address_mnemonic(head) || is_data_directive(head) {
             for op in &operands {
                 if let Some(sym) =
                     operand_symbol(op.split('@').next().unwrap_or(op), false)
@@ -716,25 +1363,79 @@ impl<'a> AsmWalker<'a> {
                     values.push(sym.to_string());
                 }
             }
-        } else if is_alias_directive(&head) {
+        } else if is_alias_directive(head) {
             if let Some(sym) = operands.get(1).and_then(|op| operand_symbol(op, false)) {
                 values.push(sym.to_string());
             }
-        } else if node.kind() == "instruction" {
+        } else if head.starts_with("SYM_FUNC_ALIAS") {
+            // `SYM_FUNC_ALIAS(alias, f)`
+            let args = ops.trim_start_matches('(').trim_end_matches(')');
+            if let Some(sym) = args
+                .split(',')
+                .nth(1)
+                .and_then(|op| operand_symbol(op, false))
+            {
+                values.push(sym.to_string());
+            }
+        } else if !head.starts_with('.') {
             // `ldr x0, =sym` (literal pool) and AT&T `mov $sym, %rax`.
             for op in &operands {
                 let op = op.trim();
-                if op.starts_with('=') || op.starts_with('$') {
-                    if let Some(sym) = operand_symbol(op, true) {
-                        values.push(sym.to_string());
-                    }
+                if (op.starts_with('=') || op.starts_with('$'))
+                    && let Some(sym) = operand_symbol(op, true)
+                {
+                    values.push(sym.to_string());
                 }
             }
         }
         for v in values {
-            self.push_ref(node, &v, true);
+            self.push_ref(byte, &v, true);
         }
     }
+}
+
+/// The macro a statement begins to define.
+fn macro_header(head: &str, ops: &str) -> Option<(String, AsmMacro)> {
+    let word = head.to_ascii_lowercase();
+    let params = |text: &str| {
+        text.split([',', ' ', '\t'])
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                let (name, default) = p.split_once('=').unwrap_or((p, ""));
+                // `name:req`, `rest:vararg`
+                let name = name.split(':').next().unwrap_or(name);
+                (name.to_string(), default.to_string())
+            })
+            .collect()
+    };
+    match word.as_str() {
+        ".macro" => {
+            let end = ops.find([',', ' ', '\t']).unwrap_or(ops.len());
+            Some((
+                ops[..end].to_string(),
+                AsmMacro {
+                    params: params(&ops[end..]),
+                    ..Default::default()
+                },
+            ))
+        }
+        "%macro" | "%imacro" => {
+            let name = ops.split_whitespace().next()?;
+            Some((name.to_string(), AsmMacro::default()))
+        }
+        _ => {
+            let mut words = ops.split_whitespace();
+            (words.next()?.eq_ignore_ascii_case("macro") && is_symbol_name(head))
+                .then(|| (head.to_string(), AsmMacro::default()))
+        }
+    }
+}
+
+fn is_macro_end(head: &str) -> bool {
+    matches!(
+        head.to_ascii_lowercase().as_str(),
+        ".endm" | "%endmacro" | "endm" | "mend"
+    )
 }
 
 #[cfg(test)]

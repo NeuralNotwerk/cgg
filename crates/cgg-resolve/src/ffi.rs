@@ -41,15 +41,6 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
     let resolver = ResolverId::new("ffi-linker");
     let by_file_idx = &CallablesByFile::new(graph);
 
-    // --- Pass A: asm ↔ C/C++ bridge ---------------------------------
-    //
-    // Assembly is almost always glued to C. Every `call <name>` site
-    // in an asm file that doesn't resolve intra-file should try to
-    // link to a C/C++ callable of the same name (or with leading `_`
-    // stripped — macOS / MSVC name mangling convention). And every C
-    // call to a function that's actually defined in asm should resolve
-    // to the asm label. We do both by scanning asm file refs and asm
-    // labels in turn.
     let mut by_name: HashMap<&str, Vec<(CallableId, &str)>> = HashMap::new();
     for c in graph.callables.values() {
         by_name
@@ -57,36 +48,6 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
             .or_default()
             .push((c.id, c.language.as_str()));
     }
-    let asm_simple: std::collections::HashSet<&str> = graph
-        .callables
-        .values()
-        .filter(|c| c.language == "asm")
-        .map(|c| c.simple_name.as_str())
-        .collect();
-
-    // Helper: candidates with this simple name from C-family languages.
-    // The name as written first; only when nothing in C carries it, the
-    // name with ONE leading `_` off (the Mach-O / 32-bit Windows symbol
-    // prefix: asm `_foo` is C `foo`). `__dlsym` is never `dlsym`: the
-    // prefix is a single underscore, and a C symbol spelled with two is
-    // a different function.
-    let c_family_lookup = |name: &str| -> Vec<CallableId> {
-        let c_family = cgg_core::language_family("c");
-        let mut out: Vec<CallableId> = Vec::new();
-        for candidate_name in [Some(name), name.strip_prefix('_')].into_iter().flatten() {
-            if let Some(rows) = by_name.get(candidate_name) {
-                for &(cid, lang) in rows {
-                    if c_family.contains(&lang) {
-                        out.push(cid);
-                    }
-                }
-            }
-            if !out.is_empty() {
-                break;
-            }
-        }
-        out
-    };
 
     // Every edge already in the graph, plus everything this pass emits.
     // Built once so the duplicate check is a hash probe rather than a
@@ -98,96 +59,15 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
             .map(|e| (e.src, e.dst, e.site_byte))
             .collect();
 
-    for f in facts {
-        if f.language == "asm" {
-            // For each ref in an asm file, locate the enclosing asm
-            // label and link the ref to matching C/C++ callables.
-            for r in &f.references {
-                let candidates = c_family_lookup(&r.name);
-                if candidates.is_empty() {
-                    continue;
-                }
-                let Some(src_id) = enclosing_callable(by_file_idx, f, r.site_byte) else {
-                    continue;
-                };
-                for dst in candidates {
-                    if dst == src_id {
-                        continue;
-                    }
-                    // O(references x edges) before this — 24% of the
-                    // whole run on Zig's compiler, where almost every
-                    // boundary is `extern`.
-                    if !seen_ffi_edges.insert((src_id, dst, r.site_byte)) {
-                        continue;
-                    }
-                    out.edges.push(CallEdge {
-                        src: src_id,
-                        dst,
-                        site_line: r.site_line,
-                        site_byte: r.site_byte,
-                        confidence: Confidence::Medium,
-                        via: Via::Ffi("asm-c".into()),
-                        resolver: resolver.clone(),
-                        weight: 1,
-                        uncertain: Some(Uncertainty::NameOnly),
-                    });
-                }
-            }
-        } else if cgg_core::same_family(f.language.as_str(), "c") {
-            // For each ref in a C-family file whose target name (or its
-            // `_name` variant) matches an asm label, link C → asm.
-            for r in &f.references {
-                // A function handed to `atexit(_fini)` is a value, not a
-                // call made here; an FFI *call* edge would claim one.
-                // A C++ member initializer (`: name(x)`, receiver `super`)
-                // initializes a base or a data member, never calls a label.
-                if r.value_ref
-                    || r.receiver_hint == cgg_core::VALUE_REF_HINT
-                    || r.receiver_hint == cgg_core::STRING_REF_HINT
-                    || r.receiver_hint == "super"
-                {
-                    continue;
-                }
-                let stripped = r.name.trim_start_matches('_');
-                let names = [r.name.as_str(), stripped];
-                let asm_targets: Vec<CallableId> = names
-                    .iter()
-                    .filter(|n| asm_simple.contains(*n))
-                    .flat_map(|n| by_name.get(*n).into_iter().flatten())
-                    .filter(|(_, lang)| *lang == "asm")
-                    .map(|(cid, _)| *cid)
-                    .collect();
-                if asm_targets.is_empty() {
-                    continue;
-                }
-                let Some(src_id) = enclosing_callable(by_file_idx, f, r.site_byte) else {
-                    continue;
-                };
-                for dst in asm_targets {
-                    if dst == src_id {
-                        continue;
-                    }
-                    // O(references x edges) before this — 24% of the
-                    // whole run on Zig's compiler, where almost every
-                    // boundary is `extern`.
-                    if !seen_ffi_edges.insert((src_id, dst, r.site_byte)) {
-                        continue;
-                    }
-                    out.edges.push(CallEdge {
-                        src: src_id,
-                        dst,
-                        site_line: r.site_line,
-                        site_byte: r.site_byte,
-                        confidence: Confidence::Medium,
-                        via: Via::Ffi("c-asm".into()),
-                        resolver: resolver.clone(),
-                        weight: 1,
-                        uncertain: Some(Uncertainty::NameOnly),
-                    });
-                }
-            }
-        }
-    }
+    link_asm(
+        by_file_idx,
+        facts,
+        &by_name,
+        &mut seen_ffi_edges,
+        &resolver,
+        fanout_cap,
+        &mut out,
+    );
 
     link_kivy_python(
         by_file_idx,
@@ -1038,6 +918,235 @@ fn link_embedded_sql(
             });
         }
     }
+}
+
+/// The instruction set a directory or file name names, as (family, width):
+/// `x86` is the family of both `i386` and `x86_64`.
+fn arch_of_component(name: &str) -> Option<(&'static str, u8)> {
+    let name = name.split('.').next().unwrap_or(name).to_ascii_lowercase();
+    Some(match name.as_str() {
+        "x86" => ("x86", 0),
+        "i386" | "i486" | "i586" | "i686" | "x86_32" | "x86-32" | "ia32" => ("x86", 32),
+        "x86_64" | "x86-64" | "amd64" | "x64" => ("x86", 64),
+        "arm" => ("arm", 0),
+        "arm32" | "armv6" | "armv7" | "armv7a" | "armv7m" | "thumb" => ("arm", 32),
+        "arm64" | "aarch64" | "armv8" => ("arm", 64),
+        "riscv" => ("riscv", 0),
+        "riscv32" => ("riscv", 32),
+        "riscv64" => ("riscv", 64),
+        "mips" => ("mips", 0),
+        "mips64" | "mipsn32" => ("mips", 64),
+        "powerpc" | "ppc" => ("powerpc", 0),
+        "powerpc64" | "ppc64" | "ppc64le" => ("powerpc", 64),
+        "s390" | "s390x" => ("s390", 0),
+        "sparc" => ("sparc", 0),
+        "sparc64" => ("sparc", 64),
+        "loongarch" | "loongarch64" => ("loongarch", 0),
+        "m68k" => ("m68k", 0),
+        "microblaze" => ("microblaze", 0),
+        "or1k" | "openrisc" => ("or1k", 0),
+        "xtensa" => ("xtensa", 0),
+        "avr" => ("avr", 0),
+        "hexagon" => ("hexagon", 0),
+        _ => return None,
+    })
+}
+
+/// The instruction set a path is for: that of its innermost component that
+/// names one.
+fn arch_of_path(path: &str) -> Option<(&'static str, u8)> {
+    path.rsplit('/').find_map(arch_of_component)
+}
+
+/// Joins assembly to the C family and to the assembly of other files, by
+/// symbol name: `call f` in assembly reaches the C function `f`, or the label
+/// `f` another assembly file exports; `f()` in C reaches the exported label.
+///
+/// The name as written comes first. Only when nothing carries it, one leading
+/// `_` is the symbol prefix of Mach-O and 32-bit Windows: assembly `_foo` is
+/// C `foo`. `__dlsym` is never `dlsym`. No edge joins files whose paths name
+/// different instruction sets (`arch/x86/`, `arch/arm64/`).
+fn link_asm(
+    by_file_idx: &CallablesByFile<'_>,
+    facts: &[FileFacts],
+    by_name: &HashMap<&str, Vec<(CallableId, &str)>>,
+    seen: &mut HashSet<(CallableId, CallableId, u32)>,
+    resolver: &ResolverId,
+    fanout_cap: usize,
+    out: &mut FfiOutput,
+) {
+    let graph = by_file_idx.graph;
+    let labels: HashSet<&str> = facts
+        .iter()
+        .filter(|f| f.language == "asm")
+        .flat_map(|f| f.definitions.iter().map(|d| d.simple_name.as_str()))
+        .collect();
+    if !facts.iter().any(|f| f.language == "asm") {
+        return;
+    }
+    let underscored: HashSet<&str> =
+        labels.iter().filter_map(|l| l.strip_prefix('_')).collect();
+    let arches: HashMap<cgg_core::FileId, Option<(&'static str, u8)>> = facts
+        .iter()
+        .filter(|f| {
+            f.language == "asm" || cgg_core::same_family(f.language.as_str(), "c")
+        })
+        .filter_map(|f| {
+            let path = graph.files.get(&f.file)?.path_below_root();
+            Some((f.file, arch_of_path(&path)))
+        })
+        .collect();
+    let same_arch = |a: cgg_core::FileId, b: cgg_core::FileId| match (
+        arches.get(&a).copied().flatten(),
+        arches.get(&b).copied().flatten(),
+    ) {
+        (Some((fa, wa)), Some((fb, wb))) => fa == fb && (wa == wb || wa == 0 || wb == 0),
+        _ => true,
+    };
+    // Callables of `name` a symbol reference in `file` can reach.
+    let rows = |name: &str, file: cgg_core::FileId, asm: bool| {
+        let mut found: Vec<&cgg_core::graph::CallableNode> = Vec::new();
+        for (id, lang) in by_name.get(name).into_iter().flatten() {
+            let wanted = if asm {
+                *lang == "asm"
+            } else {
+                *lang != "asm" && cgg_core::same_family(lang, "c")
+            };
+            let Some(n) = graph.callables.get(id).filter(|_| wanted) else {
+                continue;
+            };
+            // A label its file does not export, a `static` function and a
+            // member function have no symbol of this name.
+            if n.file == file
+                || (n.vis != cgg_core::Vis::Private
+                    && matches!(n.kind, cgg_core::graph::CallableKind::Function)
+                    && (asm || !static_c_function(n))
+                    && same_arch(file, n.file))
+            {
+                found.push(n);
+            }
+        }
+        found
+    };
+    for f in facts {
+        let from_asm = f.language == "asm";
+        if !from_asm && !cgg_core::same_family(f.language.as_str(), "c") {
+            continue;
+        }
+        for r in &f.references {
+            let mut targets: Vec<(CallableId, &str)> = Vec::new();
+            if from_asm {
+                let labels = if labels.contains(r.name.as_str()) {
+                    rows(&r.name, f.file, true)
+                } else {
+                    Vec::new()
+                };
+                let own: Vec<_> = labels.iter().filter(|n| n.file == f.file).collect();
+                // The file's own label is what its name means, unless it is
+                // a weak default that a C definition replaces.
+                if own.is_empty() || own.iter().any(|n| n.visibility == "weak") {
+                    let mut c = rows(&r.name, f.file, false);
+                    if c.is_empty()
+                        && let Some(bare) = r.name.strip_prefix('_')
+                    {
+                        c = rows(bare, f.file, false);
+                    }
+                    targets.extend(c.iter().map(|n| (n.id, "asm-c")));
+                }
+                if !r.value_ref {
+                    let mut near: Vec<_> = if own.len() > 1 {
+                        // One definition per `#if` branch.
+                        own.into_iter().copied().collect()
+                    } else if own.is_empty() {
+                        nearest(graph, f, &labels)
+                    } else {
+                        Vec::new()
+                    };
+                    if near.len() > fanout_cap {
+                        near.clear();
+                    }
+                    targets.extend(near.iter().map(|n| (n.id, "asm-asm")));
+                }
+            } else {
+                // A function handed to `atexit(_fini)` is a value, not a
+                // call made here; an FFI *call* edge would claim one. A call
+                // on an object (`s.start()`), and a C++ member initializer
+                // (`: name(x)`, receiver `super`), never names a label.
+                if r.value_ref || !r.receiver_hint.is_empty() {
+                    continue;
+                }
+                let name = r.name.as_str();
+                let labels = if labels.contains(name) {
+                    rows(name, f.file, true)
+                } else if underscored.contains(name)
+                    // A prototype says only that the function is elsewhere.
+                    && rows(name, f.file, false)
+                        .iter()
+                        .all(|n| n.signature_hint.trim_end().ends_with(';'))
+                {
+                    rows(&format!("_{name}"), f.file, true)
+                } else {
+                    continue;
+                };
+                targets.extend(labels.iter().map(|n| (n.id, "c-asm")));
+            }
+            if targets.is_empty() {
+                continue;
+            }
+            let Some(src) = enclosing_callable(by_file_idx, f, r.site_byte) else {
+                continue;
+            };
+            for (dst, via) in targets {
+                if dst == src || !seen.insert((src, dst, r.site_byte)) {
+                    continue;
+                }
+                out.edges.push(CallEdge {
+                    src,
+                    dst,
+                    site_line: r.site_line,
+                    site_byte: r.site_byte,
+                    confidence: Confidence::Medium,
+                    via: Via::Ffi(via.into()),
+                    resolver: resolver.clone(),
+                    weight: 1,
+                    uncertain: Some(Uncertainty::NameOnly),
+                });
+            }
+        }
+    }
+}
+
+/// Whether a C-family function is declared `static`: no other object file sees
+/// it.
+fn static_c_function(n: &cgg_core::graph::CallableNode) -> bool {
+    n.signature_hint
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .take_while(|w| *w != n.simple_name)
+        .any(|w| w == "static")
+}
+
+/// The candidates whose file shares the most leading directories with `f`:
+/// a tree of several boards or programs has one `_start` in each.
+fn nearest<'g>(
+    graph: &Graph,
+    f: &FileFacts,
+    candidates: &[&'g cgg_core::graph::CallableNode],
+) -> Vec<&'g cgg_core::graph::CallableNode> {
+    let shared = |n: &cgg_core::graph::CallableNode| {
+        graph.files.get(&n.file).map_or(0, |t| {
+            f.path
+                .components()
+                .zip(t.path.components())
+                .take_while(|(a, b)| a == b)
+                .count()
+        })
+    };
+    let best = candidates.iter().map(|n| shared(n)).max().unwrap_or(0);
+    candidates
+        .iter()
+        .copied()
+        .filter(|n| shared(n) == best)
+        .collect()
 }
 
 fn link_kivy_python(
