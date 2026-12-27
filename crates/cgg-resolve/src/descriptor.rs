@@ -367,17 +367,22 @@ pub fn link_descriptors(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
 /// The service a smithy-rs builder chain is for: `Pokemon` of
 /// `sdk::Pokemon::builder(config).get_species` (and `builder_with_plugins`,
 /// `Pokemon::<B>::builder_without_plugins`).
-fn smithy_builder_service(chain: &str) -> Option<&str> {
-    let (path, _) = chain.split_once('(')?;
-    let (owner, function) = path.trim_end().rsplit_once("::")?;
-    if !function.trim_start().starts_with("builder") {
-        return None;
+fn smithy_builder_service(chain: &str) -> Option<String> {
+    // `sdk::Pokemon::<B>::builder::<P>(…`: the names, without type arguments.
+    let mut names = vec![String::new()];
+    let mut depth = 0u32;
+    for c in chain[..chain.find('(')?].chars() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            ':' if depth == 0 => names.push(String::new()),
+            _ if depth == 0 && !c.is_whitespace() => names.last_mut()?.push(c),
+            _ => {}
+        }
     }
-    let owner = match owner.split_once('<') {
-        Some((o, _)) => o.trim_end().trim_end_matches("::"),
-        None => owner,
-    };
-    owner.rsplit("::").next().map(str::trim)
+    names.retain(|n| !n.is_empty());
+    let function = names.pop()?;
+    function.starts_with("builder").then(|| names.pop())?
 }
 
 /// Smithy operations to the Rust functions a smithy-rs server registers for
@@ -409,10 +414,10 @@ fn link_smithy_handlers(
             let Some((chain, method)) = r.context.rsplit_once('.') else {
                 continue;
             };
-            if let Some(service) =
-                smithy_builder_service(chain).filter(|s| services.contains_key(s))
+            if let Some((service, _)) = smithy_builder_service(chain)
+                .and_then(|s| services.get_key_value(s.as_str()))
             {
-                registered.insert((f.file, r.site_byte), (service, method.trim()));
+                registered.insert((f.file, r.site_byte), (*service, method.trim()));
             }
         }
     }

@@ -290,10 +290,20 @@ impl<'a> SmithyWalker<'a> {
         if name.is_empty() {
             return;
         }
-        let written = raw.split('$').next().unwrap_or(raw).trim();
+        let mut written = raw.split('$').next().unwrap_or(raw).trim().to_string();
+        // In an `operations`/`errors` list the grammar reads only the name
+        // of `ns.b#Er`: the namespace is the text before it.
+        let before = &self.source[..node.start_byte()];
+        if let Some(before) = before.strip_suffix(b"#").filter(|_| !written.contains('#'))
+        {
+            let in_id = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.');
+            let len = before.iter().rev().take_while(|b| in_id(b)).count();
+            let ns = String::from_utf8_lossy(&before[before.len() - len..]);
+            written = format!("{ns}#{written}");
+        }
         self.idl.refs.push(IdlRef {
             at: self.facts.references.len(),
-            written: written.to_string(),
+            written,
             scope: String::new(),
         });
         self.facts.references.push(RefRecord {

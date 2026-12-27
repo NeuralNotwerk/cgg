@@ -10965,13 +10965,13 @@ and aliased(i)\nselect e\n",
         })
         .collect();
     edges.sort();
-    // The two copies of `Expr` share a qualified name, so the binding
-    // is in scope but not certain.
+    // The two copies of `Expr` share a qualified name; the import says
+    // which one `Expr e` is.
     assert_eq!(edges.len(), 2, "{edges:?}");
     assert!(
         edges[0].0.starts_with("Expr::Expr::getType@")
             && edges[0].0.ends_with("py/lib/py/Expr.qll")
-            && edges[0].1 == "medium",
+            && edges[0].1 == "high",
         "{edges:?}"
     );
     assert!(
@@ -11066,7 +11066,7 @@ select s\n",
             // `Cfg::` in `Make<Sig Cfg>` is the signature's declaration.
             s("Flow::Make::inst@12", "Flow::Sig::cfgp@9", "high"),
             // `this.describe()` inherited across files.
-            s("Sub::SubSink::more@3", "Flow::Sink::describe@3", "medium"),
+            s("Sub::SubSink::more@3", "Flow::Sink::describe@3", "high"),
             s("Use::select@5", "Flow::Inner::deep@6", "high"),
             s("Use::select@5", "Flow::Make::inst@12", "high"),
             // `module N = MakeP<q/1>; N::r(1)`.
