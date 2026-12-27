@@ -5,20 +5,21 @@ Each bullet says only what is left; finished items are deleted, and their
 record is `CHANGELOG.md` and the git history. When an item ships, delete
 its bullet here and describe it in `CHANGELOG.md`.
 
-The last round (0.22.12, 2026-12-26, `integrate/02212`) worked through the
-bugs of Fortran, VHDL and Apex; the ones before it took CMake, Nix and
-Starlark (0.22.11), Clojure, Zig and Solidity (0.22.10), Perl, R and Julia
-(0.22.9), Haskell, F# and OCaml (0.22.8), Elixir, Lua and Erlang (0.22.7),
-Bash, SQL and Groovy (0.22.6), Ruby, Objective-C and PowerShell (0.22.5),
-Swift, Dart and Scala (0.22.4), Kotlin, Rust and PHP (0.22.3), C#, Go, C and
-C++ (0.22.2) and Python, JavaScript/TypeScript and Java (0.22.1). They closed
-most, narrowed the rest to what is written below, and added the gaps they
-found on the way. 0.22.0 did the same for every item then listed as P0 or P1.
-Bullets none of them touched rest on the audit of 2026-12-21 against 0.20.2
-(`330d1204`): code at HEAD plus a pinning test or a fixture run for each. "The
-P0 round" in a bullet means the one released in 0.21.0. Within each section
-the older bullets come first, most impactful first; the additions of the 0.22
-rounds follow them.
+The last round (0.22.13, 2026-12-27, `integrate/02213`) worked through C and
+C++ calls into another library, foreign functions and fields that hold
+functions; the ones before it took Fortran, VHDL and Apex (0.22.12), CMake,
+Nix and Starlark (0.22.11), Clojure, Zig and Solidity (0.22.10), Perl, R and
+Julia (0.22.9), Haskell, F# and OCaml (0.22.8), Elixir, Lua and Erlang
+(0.22.7), Bash, SQL and Groovy (0.22.6), Ruby, Objective-C and PowerShell
+(0.22.5), Swift, Dart and Scala (0.22.4), Kotlin, Rust and PHP (0.22.3), C#,
+Go, C and C++ (0.22.2) and Python, JavaScript/TypeScript and Java (0.22.1).
+They closed most, narrowed the rest to what is written below, and added the
+gaps they found on the way. 0.22.0 did the same for every item then listed as
+P0 or P1. Bullets none of them touched rest on the audit of 2026-12-21 against
+0.20.2 (`330d1204`): code at HEAD plus a pinning test or a fixture run for
+each. "The P0 round" in a bullet means the one released in 0.21.0. Within each
+section the older bullets come first, most impactful first; the additions of
+the 0.22 rounds follow them.
 
 Versioning: a new grammar, parse mechanism or language is a minor release
 (`0.x.0`); a fix to an existing parser or resolver is a patch.
@@ -74,8 +75,8 @@ output, P1 or P2. New framework rows, new readers and other features wait.
 | 0.22.10 | Clojure, Zig, Solidity (done) |
 | 0.22.11 | CMake, Nix, Starlark (done) |
 | 0.22.12 | Fortran, VHDL, Apex (done) |
-| 0.22.13 | Reported on a Rust and C++ device-backend tree: C++ calls into another library, `libloading` symbols, Python module-level reads, two missing notes |
-| 0.22.14 | Verilog, HCL, Lean |
+| 0.22.13 | C and C++ calls into another library, foreign functions and symbols looked up by name, fields that hold functions in C#, Dart, Swift and Groovy, two missing notes (done) |
+| 0.22.14 | Verilog, HCL, Lean; members that hold functions in C++ and Scala |
 | later | the other T3 and T4 languages, two or three at a time |
 
 A shared-code fix that also corrects another language ships with it. An
@@ -96,19 +97,13 @@ found; what is left of the C++ construction item is P1.
 - Go: Go values of a type parameter are untyped
 - C#: C# element reads have no edge
 - C++: C++ method results have no type; C++ constructions still without an
-  edge
-- C#: A C# delegate field, property or primary-constructor parameter hides
-  nothing (a wrong `high`)
-- Kotlin: A Kotlin built-in type name binds a top-level class of another
-  package (a wrong `high`)
+  edge; A C++ member that holds a function hides nothing (a wrong `high`)
 
 #### Core resolution, T3 and T4
 
-- Dart: Dart unnamed constructors without a body are not callables; A Dart
-  field of a function type hides nothing (a wrong `high`)
-- Swift: A Swift property of a function type hides nothing (a wrong `high`)
-- Groovy: A Groovy static star import reaches instance methods; A Groovy
-  `Closure` property hides nothing (wrong `high`s)
+- Dart: Dart unnamed constructors without a body are not callables
+- Scala: A Scala `val` that holds a function hides nothing (a wrong `high`)
+- Groovy: A Groovy static star import reaches instance methods
 
 #### Frameworks and test runners: false dead code and missing entries
 
@@ -353,19 +348,23 @@ first touch.
 - **Swift extension calls on a literal (`"x".e1()`), or on an outside type
   `stdlib::swift_conformances` does not list, get no edge.** Whether a Scala
   extension is imported is not read, so its edge stays `medium`.
-- **Rust `libloading` symbols reach no C or C++ definition.** `lib.get(b"f")`,
-  also through a helper that takes the name, gives no edge to the `extern "C"`
-  function `f` of the same run (Glint-Decision-Server: about 55 symbols, all of
-  its host-to-device flow). Edge at `medium` from the function holding the
-  literal to every such definition, one per library.
-- **A module name dropped for want of a repository is not said.** Manifests
-  above the root are read only inside its git repository, by design. `cgg src`
-  in an exported tree therefore names `crate::f` for `my_crate::m::f`, and a
-  `--filter` on the full name matches nothing. Print a note naming the
-  manifest's directory as the root to use.
-- **A `--filter` that matches nothing is not said on stderr.** The graph reads
-  `Empty["no callables"]` and the exit status is 0, but the summary counts the
-  whole tree. Print one line, for `--exclude-partial` too.
+- **Rust symbol lookups not followed.** A `macro_rules!` with a repetition
+  (`syms!(lib; f, g)` over `$($n:ident),*`), a helper function or macro of
+  another file, a name from a loop over an array, and a `Library` whose type
+  no declaration in the file gives (a `lazy_static!` item, `use
+  crate::dl::Library`) give no edge. A lookup in a function a macro generates
+  counts for dead code only.
+- **Foreign symbols still not followed.** Python: a library object from
+  another module (`from ._lib import lib`), from a function (`lib =
+  _load()`), or a cffi API-mode `from _x import ffi, lib`. C: a name through
+  a helper function or a macro's `#n`. Go `plugin.Lookup` to a Go function,
+  and any use of a cgo `//export` function from outside Go. cgo calls of a
+  `static inline` function of an included header. An F# `[<DllImport>]
+  extern` (no callable is recorded for it). Zig `DynLib.lookup`, Swift
+  `@_silgen_name`, PHP FFI, LuaJIT `ffi.C`, Ruby
+  Fiddle and JNA have no edge at all; for the loaded-library ones,
+  `foreign_symbols::WORDS` plus a fixture for each may be enough, since
+  `externals::library_handles` already traces them.
 
 ### `cgg::analyze` as a library: externals gaps (2026-12-14, against `f884076b`)
 
@@ -777,10 +776,6 @@ Left for later releases:
   `def on(self, cb): self.cb = cb`, then `self.cb()`, has no edge, and neither
   has a field nobody in the tree passes a named function for; both read as
   `<external>::self::cb`.
-- **Module-level reads of plain variables count as unresolved calls.** 586 of
-  629 unresolved sites in 35 scripts are value references outside every
-  definition (`value-ref-no-enclosing`) to names no callable of the tree has.
-  They are no calls. `--module-scope-calls` drops them to 54.
 
 ### JavaScript and TypeScript
 
@@ -1033,10 +1028,10 @@ Left for later releases:
   nested class's member**, at `medium`: `(x as Iterator<Int>).raw()`,
   `map.forEach { e -> e.raw() }`, and `raw()` in `fun Iterator<Int>.ext()`
   reach `raw` of an in-tree `T.Iterator` or `T.Entry`.
-- **A Kotlin built-in type name binds a top-level class of another package.**
-  `package q; class Result { fun ok() {} }` and, in `package r` without an
-  import, `fun k(r: Result<Int>) { r.ok() }` binds `q.Result.ok` at `high`.
-  Nested classes are handled since 0.22.6.
+- **`this.hook()` on a Kotlin property reaches a top-level function.** `fun
+  hook() {}` and `class A { val hook: () -> Unit = {}; fun r() { this.hook() }
+  }` binds the function at `medium`; the bare `hook()` is right
+  (`KtSite::calls_value` reads bare calls only).
 
 ### C\#
 
@@ -1090,10 +1085,10 @@ Left for later releases:
   `FileFacts::generic_types` already says which types have parameters.
 - **C# element reads have no edge.** `Foo[] xs; xs[0].Run()` reaches nothing.
   Not a regression of the array fix.
-- **A C# delegate field, property or primary-constructor parameter hides
-  nothing.** `class O { static void Hook() {} class A { Action Hook; void
-  Run() { Hook(); } } }` binds `O.Hook` at `high`; so do `Func<int> Go { get;
-  }` and `class B(Action Hook)`.
+- **A C# generic call beside a delegate field of its name.** `Gen<int>()` with
+  a field `Action<int> Gen` means the outer method `Gen<T>`, and gets no edge:
+  a `RefRecord` does not say that type arguments were written. No corpus file
+  does this.
 
 ### Go
 
@@ -1337,6 +1332,11 @@ Left for later releases:
 - **tree-sitter-scala misreads `${$(x)}` in an interpolated string**, and what
   follows on the line is lost (`FMClassificationModel.toString` in spark: three
   calls). Same family as the `$"col"` bullet.
+- **A Scala `val` or constructor parameter that holds a function hides
+  nothing.** `object O { def hook(): Unit = {}; class A { val hook: () => Unit
+  = () => (); def r(): Unit = hook() } }` binds `O.hook` at `high`; so do a
+  constructor parameter, an inherited `val` and one named like an import.
+  `TypeSpan` has the bases; the values are not recorded for this.
 
 ### Swift
 
@@ -1381,9 +1381,6 @@ Left for later releases:
   of another file of the module is meant (a caller with no owner keeps every
   member of the file, `intra_file::MemberReach`). Pre-existing; no such site
   was seen in the six Swift repositories read in 0.22.4.
-- **A Swift property of a function type hides nothing.** `class A { var act:
-  () -> Void = {}; func run() { act() } }` binds a top-level `func act()` of
-  the file at `high`. `hook?()` is right.
 
 ### Objective-C
 
@@ -1423,6 +1420,10 @@ Left for later releases:
   candidates than `--fanout-cap` are refused before the whole selector narrows
   them.
 - **P3 ObjC rows.** Metal/SpriteKit, Mantle/YYModel/MJExtension/JSONModel hooks.
+- **Objective-C++: a class before an unnamed namespace loses the namespace's
+  function.** In a `.mm` file, `struct Dev { void take() {} };`, then
+  `namespace { void launch(int) {} }`, then `void own(Dev& d) { launch(2); }`
+  gives `own -> own` at `high` and no `launch`. Without the class it is right.
 
 ### C++
 
@@ -1467,9 +1468,6 @@ Left for later releases:
   `medium`). Refusing it loses true edges: a parse error files methods as
   free functions. A base named through a class (`Traits::Base`) is not
   placed.
-- **A C++ template parameter named like a class.** With `struct T` in the
-  tree, `template<class T> void call(T t) { t.run(); }` binds `T::run` at
-  `high` (bases are already exempt).
 - **C++ method results have no type.** `auto p = made(); p->f()` is typed by
   `made`'s declared return, but `auto p = x.mk(); p->f()` and
   `x.mk()->f()` are not: the call's receiver has to be typed first. A
@@ -1479,21 +1477,31 @@ Left for later releases:
 - **C++ alias and class of one name are contested tree-wide.** An alias in a
   header the caller never includes still makes the class's calls `medium`;
   the include closure would settle it.
-- **Two copies of a C++ class in one tree** at equal include depth give
-  `medium` constructor edges to both.
+- **Two copies of a C++ class that one file includes both of** give `medium`
+  constructor and member edges to both. An include guard keeps the first;
+  include order is not read.
 - **Criterion in C++ files.** The `criterion-c` row covers C only. In C++
   `Test(suite, name) {…}` is a function called `Test`, and with options
   (`.timeout = 1`) it is no function at all. No corpus repository has one.
-- **C++ calls reach a same-named definition of another library.** Four device
-  backends that are never linked together (`kernels/{sycl,hip,cuda,vulkan}` of
-  Glint-Decision-Server) share about 150 `medium` edges that no include
-  explains: a file's own
-  `static` template `gemm_launch<…>(…)` also reaches the one in two other
-  backends, though the caller's file defines it (`glint_sycl.cpp:521`), and
-  `glint_device::take`/`give` and test helpers (`rng::next`, `dbuf::up`) go by
-  name to every copy. A definition in the caller's file, then one its includes
-  reach, comes first. Two files with the same small shape resolve right, so
-  start from those sites.
+- **A C++ member that holds a function hides nothing.** `void hook() {}` and
+  `struct A { std::function<void()> hook; void run() { hook(); } };` binds the
+  free `hook` at `high`; so do a function pointer, a `typedef` of one, a member
+  a base declares, `this->hook()` and a body written outside the class. In
+  C++ any member of the name hides the free function. `cgg_resolve::
+  member_values` has the lookup; C++ needs its members recorded
+  (`FileFacts::member_scopes`) and its `::` paths read.
+- **C++ calls through a function-pointer field are guesses by name.**
+  `o->shut(1)` reaches every stored `static` function called `shut`, at
+  `medium`, and none stored in a field of another name. A function handed to a
+  registration call only does not count as stored.
+- **C++ fields are kept by the class's last name.** Two classes `W` in unnamed
+  namespaces of two files share one field table, so `context_->f()` in one can
+  take the other's type (`IndexerPPCallbacks.cc:60` in kythe: a wrong `high`
+  before 0.22.13, no edge now).
+- **A C++ prototype merged into another program's body loses its node.** In a
+  directory of small programs, `struct Base { void f(); };` with no body of
+  its own is merged into a `Base::f` elsewhere, so the call has no edge
+  (7 sites in ql-codeql's `dispatch/test.cpp`).
 
 ### C
 
@@ -1509,14 +1517,6 @@ Left for later releases:
   definitions; those written with `BPF_KPROBE` and the like carry their own
   macro's text). C++ does not record it. Read an ALL-CAPS macro's argument
   as a value when its `#define` puts it in an initializer (zmk).
-- **C++: a member with bodies in two directories binds nothing.** `loop.h` and
-  `loop.cc` in `fml/`, a second `Loop::Create` in `fml/darwin/loop.cc`:
-  `Loop::Create()` from `fml/` is `candidates-in-other-files`, because the two
-  tie as nearest (`qn_copies_near`). With the second body in an `.mm` file both
-  bind at `medium`; plain C++ needs a corpus check first.
-- **C++: `x.TakePath()` binds unrelated classes by name.** 33 sites on a
-  `DlPathBuilder` in one repository bind three anonymous-namespace classes of
-  other files and not `DlPathBuilder::TakePath`.
 - **PHP, Ruby, MicroPython extensions.** ffi rows reading
   `PHP_FE`/`ZEND_FE`/`PHP_ME`, `PHP_MINIT`/`PHP_MINFO` (phpredis),
   `rb_define_method*` (puma) and `MP_DEFINE_CONST_FUN_OBJ_*` arguments.
@@ -1536,6 +1536,12 @@ Left for later releases:
   macros a build defines, so the edge stays `medium`/`preprocessor`, as does
   one to each `#if` branch's definition of a macro or function. A logging
   macro of five branches makes five edges per call.
+- **C sources joined only by a generated file.** kconfig's `zconf.y` includes
+  `symbol.c` and `menu.c`, and yacc turns it into the file that is compiled,
+  so `menu.c` calls `static` functions of `symbol.c` (`prop_add_env`,
+  crazyflie). The generated file is not in the tree and a `.y` or `.l` file is
+  not read, so those calls have no edge. Reading the `#include` lines of `.y`
+  and `.l` files would give it.
 
 ### Elixir
 
@@ -1659,9 +1665,6 @@ Left for later releases:
 - **A Groovy static star import reaches instance methods.** With
   `import static b.B.*`, a bare `inst()` binds the instance method `B.inst` at
   `high`. Require `static` for Groovy in the star-import step.
-- **A Groovy `Closure` property hides nothing.** `class A { Closure hook; def
-  run2() { hook() } }` binds the script's `def hook()` at `high`, and a
-  static `B.hook` of the file at `medium`.
 - **A bare Groovy call binds a nested class's member at `medium`** where the
   base in another file declares the name: `class Join extends Plan { def
   exec() { metrics() } static class Manager { def metrics() } }`.
@@ -1740,9 +1743,10 @@ Left for later releases:
 - **`(await Store.open()).put()` is unresolved** where the awaited chain starts
   at a type; `final x = await Store.open(); x.put()` is typed. The cascade
   `(await Store.open())..put()` is the same.
-- **A Dart field of a function type hides nothing.** `class A { final void
-  Function() hook; void run() { hook(); } }` binds a top-level `hook` at
-  `high`, in the file or imported; a field typed by a `typedef` too.
+- **A Dart or Swift call on a receiver reaches a top-level function.** With a
+  top-level `void onTap()`, `widget.onTap()`, `w.onTap()` and `x.y.onTap()`
+  bind it at `medium` when no class has a method of the name. In Dart only an
+  import prefix can stand before a top-level function's name.
 
 ### F\#
 

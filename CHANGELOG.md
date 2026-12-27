@@ -8,6 +8,140 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.22.13] - 2026-12-27
+
+Bug fixes for code that spans libraries and languages, several of them reported
+on a Rust host that loads C++ backends by name. A C or C++ call reaches the
+definition its file can see and not another library's of the same name;
+functions declared or looked up in one language and defined in C or C++ are
+tied to their definitions; and a field that holds a function is no longer
+taken for a function of its name in C#, Dart, Swift and Groovy. **Default
+graphs change in these languages**, and in Rust, Go and Python trees that call
+C (see Compatibility).
+
+### Fixed
+
+- **A C, C++, CUDA or HIP call no longer reaches a definition only another
+  source file can use.** A `static` function, a member of an unnamed namespace
+  and a member of a class written in a `.c`, `.cpp`, `.cu`, `.hip`, `.m` or
+  `.mm` file that no file includes are no longer guessed at by name from other
+  files. Still reached: a member that a base of its class declares, or whose
+  base is outside the tree; anything, from a template in a header; and a
+  `static` function through a struct field of its name (`ops->close(f)`), in
+  C++ only one that its own file stores (`{ .close = close }`).
+- **Of several copies of a C++ class or function, a call reaches the one its
+  file includes.** One `struct dev` per backend, or a header kept in several
+  directories, gave a `medium` edge to every copy; the edge is now one, and
+  `high` where the includes are certain and no other class has the name. A file
+  that includes no copy keeps the guess at all of them.
+- **A C or C++ source file that another file includes sees that file's
+  functions.** In an `impl.c` that `one.c` includes, or a file of a unity
+  build, a call to a function defined around the `#include`, `static` or not,
+  now has its edge: `high` with one including file, `medium` to each with
+  several.
+- **A C++ template parameter is no longer the class of its name.** With
+  `struct T` in the tree, `template <class T> void call(T& t) { t.run(); }`
+  bound `T::run` at `high`; it is now a guess by name.
+- **C++ classes named in lower case are typed in two more places**:
+  through an alias (`using Dev = dev;`) and in `buf<int> b(q, n);`, which reads
+  as a function declaration.
+- **`extern "C++" template <…>` no longer loses the function or class.**
+- **A C++ member with bodies in two directories** (`loop.cc`,
+  `darwin/loop.cc`) binds both at `medium` when called by its path from
+  elsewhere; it had no edge.
+- **A `static` C function no longer makes a header's prototype of its name
+  ambiguous**: the call binds the one external body, now at `high`.
+- **A symbol Rust looks up by name in a loaded library reaches its C or C++
+  definition.** `lib.get(b"f")` on a `libloading` or `dlopen` `Library`,
+  `dlsym(h, c"f".as_ptr())` and `GetProcAddress` give a `medium` edge (`ffi`,
+  `dynamic-symbol`) from the function holding the literal to every definition
+  of `f` with C linkage, so to one per library: C functions that are not
+  `static`, C++ ones under `extern "C"` (written there, through a macro that
+  stands for it, or on a prototype of the name), and Rust `#[no_mangle]` and
+  `#[export_name]` ones. A prototype takes no edge. The name is followed
+  through a function, closure or `macro_rules!` without repetition of the same
+  file. A `.get(…)` on a value not known to be such a library gives no edge.
+  A name reaches 16 definitions, or `--fanout-cap` when that is larger; past it
+  no edge is drawn and the site is listed as unresolved. `--fanout-cap 0` draws
+  none.
+- **A function declared in Rust or .NET and defined in C or C++ is tied to its
+  definition.** An item of a Rust `extern "C"` block (`unsafe extern`,
+  `extern "system"` and `#[link_name]` included) and a C# `[DllImport]` or
+  `[LibraryImport]` stub (its `EntryPoint`, if given) now have an edge to the
+  C-linkage definition, or to the Rust `#[no_mangle]` one. Before, the call
+  stopped at the declaration, though the README said otherwise. The Rust edge
+  is `high` when the run holds one definition, the parameter counts agree, and
+  the library of a `#[link(name)]`, if any, is on the definition's path;
+  otherwise, for .NET, and where production code finds only a test file's mock,
+  it is `medium`. Blocks under `#[wasm_bindgen]` or
+  another attribute macro are not read.
+- **cgo, `ctypes`, cffi, `dlsym` and `GetProcAddress` calls reach C.** `C.f()`
+  in a Go file that imports `"C"` (`high` under the rule above, unless the
+  comment above the import defines `f`); `lib.f()` and `getattr(lib, "f")` on a
+  Python value a `ctypes` or `ffi.dlopen` call of the same file made; `dlsym`
+  and `GetProcAddress` with a literal in C, C++, Objective-C and Swift, and the
+  calls through the pointer they return; .NET `NativeLibrary.GetExport`; Go
+  `purego`; koffi's `lib.func("int f(int)")`. All but cgo are `medium`.
+- **A C library name binds nothing by accident.** `malloc`, `open` or any other
+  name glibc exports reaches a function of the tree only when the library named
+  is on that function's path. A system library (`kernel32`, `libc`) reaches
+  none. Applies to Rust lookups too.
+- **`--dead-code` no longer reports a C function used only this way**, its
+  prototype included, unless its only users are themselves dead.
+- **A variable read at module level is no longer an unresolved call.** A name
+  read outside every function that no callable of the run has (Python
+  `n = len(argv)`) was listed as `value-ref-no-enclosing` and
+  counted. Dead-code findings are unchanged.
+- **A field that holds a function is what a bare call runs (C#, Dart, Swift,
+  Groovy).** `hook()` in a class whose own field or property `hook` holds a
+  function was bound, mostly at `high`, to an unrelated function or method
+  `hook` declared further out or imported. It now has no edge, and the audit
+  says `shadowed-by-local`. `this.hook()` and `self.hook()` are read the same
+  way. What counts as nearer is each language's own rule:
+  - C#: delegate fields, properties, events and primary constructor
+    parameters, inherited ones and those of an enclosing class included. A
+    member whose type is no delegate is passed over, as the compiler does. A
+    type cgg cannot place leaves the call as it was.
+  - Dart: the fields the class, mixin, enum or extension itself declares. A
+    function of the library or of an import still comes before a field the
+    class only inherits.
+  - Swift: any property of the type, its supertypes or their extensions,
+    unless a method of the name is there too.
+  - Groovy: a property, after the methods of the class and its bases and after
+    a static import. A call inside a closure keeps its `medium` guesses.
+- **A Kotlin built-in type is no class of another package.** `Result<Int>`,
+  `Pair`, `List`, `Regex` and the other default imports, written in a file
+  that neither imports the tree's class of that name nor is in its package,
+  bound that class's members at `high`. An import, a star import, the file's
+  own package and an enclosing class still give the tree's class.
+
+### Added
+
+- **A note when a Rust crate's `Cargo.toml` is not read.** `cgg src` in a tree
+  that is no git repository names functions `crate::…`; stderr now names the
+  directory to scan for the crate's name. Not printed under `-q`.
+- **A note when `--filter` or the `--exclude-*` flags leave no callable**, also
+  with `--from-graph` and under `-q`. The exit status stays 0.
+
+### Performance
+
+PERFORMANCE_TBD
+
+### Compatibility
+
+- C-family graphs lose guessed edges, and some `medium` edges become `high`.
+  Of 26 C-family repositories, most change by under 1%; one that holds two
+  copies of a header-only library loses 16%. No node id changes.
+- The default graph gains `ffi` edges of the families `c-abi`, `pinvoke`, `cgo`
+  and `dynamic-symbol`, only in runs that hold both the use and a definition.
+  `unresolved` and `metrics.unresolved_calls` get smaller in most languages with
+  module-level code, Python most (`py-dash` 5,085 to 4,665).
+  Under `--externals` a cgo call of a function of the tree is no longer a
+  `native` exit. No node id changes.
+- The default graph loses the wrong edges above and gains none. Over 69 corpus
+  repositories of the five languages, 5 lost edges: 50 in all, 34 of them
+  `high`, 33 of those in one Orchard file.
+
 ## [0.22.12] - 2026-12-26
 
 Bug fixes for Fortran, VHDL and Apex, the twelfth of the patch releases that

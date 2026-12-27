@@ -1,6 +1,6 @@
 {
   "name": "cgg-callgraphgenerator-linux-arm64-gnu",
-  "version": "0.22.12",
+  "version": "0.22.13",
   "cpu": [
     "arm64"
   ],
