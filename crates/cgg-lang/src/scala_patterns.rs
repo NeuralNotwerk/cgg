@@ -34,14 +34,19 @@ pub struct Scopes<'t> {
     pub around: Vec<Node<'t>>,
     /// The declarations of each scope read, by its node and their names.
     declared: HashMap<usize, HashMap<&'t str, Vec<Declared<'t>>>>,
+    /// The type parameters of the function whose result is being read.
+    result_of: Option<Node<'t>>,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct Declared<'t> {
     start: usize,
     function: bool,
+    /// A function with a list of parameters, `()` included.
+    called: bool,
     /// The type written, where one is and it can be read.
     ty: Option<Node<'t>>,
+    generics: Option<Node<'t>>,
 }
 
 /// Records what the patterns of `node`, a `case`, a `val` or a generator,
@@ -105,6 +110,7 @@ pub fn record<'t>(
         }
         _ => return,
     };
+    scopes.result_of = None;
     let mut b = Binder {
         src,
         facts,
@@ -312,12 +318,14 @@ impl<'t> Binder<'_, 't> {
         }
     }
 
-    /// Whether `name` is a type parameter of a definition around.
+    /// Whether `name` is a type parameter of a definition around, or of the
+    /// function whose result is taken apart.
     fn type_parameter(&self, name: &str) -> bool {
         self.scopes
             .around
             .iter()
             .filter_map(|p| type_parameters(*p))
+            .chain(self.scopes.result_of)
             .any(|p| words(self.text(p)).any(|w| w == name))
     }
 
@@ -395,7 +403,7 @@ fn type_arguments<'t>(t: Node<'t>, of: &str, src: &[u8]) -> Option<Vec<Node<'t>>
 }
 
 /// The type parameters `def` declares.
-fn type_parameters(def: Node) -> Option<Node> {
+fn type_parameters<'t>(def: Node<'t>) -> Option<Node<'t>> {
     if !matches!(
         def.kind(),
         "function_definition"
@@ -462,14 +470,15 @@ impl<'t> Scopes<'t> {
             let Some(last) = seen.next_back() else {
                 continue;
             };
-            if last.function != called {
+            if last.called != called {
                 return None;
             }
             let ty = last.ty.filter(|t| plain(*t))?;
             let same = |d: &Declared| {
                 d.ty.is_some_and(|t| t.utf8_text(src) == ty.utf8_text(src))
             };
-            return (!called || seen.all(same)).then_some(ty);
+            self.result_of = last.generics;
+            return (!last.function || seen.all(same)).then_some(ty);
         }
         None
     }
@@ -481,13 +490,17 @@ fn declarations<'t>(
     src: &'t [u8],
 ) -> HashMap<&'t str, Vec<Declared<'t>>> {
     let mut out: HashMap<&str, Vec<Declared>> = HashMap::new();
-    let mut add = |name: &'t str, start: usize, function: bool, ty: Option<Node<'t>>| {
-        out.entry(name).or_default().push(Declared {
-            start,
-            function,
-            ty,
-        });
-    };
+    // `function`: whether it has a list of parameters, for a function.
+    let mut add =
+        |name: &'t str, at: Node<'t>, function: Option<bool>, ty: Option<Node<'t>>| {
+            out.entry(name).or_default().push(Declared {
+                start: at.start_byte(),
+                function: function.is_some(),
+                called: function == Some(true),
+                ty,
+                generics: function.and_then(|_| type_parameters(at)),
+            });
+        };
     match scope.kind() {
         "function_definition" | "class_definition" => {
             let field = match scope.kind() {
@@ -499,7 +512,7 @@ fn declarations<'t>(
                 for p in children(list) {
                     if let Some(name) = p.child_by_field_name("name") {
                         let ty = p.child_by_field_name("type");
-                        add(name.utf8_text(src).unwrap_or(""), p.start_byte(), false, ty);
+                        add(name.utf8_text(src).unwrap_or(""), p, None, ty);
                     }
                 }
             }
@@ -513,7 +526,7 @@ fn declarations<'t>(
             };
             if let Some(b) = scope.child_by_field_name(field) {
                 for w in words(b.utf8_text(src).unwrap_or("")) {
-                    add(w, b.start_byte(), false, None);
+                    add(w, b, None, None);
                 }
             }
         }
@@ -528,31 +541,23 @@ fn declarations<'t>(
                         let Some(p) = p else { continue };
                         if p.kind() == "identifier" {
                             let ty = d.child_by_field_name("type");
-                            add(
-                                p.utf8_text(src).unwrap_or(""),
-                                d.start_byte(),
-                                false,
-                                ty,
-                            );
+                            add(p.utf8_text(src).unwrap_or(""), d, None, ty);
                         } else {
                             for w in words(p.utf8_text(src).unwrap_or("")) {
-                                add(w, d.start_byte(), false, None);
+                                add(w, d, None, None);
                             }
                         }
                     }
                     "function_definition" | "function_declaration" => {
-                        if let Some(name) = d.child_by_field_name("name") {
-                            // `def f[T](): (T, Int)` says it by the call.
-                            let ty = d
-                                .child_by_field_name("return_type")
-                                .filter(|_| type_parameters(d).is_none());
-                            add(
-                                name.utf8_text(src).unwrap_or(""),
-                                d.start_byte(),
-                                true,
-                                ty,
-                            );
-                        }
+                        let Some(name) = d.child_by_field_name("name") else {
+                            continue;
+                        };
+                        let name = name.utf8_text(src).unwrap_or("");
+                        let ty = d.child_by_field_name("return_type");
+                        let mut c = d.walk();
+                        let takes =
+                            d.named_children(&mut c).any(|p| p.kind() == "parameters");
+                        add(name, d, Some(takes), ty);
                     }
                     _ => {}
                 }
