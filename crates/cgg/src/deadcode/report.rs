@@ -354,7 +354,7 @@ pub fn render_why_live(proofs: &[LivenessProof], out: &mut dyn Write) -> io::Res
             }
             "used-by-name" => writeln!(
                 out,
-                "  WITHHELD — an accessor of a property C# code uses by name; \
+                "  WITHHELD — an accessor of a property the code uses by name; \
                  --property-edges draws the reads whose receiver type is declared."
             )?,
             _ => {

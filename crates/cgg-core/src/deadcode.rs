@@ -680,7 +680,7 @@ pub enum SuppressionReason {
     /// the tree uses less of that API than it declares, never that code
     /// can be deleted.
     AmbientDeclaration,
-    /// A C# accessor whose property, event or indexer some C# file uses by
+    /// An accessor (C#, Apex, JS/TS) whose property, event or indexer some file uses by
     /// name (`x.Size`). The use says neither whose property it is nor that
     /// it is this one, so it is no edge; but a report that called an
     /// accessor unused beside a line that may run it would be a guess.

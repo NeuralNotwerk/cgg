@@ -325,7 +325,7 @@ pub const DYN_BEAN_PROPERTY: &str = "bean-property";
 /// for the expansions (`*_add`), or a plain name a command variable holds.
 pub const DYN_NAME_PATTERN: &str = "name-pattern";
 
-/// C#: which property each accessor of a file belongs to, and the property
+/// C#, Apex, JavaScript and TypeScript: which property each accessor of a file belongs to, and the property
 /// names the file writes, `--dead-code` only. An accessor's node is named
 /// for its keyword (`A.get`), and the default graph draws no edge for a
 /// property read, so this is what tells an accessor something may run from

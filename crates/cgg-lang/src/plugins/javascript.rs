@@ -88,6 +88,7 @@ impl LanguagePlugin for JavaScriptPlugin {
         }
         if ctx.deadcode_signals {
             out.dyn_uses = super::dynuse::extract(tree, source, "javascript");
+            out.property_uses = super::js_properties::collect(tree, source);
         }
         out
     }

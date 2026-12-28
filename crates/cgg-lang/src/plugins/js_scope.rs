@@ -33,6 +33,11 @@ fn text<'a>(n: Node, source: &'a [u8]) -> &'a str {
     std::str::from_utf8(&source[n.byte_range()]).unwrap_or("")
 }
 
+/// The global object, `(window as any)` included.
+fn is_global(n: Node, source: &[u8]) -> bool {
+    GLOBAL_OBJECTS.contains(&text(super::js_objects::unwrap(n), source))
+}
+
 /// The names a binding pattern binds; its default values and types bind
 /// nothing.
 fn pattern<'a>(n: Node, source: &'a [u8], out: &mut BTreeSet<&'a str>) {
@@ -191,7 +196,7 @@ impl<'a> Scope<'a> {
     fn written(&mut self, left: Node, source: &'a [u8]) {
         let on_global = left
             .child_by_field_name("object")
-            .is_some_and(|o| GLOBAL_OBJECTS.contains(&text(o, source)));
+            .is_some_and(|o| is_global(o, source));
         match left.kind() {
             "member_expression" if on_global => {
                 if let Some(p) = left.child_by_field_name("property") {
@@ -225,7 +230,7 @@ impl<'a> Scope<'a> {
         };
         if !args
             .named_child(0)
-            .is_some_and(|a| GLOBAL_OBJECTS.contains(&text(a, source)))
+            .is_some_and(|a| is_global(a, source))
         {
             return;
         }

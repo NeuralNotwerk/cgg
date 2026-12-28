@@ -103,6 +103,7 @@ impl LanguagePlugin for TypeScriptPlugin {
             out.unreachable =
                 super::cfg::unreachable_after_terminator(tree, &super::cfg::JS);
             out.dyn_uses = super::dynuse::extract(tree, source, "typescript");
+            out.property_uses = super::js_properties::collect(tree, source);
         }
         out
     }

@@ -1,4 +1,5 @@
-//! C# and Apex accessors whose property something names.
+//! C#, Apex, JavaScript and TypeScript accessors whose property something
+//! names.
 //!
 //! The default graph draws no edge for a property read, so an accessor has
 //! no caller whether the whole tree reads its property or nothing does. A
@@ -13,15 +14,27 @@ use std::collections::{HashMap, HashSet};
 use cgg_core::graph::Graph;
 use cgg_core::{AccessorUse, FileFacts};
 
+fn reads_properties(lang: &str) -> bool {
+    matches!(lang, "csharp" | "apex" | "javascript" | "typescript")
+}
+
+/// Whose uses run whose accessors: JavaScript and TypeScript share theirs.
+fn family(lang: &str) -> &str {
+    match lang {
+        "typescript" => "javascript",
+        l => l,
+    }
+}
+
 /// The callables (by graph index, ascending) that are such accessors.
 pub(crate) fn used_accessors(graph: &Graph, facts: &[FileFacts]) -> Vec<u32> {
     let mut read: HashSet<(&str, &str)> = HashSet::new();
     let mut written: HashSet<(&str, &str)> = HashSet::new();
     for f in facts
         .iter()
-        .filter(|f| matches!(f.language.as_str(), "csharp" | "apex"))
+        .filter(|f| reads_properties(&f.language))
     {
-        let l = f.language.as_str();
+        let l = family(&f.language);
         read.extend(f.property_uses.read.iter().map(|n| (l, n.as_str())));
         written.extend(f.property_uses.written.iter().map(|n| (l, n.as_str())));
         // `GetProperty("Size")`: the value it finds is read or set.
@@ -36,7 +49,7 @@ pub(crate) fn used_accessors(graph: &Graph, facts: &[FileFacts]) -> Vec<u32> {
             f.property_uses
                 .accessors
                 .iter()
-                .map(|a| ((f.file, a.start_byte), (f.language.as_str(), a)))
+                .map(|a| ((f.file, a.start_byte), (family(&f.language), a)))
         })
         .map(|(at, (l, a))| {
             let p = (l, a.property.as_str());
