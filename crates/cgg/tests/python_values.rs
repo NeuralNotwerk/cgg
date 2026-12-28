@@ -249,3 +249,29 @@ fn a_variable_holding_a_protocol_reaches_its_implementations() {
         &["a.Base.go medium", "a.One.go medium", "a.get high"],
     );
 }
+
+/// What other code assigns an attribute of the name on some object
+/// (`mock.fields = …`) does not make a class doubt its own.
+#[test]
+fn an_own_attribute_keeps_its_class_whatever_others_assign() {
+    let es = edges(&[
+        (
+            "a.py",
+            "class F:\n    def go(self): pass\n\
+             class S:\n    def __init__(self):\n        self.fields = F()\n\
+             \x20   def one(self):\n        self.fields.go()\n\
+             \x20   def two(self):\n        fields = self.fields\n\
+             \x20       fields.size = 1\n        fields.go()\n\
+             class T:\n    def go(self): pass\n",
+        ),
+        (
+            "b.py",
+            "from a import S\ndef t(mock):\n    mock.fields = object()\n\
+             def u(s: S):\n    s.fields.go()\n",
+        ),
+    ]);
+    only(&es, "a.S.one", &["a.F.go high"]);
+    only(&es, "a.S.two", &["a.F.go high"]);
+    // Here it may be the object `t` was given.
+    only(&es, "b.u", &["a.F.go medium"]);
+}

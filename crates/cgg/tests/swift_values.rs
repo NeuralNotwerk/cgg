@@ -165,3 +165,26 @@ fn methods_after_a_syntax_error_keep_their_type() {
     only(&es, "Store.load", &["Store.refresh high"]);
     only(&es, "use", &["Store.refresh high"]);
 }
+
+/// An extension in another file is a part of its type, also where a syntax
+/// error leaves its methods outside it.
+#[test]
+fn a_type_with_an_extension_in_another_file_is_one_type() {
+    let exec = "struct Exec { let c: Int\n struct Out { func m() {} }\n\
+                func execute(_ a: Int) async {} }\n";
+    let vm = "class VM { private let executor: Exec\n\
+              init() { self.executor = Exec(c: 1) }\n\
+              func f() async { await self.executor.execute(1) } }\n\
+              func g() async { await Exec(c: 1).execute(2) }\n";
+    let part = "extension Exec {\n  func bad() { let x = = ( ) 3 @@ }\n\
+                \x20 func late() {}\n}\n";
+    let files = [("a.swift", exec), ("b.swift", vm), ("a+part.swift", part)];
+    let es = edges(&files);
+    only(&es, "g", &["Exec.execute high"]);
+    only(&es, "VM.f", &["Exec.execute high"]);
+    // Another type of the name leaves it open.
+    let mut two = files.to_vec();
+    two[2] = ("c.swift", "struct Exec { func late() {} }\n");
+    let es = edges(&two);
+    only(&es, "g", &["Exec.execute medium"]);
+}

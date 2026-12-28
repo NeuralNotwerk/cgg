@@ -12767,7 +12767,8 @@ fn narrow_rust_own_file(
 ///   `partial` class beside its other parts) — their qualified names
 ///   carry the package name or no namespace at all;
 /// * everywhere else (Dart, Scala, Swift, PHP, JS/TS, Lua, …), whose
-///   qualified names carry no module: the owner path in one file.
+///   qualified names carry no module: the owner path in one file (not a
+///   file that only extends a Swift type the tree declares once).
 ///
 /// Two types sharing a bare name anywhere in the tree make it ambiguous:
 /// a lookup by it could have reached the wrong one, so a binding through
@@ -12835,6 +12836,7 @@ fn unique_owner_names_with(
             }
         }
     }
+    let swift_parts = crate::swift_modules::extension_files(facts);
     let mut seen: HashMap<(&str, &str), Option<Site<'_>>> = HashMap::new();
     let mut owned_in_file: std::collections::HashSet<(FileId, &str)> =
         std::collections::HashSet::new();
@@ -12851,6 +12853,9 @@ fn unique_owner_names_with(
         owned_in_file.insert((c.file, owner));
         let path =
             crate::names::split_last_segment(&c.qualified_name).map_or("", |(p, _)| p);
+        if lang == "swift" && swift_parts.contains(&(c.file, path)) {
+            continue;
+        }
         let site: Site<'_> = if lang == "rust" {
             (
                 c.qualified_name.split("::").next().unwrap_or("").into(),
@@ -12886,7 +12891,10 @@ fn unique_owner_names_with(
             } else {
                 path.rsplit(['.', ':']).next().unwrap_or(path)
             };
-            if owner.is_empty() || owned_in_file.contains(&(f.file, owner)) {
+            if owner.is_empty()
+                || owned_in_file.contains(&(f.file, owner))
+                || lang == "swift" && swift_parts.contains(&(f.file, path))
+            {
                 continue;
             }
             note(&mut seen, lang, owner, site_of(graph, lang, path, f.file));

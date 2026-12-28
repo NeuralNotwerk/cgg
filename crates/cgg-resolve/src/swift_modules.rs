@@ -207,6 +207,28 @@ pub fn settled_types(facts: &[FileFacts]) -> HashSet<String> {
     bases.into_keys().map(str::to_string).chain(std).collect()
 }
 
+/// The files that only extend a type, with its path, where one file of the
+/// tree declares it: they hold parts of that type, not another of its name.
+pub(crate) fn extension_files(facts: &[FileFacts]) -> HashSet<(FileId, &str)> {
+    let mut declared: HashMap<&str, HashSet<FileId>> = HashMap::new();
+    let mut extended: HashSet<(FileId, &str)> = HashSet::new();
+    for f in facts.iter().filter(is_swift) {
+        for v in view_refs(f, TYPE_KIND) {
+            if v.detail == "extension" {
+                extended.insert((f.file, v.name.as_str()));
+            } else {
+                declared.entry(&v.name).or_default().insert(f.file);
+            }
+        }
+    }
+    extended.retain(|(file, name)| {
+        declared
+            .get(name)
+            .is_some_and(|of| of.len() == 1 && !of.contains(file))
+    });
+    extended
+}
+
 /// What the innermost type around `caller` declaring a `typealias` of `name`
 /// says it is.
 pub(crate) fn alias_around<'a>(

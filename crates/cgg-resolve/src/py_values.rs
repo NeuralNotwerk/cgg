@@ -457,6 +457,8 @@ struct Eval<'w, 'a> {
     lines: HashMap<Class, Arc<[Base]>>,
     had: HashMap<(Class, &'w str), bool>,
     hops: Cell<u8>,
+    /// The next member is read off `self`.
+    on_self: bool,
 }
 
 impl<'w, 'a> Eval<'w, 'a> {
@@ -469,6 +471,7 @@ impl<'w, 'a> Eval<'w, 'a> {
             lines: HashMap::new(),
             had: HashMap::new(),
             hops: Cell::new(0),
+            on_self: false,
         }
     }
 
@@ -1109,6 +1112,7 @@ impl<'w, 'a> Eval<'w, 'a> {
     /// the one that is given.
     fn member(&mut self, of: Class, name: &str, own: bool) -> (Member, bool) {
         let world = self.world;
+        let this = std::mem::take(&mut self.on_self);
         let line = self.line(of);
         let (mut outside, mut open) = (false, false);
         for b in line.iter() {
@@ -1154,8 +1158,12 @@ impl<'w, 'a> Eval<'w, 'a> {
                             })
                             .collect();
                         let v = agreed(all);
+                        // What some code gives an object from outside, as a
+                        // test does, says nothing of what a class gives its
+                        // own objects and calls itself.
+                        let given = !this && world.assigned.contains(name);
                         Val {
-                            sure: v.sure && own && !world.assigned.contains(name),
+                            sure: v.sure && own && !given,
                             ty: v.ty,
                         }
                     }
@@ -1279,7 +1287,11 @@ impl<'w, 'a> Eval<'w, 'a> {
             PyValue::Class(c) => sure(Ty::Type((m, *c))),
             PyValue::Super(_) => UNKNOWN,
             PyValue::Member(on, name) => {
+                let of = self.world.modules[m as usize].values;
+                let of = of.and_then(|v| v.values.get(*on as usize));
                 let on = self.value(m, *on);
+                self.on_self = matches!(of, Some(PyValue::This(_)))
+                    && matches!(on.ty, Ty::Instance(_));
                 self.read(&on, name)
             }
             PyValue::Call(callee, given) => {
