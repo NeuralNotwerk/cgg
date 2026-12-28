@@ -260,9 +260,9 @@ struct World<'a> {
     packages: HashSet<Vec<String>>,
     /// Attributes some file assigns on an object that is not its own.
     assigned: HashSet<&'a str>,
-    /// Names some file assigns on what it imports (`module.name = …`), and
-    /// whether only tests do.
-    patched: HashMap<&'a str, bool>,
+    /// Names some file assigns on what it imports (`module.name = …`): the
+    /// file, and there the values of `module` and of what it is given.
+    patched: HashMap<&'a str, Vec<(u32, u32, u32)>>,
     /// The classes that declare a function, by its name.
     declaring: HashMap<&'a str, Vec<Class>>,
     /// Names of functions outside every class.
@@ -549,8 +549,9 @@ impl<'a> World<'a> {
                     bound.entry(name).or_default().push(b);
                 }
                 out.assigned.extend(v.assigned.iter().map(String::as_str));
-                for name in &v.patched {
-                    *out.patched.entry(name).or_insert(true) &= test;
+                for (name, on, value) in &v.patched {
+                    let of = out.patched.entry(name).or_default();
+                    of.push((at, *on, *value));
                 }
             }
             if let Some(l) = path.last() {
@@ -652,6 +653,12 @@ impl<'a> World<'a> {
         class
             .and_then(|v| v.classes.get(c as usize))
             .is_some_and(|c| c.path.rsplit('.').next() == name.rsplit('.').next())
+    }
+
+    /// Whether a receiver typed `written` is of a class by one name.
+    fn names_class(&self, written: &str) -> bool {
+        last(written).starts_with(|c: char| c.is_uppercase())
+            && !written.contains(|c: char| !c.is_alphanumeric() && c != '_' && c != '.')
     }
 
     /// Whether `name`, as the module `m` writes it, is a class of the tree.
@@ -829,6 +836,8 @@ impl<'w, 'a> Eval<'w, 'a> {
                     && let Ty::Instance(c, _) | Ty::Type(c) = v.ty
                     // A `Protocol` read off a guess is no nearer to what runs.
                     && (!typed.contains(&key)
+                        // Typed as another: `x: Base = Derived()`.
+                        || !world.is_named(c, of) && world.names_class(of)
                         || r.weak_receiver_type && world.is_protocol(c))
                     && !self.constructed(self.at, written, 0)
                 {
@@ -1223,16 +1232,10 @@ impl<'w, 'a> Eval<'w, 'a> {
             // A type declared for a name holds for all it is given.
             let declared = bound.iter().find(|b| matches!(b, PyBound::Written(_)));
             let bound = declared.map_or(bound.as_slice(), std::slice::from_ref);
-            // Some file gives it another value: `module.name = …`.
-            let patched = match declared {
-                None => world.patched.get(name),
-                Some(_) => None,
+            let (patched, given) = match declared {
+                None => self.patches(m, name),
+                Some(_) => (false, Vec::new()),
             };
-            if patched == Some(&false)
-                && bound.iter().any(|b| matches!(b, PyBound::Value(_)))
-            {
-                return Some(UNKNOWN);
-            }
             let all: Vec<Val> = bound
                 .iter()
                 .map(|b| match b {
@@ -1243,7 +1246,7 @@ impl<'w, 'a> Eval<'w, 'a> {
                     PyBound::Value(v) => {
                         let display = values.values.get(*v as usize);
                         let mut v = self.value(m, *v);
-                        v.sure &= patched.is_none();
+                        v.sure &= !patched;
                         // Any function may add to a module's own list or
                         // dict; `py_objects` reads what is written in one.
                         if matches!(display, Some(PyValue::Dict(..) | PyValue::Many(..)))
@@ -1256,7 +1259,7 @@ impl<'w, 'a> Eval<'w, 'a> {
                 })
                 .collect();
             // Two functions of one name: overloads, or a fallback.
-            return Some(agreed(all));
+            return Some(agreed(all.into_iter().chain(given)));
         }
         for spec in &values.stars {
             if let Some(from) = world.find(m, spec) {
@@ -1268,6 +1271,34 @@ impl<'w, 'a> Eval<'w, 'a> {
             }
         }
         None
+    }
+
+    /// Whether some file gives the module `m`'s `name` another value
+    /// (`module.name = …`), and those that are known and no test's.
+    fn patches(&mut self, m: u32, name: &str) -> (bool, Vec<Val>) {
+        let world = self.world;
+        let (mut patched, mut given) = (false, Vec::new());
+        for &(from, on, value) in world.patched.get(name).into_iter().flatten() {
+            match self.value(from, on).ty {
+                Ty::Module(path) if world.find(from, &path) == Some(m) => {}
+                Ty::Unknown => {
+                    patched = true;
+                    continue;
+                }
+                _ => continue,
+            }
+            patched = true;
+            let (from_test, to_test) = (
+                world.modules[from as usize].test,
+                world.modules[m as usize].test,
+            );
+            if !from_test || to_test {
+                let mut v = self.value(from, value);
+                v.sure = false;
+                given.extend((!matches!(v.ty, Ty::Unknown)).then_some(v));
+            }
+        }
+        (patched, given)
     }
 
     /// `from spec import orig`, or `import spec` without it.
@@ -1913,7 +1944,10 @@ impl<'w, 'a> Eval<'w, 'a> {
             }
             // More may be added to it.
             PyValue::Many(kind, of) => {
-                let of = self.value(m, *of);
+                let mut of = self.value(m, *of);
+                if matches!(of.ty, Ty::Any(_)) && plain(&of.ty) {
+                    of = UNKNOWN;
+                }
                 let kind = match kind.as_str() {
                     "list" => "list",
                     "set" => "set",
@@ -1926,7 +1960,12 @@ impl<'w, 'a> Eval<'w, 'a> {
                 }
             }
             PyValue::Dict(key, of) => {
-                let (key, of) = (self.value(m, *key), self.value(m, *of));
+                let (key, mut of) = (self.value(m, *key), self.value(m, *of));
+                // One of several kinds holds what is put in later, too:
+                // `ctx = {"id": 1, "name": "x"}; ctx["log"] = Log()`.
+                if matches!(of.ty, Ty::Any(_)) {
+                    of = UNKNOWN;
+                }
                 Val {
                     ty: of_two("dict", key.ty, of.ty),
                     sure: false,

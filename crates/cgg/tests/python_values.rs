@@ -618,3 +618,39 @@ fn an_awaited_classmethod_that_builds_its_class_returns_one() {
     only(&es, "a.f", &["a.S.open high", "a.S.put high"]);
     assert!(!es.contains("a.g -> a.S.put high"), "{es:#?}");
 }
+
+/// `x: Base = Derived()` may be given any other `Base` later.
+#[test]
+fn a_declared_module_name_reaches_every_implementation() {
+    let es = edges(&[(
+        "a.py",
+        "from abc import ABC, abstractmethod\nclass E(ABC):\n    @abstractmethod\n    \
+         def go(self): ...\nclass J(E):\n    def go(self): pass\n\
+         class P(E):\n    def go(self): pass\n\
+         g: E = J()\ndef f(): g.go()\ndef s(e):\n    global g\n    g = e\n",
+    )]);
+    only(&es, "a.f", &["a.J.go medium", "a.P.go medium"]);
+}
+
+/// `cfg.x = …` in another file is one more value of `cfg`'s `x`.
+#[test]
+fn a_value_another_file_sets_stands_beside_the_module_s() {
+    let es = edges(&[
+        (
+            "cfg.py",
+            "class A:\n    def run(self): pass\nclass B:\n    def run(self): pass\n\
+             def mk() -> A: ...\nx = mk()\ny = mk()\n",
+        ),
+        (
+            "set.py",
+            "import cfg, other\ndef go():\n    cfg.x = cfg.B()\n    other.y = 3\n",
+        ),
+        (
+            "m.py",
+            "import cfg\ndef f(): cfg.x.run()\ndef g(): cfg.y.run()\n",
+        ),
+    ]);
+    only(&es, "m.f", &["cfg.A.run medium", "cfg.B.run medium"]);
+    // Another module's `y`.
+    only(&es, "m.g", &["cfg.A.run high"]);
+}

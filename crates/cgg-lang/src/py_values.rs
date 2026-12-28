@@ -42,7 +42,7 @@ pub fn collect(tree: &Tree, src: &[u8]) -> PyValues {
         fields: Vec::new(),
         comprehensions: HashMap::new(),
         assigned: BTreeSet::new(),
-        patched: BTreeSet::new(),
+        patched: Vec::new(),
         checks: HashMap::new(),
         checked: HashSet::new(),
         writes: HashMap::new(),
@@ -150,6 +150,14 @@ struct FieldOf<'t> {
     to: To<'t>,
 }
 
+/// `on.name = …`, where `on` begins with a name an import binds.
+struct Patch<'t> {
+    name: &'t str,
+    on: Node<'t>,
+    value: Option<Node<'t>>,
+    at: At,
+}
+
 struct Walker<'t> {
     src: &'t [u8],
     out: PyValues,
@@ -160,7 +168,7 @@ struct Walker<'t> {
     /// The scope of each comprehension, by its node.
     comprehensions: HashMap<usize, u32>,
     assigned: BTreeSet<&'t str>,
-    patched: BTreeSet<&'t str>,
+    patched: Vec<Patch<'t>>,
     /// By the scope that holds statements, and the name.
     checks: HashMap<(u32, &'t str), Vec<Check<'t>>>,
     /// Where a name was read as what a check tells.
@@ -1342,7 +1350,18 @@ impl<'t> Walker<'t> {
                         .get(first)
                         .is_some_and(|b| b.iter().any(|b| matches!(b.to, To::Import(..))))
                     {
-                        self.patched.insert(name);
+                        let value = match &to {
+                            To::From(v, How::Assigned, path) if path.is_empty() => {
+                                Some(*v)
+                            }
+                            _ => None,
+                        };
+                        self.patched.push(Patch {
+                            name,
+                            on,
+                            value,
+                            at: At { scope, block },
+                        });
                     }
                 }
                 let on = (on.kind() == "identifier").then(|| self.text(on));
@@ -1581,6 +1600,11 @@ impl<'t> Walker<'t> {
                 self.out.bound.push((name.to_string(), is));
             }
         }
+        for p in std::mem::take(&mut self.patched) {
+            let on = self.read(&mut r, p.on, p.at);
+            let value = p.value.map_or(PY_NONE, |v| self.read(&mut r, v, p.at));
+            self.out.patched.push((p.name.to_string(), on, value));
+        }
         for Call { node, at } in std::mem::take(&mut self.calls) {
             let mut around = at.scope;
             while matches!(
@@ -1627,7 +1651,6 @@ impl<'t> Walker<'t> {
         }
         self.out.sites.sort_by_key(|s| s.site_byte);
         self.out.assigned = self.assigned.iter().map(|n| n.to_string()).collect();
-        self.out.patched = self.patched.iter().map(|n| n.to_string()).collect();
         self.out
     }
 

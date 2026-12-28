@@ -160,8 +160,9 @@ pub struct PyValues {
     pub sites: Vec<PySite>,
     /// Attributes the file assigns on something other than `self`.
     pub assigned: Vec<String>,
-    /// Those of them it assigns on a name it imports.
-    pub patched: Vec<String>,
+    /// Those of them it assigns on a name it imports, that name's value and
+    /// the one it is given.
+    pub patched: Vec<(String, u32, u32)>,
     /// The modules of `from m import *`.
     pub stars: Vec<String>,
 }
