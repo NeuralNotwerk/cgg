@@ -25,6 +25,87 @@ pub(crate) fn parse(lang: &str, text: &str) -> ElType {
     }
 }
 
+/// A parameter of a Dart signature.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Parameter {
+    pub name: String,
+    /// It is given by its name.
+    pub named: bool,
+    /// Its type; [`ElType::Unknown`] too for one that has a field's.
+    pub ty: ElType,
+    /// `this.name`.
+    pub field: bool,
+}
+
+/// The parameters of the function or constructor `name` with the Dart
+/// signature `sig`; `None` where it cannot be read.
+pub fn parameters(sig: &str, name: &str) -> Option<Vec<Parameter>> {
+    if name.is_empty() {
+        return None;
+    }
+    let mut r = sig.match_indices(name).find_map(|(i, _)| {
+        let mut r = Reader {
+            rest: &sig[i + name.len()..],
+            dart: true,
+        };
+        if r.rest.starts_with('<') {
+            r.type_params()?;
+        }
+        r.eat("(").then_some(r)
+    })?;
+    let mut out = Vec::new();
+    let mut named = false;
+    loop {
+        if r.eat(")") {
+            return Some(out);
+        }
+        if r.eat("{") {
+            named = true;
+        } else if r.eat("}") || r.eat("[") || r.eat("]") || r.eat(",") {
+            continue;
+        } else if r.eat("@") {
+            while !r.word().is_empty() && r.eat(".") {}
+            if r.rest.starts_with('(') {
+                r.skip_group()?;
+            }
+        } else {
+            while matches!(r.ahead(), "required" | "covariant" | "final" | "var") {
+                r.word();
+            }
+            let mut ty = r.ty(0)?;
+            let mut name = r.word().to_string();
+            let mut field = false;
+            if name.is_empty() {
+                // It names no type.
+                let ElType::Named(of, _) = std::mem::take(&mut ty) else {
+                    return None;
+                };
+                field = of.starts_with("this.");
+                name = of.rsplit('.').next().unwrap_or("").to_string();
+            } else if r.eat(".") {
+                // `int this.x`.
+                name = r.word().to_string();
+            }
+            r.space();
+            if r.rest.starts_with('(') {
+                // `int cb(A a)` is a function.
+                r.skip_group()?;
+                (ty, field) = (ElType::Unknown, false);
+                r.eat("?");
+            }
+            if r.eat("=") {
+                r.skip_value()?;
+            }
+            out.push(Parameter {
+                name,
+                named,
+                ty,
+                field,
+            });
+        }
+    }
+}
+
 struct Reader<'t> {
     rest: &'t str,
     dart: bool,
@@ -86,6 +167,55 @@ impl<'t> Reader<'t> {
                         return Some(());
                     }
                 }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Past `<T extends A>`.
+    fn type_params(&mut self) -> Option<()> {
+        let mut depth = 0usize;
+        for (i, c) in self.rest.char_indices() {
+            match c {
+                '<' => depth += 1,
+                '>' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        self.rest = &self.rest[i + 1..];
+                        return Some(());
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Past a default value, to the `,` or bracket after it.
+    fn skip_value(&mut self) -> Option<()> {
+        let mut depth = 0usize;
+        let mut quote = None;
+        let mut escaped = false;
+        for (i, c) in self.rest.char_indices() {
+            if let Some(q) = quote {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == q {
+                    quote = None;
+                }
+                continue;
+            }
+            match c {
+                '"' | '\'' => quote = Some(c),
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' | ',' if depth == 0 => {
+                    self.rest = &self.rest[i..];
+                    return Some(());
+                }
+                ')' | ']' | '}' => depth -= 1,
                 _ => {}
             }
         }
@@ -328,6 +458,33 @@ mod tests {
         ] {
             assert_eq!(parse("dart", text), want, "{text}");
         }
+    }
+
+    #[test]
+    fn dart_parameters_are_read_from_the_signature() {
+        let sig = "const Tile.of(this.a, B b, [int c = f(1, 'x,)')], \
+                   {super.key, required final List<A> xs, void Function(int)? cb, \
+                   @Old('y') int g(A a), k})";
+        let read = parameters(sig, "of").unwrap();
+        let read: Vec<(&str, bool, bool, bool)> = read
+            .iter()
+            .map(|p| (&*p.name, p.named, p.field, p.ty != ElType::Unknown))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("a", false, true, false),
+                ("b", false, false, true),
+                ("c", false, false, true),
+                ("key", true, false, false),
+                ("xs", true, false, true),
+                ("cb", true, false, true),
+                ("g", true, false, false),
+                ("k", true, false, false),
+            ]
+        );
+        assert!(parameters("A get of => A(1)", "of").is_none());
+        assert!(parameters("T of<T extends List<A>>(T x)", "of").is_some());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The Dart walk.
 
-use cgg_core::elements::{EL_NONE, ElDecl, ElType, ElValue};
+use cgg_core::elements::{EL_NONE, ElDecl, ElShorthand, ElType, ElValue};
 use cgg_core::stdlib::element_types::holds;
 use tree_sitter::Node;
 
@@ -28,6 +28,9 @@ fn arrow_head(n: Node<'_>) -> Option<Node<'_>> {
         }
     }
 }
+
+/// Brackets and conditions read around a `.make()`.
+const MAX_SHORTHANDS: u32 = 24;
 
 fn is_async(body: Option<Node>) -> bool {
     body.and_then(|b| b.child(0))
@@ -471,6 +474,92 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// Notes each `.make()` the expression `value` may be, where the value
+    /// `of` is expected.
+    fn dart_expected(&mut self, value: Node<'a>, of: u32, depth: u32) {
+        if of == EL_NONE || depth > MAX_SHORTHANDS {
+            return;
+        }
+        let first = self.src.get(value.start_byte());
+        match value.kind() {
+            "parenthesized_expression" | "if_null_expression" => {
+                for k in kids(value) {
+                    self.dart_expected(k, of, depth + 1);
+                }
+            }
+            "conditional_expression" => {
+                for f in ["consequence", "alternative"] {
+                    if let Some(k) = value.child_by_field_name(f) {
+                        self.dart_expected(k, of, depth + 1);
+                    }
+                }
+            }
+            "list_literal" | "set_or_map_literal" => {
+                let items = kids(value);
+                if items.iter().any(|k| k.kind() == "type_arguments") {
+                    return;
+                }
+                for k in items {
+                    let value = match k.kind() {
+                        "pair" => k.child_by_field_name("value"),
+                        _ => Some(k),
+                    };
+                    let Some(v) = value.filter(|v| self.may_be_shorthand(*v)) else {
+                        continue;
+                    };
+                    let part = match k.kind() {
+                        "pair" => self.push(ElValue::Index(of, false)),
+                        _ => self.push(ElValue::Element(of, false)),
+                    };
+                    self.dart_expected(v, part, depth + 1);
+                }
+            }
+            // The head of `.make().next.go()`, or `const .make(1)`.
+            _ if matches!(first, Some(b'.' | b'c')) => {
+                let mut n = value;
+                let mut called = false;
+                while n.kind() != "static_member_shorthand" {
+                    called = n.kind() == "call_expression";
+                    let next = match n.kind() {
+                        "call_expression" => n.child_by_field_name("function"),
+                        "member_expression" | "null_aware_member_expression" => {
+                            n.child_by_field_name("object")
+                        }
+                        "null_assertion_expression" => n.child_by_field_name("value"),
+                        _ => None,
+                    };
+                    let Some(next) = next else { return };
+                    n = next;
+                }
+                if !called && child(n, "arguments").is_none() {
+                    return;
+                }
+                let name = child(n, "identifier").map_or("new", |k| self.text(k));
+                self.out.shorthands.push(ElShorthand {
+                    site_byte: n.start_byte() as u32,
+                    site_line: n.start_position().row as u32 + 1,
+                    name: name.to_string(),
+                    of,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether [`Self::dart_expected`] may find one in `value`.
+    fn may_be_shorthand(&self, value: Node<'a>) -> bool {
+        self.src.get(value.start_byte()) == Some(&b'.')
+            || matches!(
+                value.kind(),
+                "parenthesized_expression"
+                    | "if_null_expression"
+                    | "conditional_expression"
+                    | "list_literal"
+                    | "set_or_map_literal"
+                    | "static_member_shorthand"
+            )
+    }
+
     fn starts_arrow(&self, n: Node<'a>) -> Option<Node<'a>> {
         let first = self.src.get(n.start_byte());
         if !matches!(first, Some(b'(' | b'<')) {
@@ -631,7 +720,13 @@ impl<'a> Walker<'a> {
                 let named = field("constructor").is_some();
                 let ty = field("type").map_or("", |t| self.text(t));
                 if let Some(a) = field("arguments") {
-                    self.dart_arguments(a, EL_NONE);
+                    let mut path = ty.split('<').next().unwrap_or(ty).split('.');
+                    let mut callee = self.name(path.next().unwrap_or("").trim());
+                    let named = field("constructor").map(|c| self.text(c));
+                    for part in path.chain(named) {
+                        callee = self.member(callee, part.trim());
+                    }
+                    self.dart_arguments(a, callee);
                 }
                 // `const Foo.of(1)` may be written as a type's path.
                 let last = ty.split('<').next().unwrap_or(ty);
@@ -656,7 +751,39 @@ impl<'a> Walker<'a> {
                 }
                 self.push(ElValue::Tuple(parts))
             }
+            "assignable_expression" => match field("property") {
+                Some(_) => self.dart_member(n).1,
+                None if field("index").is_some() => {
+                    let on = field("object").map_or(EL_NONE, |o| self.dart_on_child(o));
+                    if let Some(i) = field("index") {
+                        self.dart(i);
+                    }
+                    self.off(on, ElValue::Index(on, false))
+                }
+                None => n.named_child(0).map_or(EL_NONE, |k| self.dart_on_child(k)),
+            },
+            "equality_expression" => {
+                let mut sides = Vec::new();
+                for k in kids(n) {
+                    if let [left] = sides[..]
+                        && self.may_be_shorthand(k)
+                    {
+                        self.dart_expected(k, left, 0);
+                    }
+                    let v = self.dart(k);
+                    sides.push(v);
+                }
+                EL_NONE
+            }
             "assignment_expression" => {
+                if let (Some(left), Some(right)) = (field("left"), field("right"))
+                    && self.may_be_shorthand(right)
+                {
+                    let on = self.dart(left);
+                    self.dart_expected(right, on, 0);
+                    self.dart(right);
+                    return EL_NONE;
+                }
                 let mut v = EL_NONE;
                 for k in kids(n) {
                     self.dart_next(k, &mut v);
@@ -778,6 +905,7 @@ impl<'a> Walker<'a> {
         let mut closure = None;
         let mut first = None;
         let mut last = EL_NONE;
+        let mut place = 0;
         for a in kids(args) {
             if a.kind() == "cascade_section" {
                 self.dart_next(a, &mut last);
@@ -788,6 +916,14 @@ impl<'a> Walker<'a> {
             let Some(value) = parts.find(|k| k.kind() != "label") else {
                 continue;
             };
+            if callee != EL_NONE && self.may_be_shorthand(value) {
+                let label = child(a, "label").filter(|_| named);
+                let label = label.map_or("", |l| self.text(l));
+                let label = label.trim_end_matches(':').trim().to_string();
+                let of = self.push(ElValue::Argument(callee, place, label));
+                self.dart_expected(value, of, 0);
+            }
+            place += u32::from(!named);
             let (is_closure, v) = self.dart_argument(value, callee);
             last = v;
             for k in parts {
@@ -830,6 +966,7 @@ impl<'a> Walker<'a> {
                     values.push(v);
                 }
                 "pair" => {
+                    self.dart_item(k, ty.clone());
                     let mut side =
                         |f| k.child_by_field_name(f).map_or(EL_NONE, |v| self.dart(v));
                     let pair = (side("key"), side("value"));
@@ -849,6 +986,7 @@ impl<'a> Walker<'a> {
                     others = true;
                 }
                 _ => {
+                    self.dart_item(k, ty.clone());
                     last = self.dart(k);
                     values.push(last);
                 }
@@ -869,6 +1007,21 @@ impl<'a> Walker<'a> {
             return EL_NONE;
         }
         self.push(ElValue::List(values, n.kind() != "list_literal"))
+    }
+
+    /// Reads the item `k` of a literal written with its type for `.make()`.
+    fn dart_item(&mut self, k: Node<'a>, ty: Option<ElType>) {
+        let value = match k.kind() {
+            "pair" => k.child_by_field_name("value"),
+            _ => Some(k),
+        };
+        if let Some(ElType::Named(_, args)) = ty
+            && let Some(value) = value.filter(|v| self.may_be_shorthand(*v))
+            && let Some(of) = args.last()
+        {
+            let of = self.of(of.clone());
+            self.dart_expected(value, of, 0);
+        }
     }
 
     // ---- statements ----
@@ -976,7 +1129,16 @@ impl<'a> Walker<'a> {
                     name = Some(self.text(k));
                     // `x = x` reads what is around.
                 }
-                _ => self.dart_next(k, &mut v),
+                _ => {
+                    // `Color c = .make()` is the plugin's own to read.
+                    let list = matches!(k.kind(), "list_literal" | "set_or_map_literal");
+                    if let Some(t) = ty.filter(|_| list) {
+                        let ty = self.ty(self.text(t));
+                        let of = self.of(ty);
+                        self.dart_expected(k, of, 0);
+                    }
+                    self.dart_next(k, &mut v);
+                }
             }
         }
         if let Some(first) = name {

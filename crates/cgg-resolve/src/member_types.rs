@@ -539,7 +539,7 @@ pub fn settle_type_members(
         [Vec<Option<String>>; 3],
         Vec<(usize, String)>,
         Vec<cgg_core::ScopedType>,
-        Vec<(usize, Receiver)>,
+        (Vec<(usize, Receiver)>, Vec<RefRecord>),
     );
     let edits: Vec<(usize, Edits)> = {
         let members = Members::build(graph, facts, aliases);
@@ -697,7 +697,7 @@ pub fn settle_type_members(
             None => false,
         });
     }
-    for (i, ([locals, fields, modules], receivers, promoted, taken)) in edits {
+    for (i, ([locals, fields, modules], receivers, promoted, (taken, made))) in edits {
         let f = &mut facts[i];
         f.promotions = Vec::new();
         f.scoped_types.extend(promoted);
@@ -717,6 +717,7 @@ pub fn settle_type_members(
                 }
             }
         }
+        f.references.extend(made);
         f.elements = None;
     }
 }

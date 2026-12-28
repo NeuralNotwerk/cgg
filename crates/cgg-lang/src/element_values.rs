@@ -18,6 +18,7 @@ mod swift;
 mod types;
 
 pub(crate) use types::parse;
+pub use types::{Parameter, parameters};
 
 /// Elements recorded of one literal.
 const MAX_ELEMENTS: usize = 16;
@@ -71,7 +72,8 @@ fn operands(v: &mut ElValue, mut f: impl FnMut(&mut u32)) {
         | ElValue::Applied(a, ..)
         | ElValue::Unwrap(a)
         | ElValue::Spread(a)
-        | ElValue::Param(a, ..) => f(a),
+        | ElValue::Param(a, ..)
+        | ElValue::Argument(a, ..) => f(a),
         ElValue::Either(a, b) | ElValue::Dict(a, b) => {
             f(a);
             f(b);
@@ -128,6 +130,9 @@ impl<'a> Walker<'a> {
         for s in &self.out.sites {
             used[s.on as usize] = true;
         }
+        for s in &self.out.shorthands {
+            used[s.of as usize] = true;
+        }
         for i in (0..used.len()).rev() {
             if !used[i] {
                 continue;
@@ -170,8 +175,12 @@ impl<'a> Walker<'a> {
         for s in &mut self.out.sites {
             moved(&mut s.on);
         }
+        for s in &mut self.out.shorthands {
+            moved(&mut s.of);
+        }
         let o = &self.out;
         let empty = o.sites.is_empty()
+            && o.shorthands.is_empty()
             && o.decls.is_empty()
             && o.aliases.is_empty()
             && o.applications.is_empty()

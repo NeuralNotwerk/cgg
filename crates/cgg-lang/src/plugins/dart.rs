@@ -963,9 +963,9 @@ impl<'a> DartWalker<'a> {
         }
         let mut c = n.walk();
         let kids: Vec<Node> = n.named_children(&mut c).collect();
-        let Some(name) = kids.iter().rfind(|k| k.kind() == "identifier") else {
-            return;
-        };
+        // `.new` holds no identifier.
+        let name = kids.iter().rfind(|k| k.kind() == "identifier");
+        let name = name.map_or("new", |k| self.text(*k)).to_string();
         // `const .of(1)` holds its arguments.
         if !called && !kids.iter().any(|k| k.kind() == "arguments") {
             return;
@@ -978,9 +978,9 @@ impl<'a> DartWalker<'a> {
         let Some(ty) = super::field_type("dart", ty, &[]) else {
             return;
         };
-        let (receiver, name) = match self.text(*name) {
+        let (receiver, name) = match name.as_str() {
             "new" => unnamed_constructor(&ty),
-            name => (ty, name.to_string()),
+            _ => (ty, name),
         };
         self.facts.references.push(RefRecord {
             name,

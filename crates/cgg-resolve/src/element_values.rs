@@ -9,13 +9,15 @@
 //! the value unknown, and the call as it was written.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
-use cgg_core::FileFacts;
 use cgg_core::elements::{EL_NONE, ElDecl, ElFacts, ElType, ElValue};
 use cgg_core::ids::FileId;
 use cgg_core::stdlib::element_types::{
     Gives, Holds, dart_property, extended_as, gives, holds, swift_takes_two, takes,
 };
+use cgg_core::{DefRecord, FileFacts, RefRecord};
+use cgg_lang::element_values::parameters;
 
 use crate::member_types::{Extensions, Members, last_segment};
 use crate::swift_values::OutsideValues;
@@ -107,6 +109,10 @@ pub(crate) struct Elements<'a> {
     swift: Lang<'a>,
     members: &'a Members<'a>,
     outside: OutsideValues<'a>,
+    facts: &'a [FileFacts],
+    /// The functions of the Dart files by their full names, once a call is
+    /// read by what it takes.
+    functions: OnceLock<HashMap<&'a str, Vec<(FileId, &'a DefRecord)>>>,
 }
 
 /// The file a type is written in, and the declaration around it.
@@ -124,6 +130,8 @@ impl<'a> Elements<'a> {
             swift: Lang::default(),
             members,
             outside: OutsideValues::build(facts, members),
+            facts,
+            functions: OnceLock::new(),
         };
         for f in facts {
             let Some(e) = &f.elements else { continue };
@@ -242,7 +250,7 @@ impl<'a> Elements<'a> {
         }
     }
 
-    fn dart_type(&self, file: FileId, written: &'a str) -> (&'a str, Found<'a>) {
+    fn dart_type<'n>(&self, file: FileId, written: &'n str) -> (&'n str, Found<'a>) {
         let lib = &self.members.lib;
         let name = last_segment(written);
         let types = &self.dart;
@@ -720,17 +728,209 @@ impl<'a> Elements<'a> {
         takes(lang, kind, name, at).map_or(Ty::Unknown, of)
     }
 
+    // ---- what a Dart function takes ----
+
+    fn functions(&self) -> &HashMap<&'a str, Vec<(FileId, &'a DefRecord)>> {
+        self.functions.get_or_init(|| {
+            let mut out: HashMap<&str, Vec<(FileId, &DefRecord)>> = HashMap::new();
+            for f in self.facts.iter().filter(|f| f.language == "dart") {
+                for d in f.definitions.iter().filter(|d| !d.is_nested_fn()) {
+                    out.entry(&d.qualified_name).or_default().push((f.file, d));
+                }
+            }
+            out
+        })
+    }
+
+    /// What the callee `values[callee]` takes at `place`, or as `label`.
+    fn argument(
+        &self,
+        f: &'a FileFacts,
+        e: &'a ElFacts,
+        out: &[Ty<'a>],
+        callee: u32,
+        (place, label): (u32, &str),
+    ) -> Ty<'a> {
+        let place = (place, label);
+        match e.values.get(callee as usize) {
+            Some(ElValue::Applied(on, ..)) => self.argument(f, e, out, *on, place),
+            Some(ElValue::Name(name, decl)) => {
+                if let Some(d) = e.decls.get(*decl as usize) {
+                    let args = vec![Ty::Unknown; d.params.len()];
+                    let this = Ty::Tree(d.name.clone(), args);
+                    if let Some(ty) = self.method_takes(&this, name, place, 0) {
+                        return ty;
+                    }
+                }
+                let all = self.functions().get(name.as_str());
+                let files: Vec<FileId> =
+                    all.into_iter().flatten().map(|(f, _)| *f).collect();
+                let lib = &self.members.lib;
+                if let Some(seen) = lib.dart_declaring(f.file, None, name, &files) {
+                    let all = all.into_iter().flatten().filter(|(f, _)| seen.contains(f));
+                    return self.takes(all, &[], None, place).unwrap_or(Ty::Unknown);
+                }
+                match &out[callee as usize] {
+                    Ty::Static(t) => self.builds_with(t, None, place),
+                    _ => Ty::Unknown,
+                }
+            }
+            Some(ElValue::Member(on, name)) => match &out[*on as usize] {
+                Ty::Static(t) => self.builds_with(t, Some(name), place),
+                Ty::Std(Holds::Elements, _, args)
+                    if place.0 == 0
+                        && matches!(
+                            name.as_str(),
+                            "add" | "contains" | "remove" | "indexOf"
+                        ) =>
+                {
+                    args[0].clone()
+                }
+                on => self.method_takes(on, name, place, 0).unwrap_or(Ty::Unknown),
+            },
+            _ => Ty::Unknown,
+        }
+    }
+
+    /// The same of `ty(…)` or `ty.name(…)`.
+    fn builds_with(&self, ty: &Ty<'a>, name: Option<&str>, place: (u32, &str)) -> Ty<'a> {
+        let Ty::Tree(class, _) = ty else {
+            return Ty::Unknown;
+        };
+        let full = format!("{class}::{}", name.unwrap_or(class));
+        let all = self.functions().get(full.as_str());
+        let all = all.into_iter().flatten();
+        self.takes(all, self.params_of(class), Some(ty), place)
+            .unwrap_or(Ty::Unknown)
+    }
+
+    /// The same of the method `name` of a value of `on`; `None` where it has
+    /// none.
+    fn method_takes(
+        &self,
+        on: &Ty<'a>,
+        name: &str,
+        place: (u32, &str),
+        n: u8,
+    ) -> Option<Ty<'a>> {
+        let Ty::Tree(class, args) = on else {
+            return None;
+        };
+        if n > MAX_STEPS {
+            return Some(Ty::Unknown);
+        }
+        let all = self.functions().get(format!("{class}::{name}").as_str());
+        let all = all.into_iter().flatten();
+        self.takes(all, self.params_of(class), Some(on), place)
+            .or_else(|| {
+                let bases = self.bases("dart", class, args, n);
+                let mut bases = bases.iter();
+                bases.find_map(|b| self.method_takes(b, name, place, n + 1))
+            })
+    }
+
+    fn params_of(&self, class: &str) -> &'a [(String, ElType)] {
+        let decls = self.dart.decls.get(class).map(Vec::as_slice);
+        match decls {
+            Some([(_, d), ..]) => &d.params,
+            _ => &[],
+        }
+    }
+
+    /// What the functions `all`, members of a value `on`, agree they take at
+    /// `place`; `None` for no function.
+    fn takes<'d>(
+        &self,
+        all: impl Iterator<Item = &'d (FileId, &'a DefRecord)>,
+        params: &'a [(String, ElType)],
+        on: Option<&Ty<'a>>,
+        (place, label): (u32, &str),
+    ) -> Option<Ty<'a>>
+    where
+        'a: 'd,
+    {
+        let mut found = None;
+        for (file, d) in all {
+            let read = parameters(&d.signature_hint, &d.simple_name);
+            let param = read.and_then(|all| {
+                let mut same = all.into_iter().filter(|p| p.named != label.is_empty());
+                match label {
+                    "" => same.nth(place as usize),
+                    _ => same.find(|p| p.name == label),
+                }
+            });
+            let ty = match (param, on) {
+                (Some(p), Some(on @ Ty::Tree(class, args))) if p.field => self
+                    .declared("dart", class, args, on, &p.name)
+                    .unwrap_or(Ty::Unknown),
+                (Some(p), on) => self.written(*file, &p.ty, params, on),
+                (None, _) => Ty::Unknown,
+            };
+            match &found {
+                None => found = Some(ty),
+                Some(was) if *was == ty => {}
+                Some(_) => return Some(Ty::Unknown),
+            }
+        }
+        found
+    }
+
+    /// The type `ty` a signature of `file` writes, in a class with the type
+    /// parameters `params`, of whose value `on` it is asked.
+    fn written(
+        &self,
+        file: FileId,
+        ty: &ElType,
+        params: &[(String, ElType)],
+        on: Option<&Ty<'a>>,
+    ) -> Ty<'a> {
+        let ElType::Named(written, args) = ty else {
+            return Ty::Unknown;
+        };
+        if let Some(at) = params.iter().position(|(p, _)| p == written) {
+            return match on {
+                Some(Ty::Tree(_, args)) => args.get(at).cloned().unwrap_or(Ty::Unknown),
+                _ => Ty::Unknown,
+            };
+        }
+        let mut args = args.iter().map(|a| self.written(file, a, params, on));
+        match self.dart_type(file, written) {
+            (name, Found::Tree) => Ty::Tree(name.to_string(), args.collect()),
+            (_, Found::Alias((file, _, ty))) => {
+                let at = Place {
+                    file,
+                    lang: "dart",
+                    within: "",
+                };
+                self.read(at, ty, &vec![], 1)
+            }
+            (name, Found::Outside) => {
+                match (holds("dart", name), args.next(), args.next()) {
+                    (Some((Holds::Elements, _)), Some(of), None) => {
+                        kept(Ty::Std(Holds::Elements, "List", vec![of]))
+                    }
+                    (Some((Holds::Pairs, _)), Some(k), Some(v)) => {
+                        kept(Ty::Std(Holds::Pairs, "Map", vec![k, v]))
+                    }
+                    _ => Ty::Unknown,
+                }
+            }
+            (_, Found::Unclear) => Ty::Unknown,
+        }
+    }
+
     // ---- the values of a file ----
 
     /// What each call of `f` on a value out of a collection is made on, by
-    /// its place among the references.
+    /// its place among the references, and the calls written `.make()`.
     pub(crate) fn receivers(
         &self,
         f: &'a FileFacts,
         extensions: &Extensions,
-    ) -> Vec<(usize, Receiver)> {
-        let Some(e) = f.elements.as_deref().filter(|e| !e.sites.is_empty()) else {
-            return Vec::new();
+    ) -> (Vec<(usize, Receiver)>, Vec<RefRecord>) {
+        let some = |e: &&ElFacts| !e.sites.is_empty() || !e.shorthands.is_empty();
+        let Some(e) = f.elements.as_deref().filter(some) else {
+            return Default::default();
         };
         let lang = if f.language == "dart" {
             "dart"
@@ -764,7 +964,28 @@ impl<'a> Elements<'a> {
             };
             out.extend(receiver.map(|r| (j, r)));
         }
-        out
+        let made = e.shorthands.iter().filter_map(|s| {
+            let Ty::Tree(class, _) = &values[s.of as usize] else {
+                return None;
+            };
+            let class = last_segment(class);
+            let known = s.name == "new"
+                || self.members.constructors(class, &s.name)
+                || self.members.member("dart", class, &s.name).is_some();
+            let (name, receiver) = match s.name.as_str() {
+                "new" => (class, ""),
+                name => (name, class),
+            };
+            known.then(|| RefRecord {
+                name: name.to_string(),
+                receiver_hint: receiver.to_string(),
+                typed_receiver: !receiver.is_empty(),
+                site_line: s.site_line,
+                site_byte: s.site_byte,
+                ..RefRecord::default()
+            })
+        });
+        (out, made.collect())
     }
 
     fn dart_receiver(
@@ -979,6 +1200,9 @@ impl<'a> Elements<'a> {
                 ElValue::Tuple(parts) => {
                     let parts = parts.iter().map(|(l, v)| (l.clone(), get(*v)));
                     kept(Ty::Tuple(parts.collect()))
+                }
+                ElValue::Argument(callee, place, label) => {
+                    self.argument(f, e, &out, *callee, (*place, label))
                 }
                 ElValue::Param(callee, at, n) => {
                     self.parameter(lang, raw(*callee), *at, *n)

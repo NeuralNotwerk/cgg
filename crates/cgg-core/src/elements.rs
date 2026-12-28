@@ -61,6 +61,19 @@ pub enum ElValue {
     /// A closure's parameter: the callee the closure is handed to, its
     /// place, and how many there are.
     Param(u32, u32, u32),
+    /// What a callee takes at a place, or under a name when that is not
+    /// empty.
+    Argument(u32, u32, String),
+}
+
+/// Dart's `.name(…)`, written where the value `of` is expected: a member of
+/// that value's type.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ElShorthand {
+    pub site_byte: u32,
+    pub site_line: u32,
+    pub name: String,
+    pub of: u32,
 }
 
 /// `v.name()`, `v` being the value `on`.
@@ -92,6 +105,7 @@ pub struct ElFacts {
     /// Each value stands after those it is read off.
     pub values: Vec<ElValue>,
     pub sites: Vec<ElSite>,
+    pub shorthands: Vec<ElShorthand>,
     pub decls: Vec<ElDecl>,
     /// `typedef As = List<A>;`: name (in Swift its path), parameters, type.
     pub aliases: Vec<(String, Vec<String>, ElType)>,

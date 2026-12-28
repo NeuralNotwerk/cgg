@@ -51,7 +51,11 @@ pub(crate) fn settle(graph: &Graph, facts: &mut [FileFacts]) {
     for (i, renames) in found {
         let f = &mut facts[i];
         // The name leads to a class whatever the file imports.
-        for class in renames.classes.values().chain(renames.constructors.values()) {
+        for class in renames
+            .classes
+            .values()
+            .chain(renames.constructors.values())
+        {
             if let Err(at) = f.written_types.binary_search(class) {
                 f.written_types.insert(at, class.clone());
             }
