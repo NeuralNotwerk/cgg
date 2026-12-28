@@ -1,5 +1,6 @@
 //! Swift plugin — callable extraction.
 
+use super::swift_spans::{self, Braces};
 use crate::LanguagePlugin;
 use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::FileId};
 use std::collections::HashSet;
@@ -37,6 +38,9 @@ impl LanguagePlugin for SwiftPlugin {
     }
     fn extensions(&self) -> &'static [&'static str] {
         &[".swift"]
+    }
+    fn parse_source(&self, _path: &Path, source: &[u8]) -> Option<Vec<u8>> {
+        joined_raw_identifiers(source)
     }
     fn signals(&self) -> crate::PluginSignals {
         crate::PluginSignals {
@@ -78,13 +82,64 @@ impl LanguagePlugin for SwiftPlugin {
             scope: Vec::new(),
             bases: Vec::new(),
             open_types: HashSet::new(),
+            braces: Braces::default(),
+            seen: HashSet::new(),
+            lost: Vec::new(),
         };
+        if tree.root_node().has_error() {
+            let src = std::str::from_utf8(source).unwrap_or("");
+            w.braces = swift_spans::braces(src);
+        }
         w.walk(tree.root_node());
+        w.record_lost_types(tree.root_node());
         if path.file_name().is_some_and(|n| n == "Package.swift") {
             record_targets(tree.root_node(), source, &mut facts);
         }
         facts
     }
+}
+
+/// ``func `adds two numbers`()``: the spaces in a raw identifier the file
+/// declares, which the grammar takes for its end, as `_`.
+fn joined_raw_identifiers(source: &[u8]) -> Option<Vec<u8>> {
+    let mut spaced: Vec<(usize, usize)> = Vec::new();
+    let mut declared: HashSet<&[u8]> = HashSet::new();
+    let mut at = 0;
+    while let Some(open) = source[at..].iter().position(|b| *b == b'`') {
+        let open = at + open;
+        let inner = source[open + 1..]
+            .iter()
+            .take_while(|b| !matches!(b, b'`' | b'\n' | b'"' | b'\\'));
+        let close = open + 1 + inner.count();
+        if source.get(close) != Some(&b'`') {
+            at = close;
+            continue;
+        }
+        at = close + 1;
+        let name = &source[open..at];
+        if !name.contains(&b' ') {
+            continue;
+        }
+        spaced.push((open, at));
+        let before = source[..open].trim_ascii_end();
+        let declares = ["func", "struct", "enum", "class", "case", "let", "var"];
+        if before.len() < open && declares.iter().any(|k| before.ends_with(k.as_bytes()))
+        {
+            declared.insert(name);
+        }
+    }
+    if declared.is_empty() {
+        return None;
+    }
+    let mut out = source.to_vec();
+    for (open, close) in spaced {
+        if declared.contains(&source[open..close]) {
+            for b in out[open..close].iter_mut().filter(|b| **b == b' ') {
+                *b = b'_';
+            }
+        }
+    }
+    Some(out)
 }
 
 /// The targets a package manifest declares: each `.target(name: "Core",
@@ -159,6 +214,12 @@ struct SwiftWalker<'a> {
     bases: Vec<Vec<String>>,
     /// The names recorded as [`OPEN_TYPE_KIND`].
     open_types: HashSet<&'a str>,
+    /// The file's braces, where it has a syntax error.
+    braces: Braces,
+    /// Where the names of the types the grammar read are.
+    seen: HashSet<usize>,
+    /// The definitions of [`SwiftWalker::walk_lost_member`].
+    lost: Vec<usize>,
 }
 
 impl<'a> SwiftWalker<'a> {
@@ -192,30 +253,142 @@ impl<'a> SwiftWalker<'a> {
             .named_children(&mut c)
             .filter(|n| n.kind() == "property_declaration")
         {
-            let mut pc = prop.walk();
-            let ty = match prop
-                .named_children(&mut pc)
-                .find(|n| n.kind() == "type_annotation")
-            {
-                Some(a) => a
-                    .child_by_field_name("name")
-                    .and_then(|t| super::field_type("swift", self.text(t), &params)),
-                // `let z = Zz()` names its type by its value.
-                None => prop
-                    .child_by_field_name("value")
-                    .and_then(|v| swift_value_type(v, self.source))
-                    .filter(|t| t.starts_with(char::is_uppercase)),
-            };
-            let Some(ty) = ty else { continue };
-            let mut nc = prop.walk();
-            for pat in prop.children_by_field_name("name", &mut nc) {
-                if let Some(id) = pat.child_by_field_name("bound_identifier") {
-                    fields.push((self.text(id).to_string(), ty.clone()));
-                }
-            }
+            self.property_fields(prop, &params, &mut fields);
         }
         let owner = self.scope.join(".");
         super::record_member_fields(self.facts, first_def, &owner, ".", "self.", &fields);
+    }
+
+    /// The properties `prop` declares, each with its type.
+    fn property_fields(
+        &self,
+        prop: Node,
+        params: &[String],
+        fields: &mut Vec<(String, String)>,
+    ) {
+        let mut pc = prop.walk();
+        let ty = match prop
+            .named_children(&mut pc)
+            .find(|n| n.kind() == "type_annotation")
+        {
+            Some(a) => a
+                .child_by_field_name("name")
+                .and_then(|t| super::field_type("swift", self.text(t), params)),
+            // `let z = Zz()` names its type by its value.
+            None => prop
+                .child_by_field_name("value")
+                .and_then(|v| swift_value_type(v, self.source))
+                .filter(|t| t.starts_with(char::is_uppercase)),
+        };
+        let Some(ty) = ty else { return };
+        let mut nc = prop.walk();
+        for pat in prop.children_by_field_name("name", &mut nc) {
+            if let Some(id) = pat.child_by_field_name("bound_identifier") {
+                fields.push((self.text(id).to_string(), ty.clone()));
+            }
+        }
+    }
+
+    /// Walks a declaration the grammar left outside the types it is in
+    /// ([`swift_spans`]) as their member. `false` for any other node.
+    fn walk_lost_member(&mut self, node: Node) -> bool {
+        if !matches!(
+            node.kind(),
+            "class_declaration"
+                | "protocol_declaration"
+                | "function_declaration"
+                | "init_declaration"
+        ) {
+            return false;
+        }
+        let (mut around, member) = self.braces.around(node.start_byte());
+        if !member || around.len() <= self.scope.len() {
+            return false;
+        }
+        around.reverse();
+        let around: Vec<_> = around.iter().map(|t| &self.braces.types[*t]).collect();
+        let path: Vec<String> = around.iter().map(|t| t.name.clone()).collect();
+        if !path.starts_with(&self.scope) {
+            return false;
+        }
+        let bases = around.iter().map(|t| t.bases.clone()).collect();
+        let scope = std::mem::replace(&mut self.scope, path);
+        let bases = std::mem::replace(&mut self.bases, bases);
+        let first_def = self.facts.definitions.len();
+        self.walk(node);
+        self.lost.extend(first_def..self.facts.definitions.len());
+        (self.scope, self.bases) = (scope, bases);
+        true
+    }
+
+    /// The types the grammar read none of, and the typed properties of
+    /// those it lost a member of, for that member.
+    fn record_lost_types(&mut self, root: Node) {
+        if self.lost.is_empty() {
+            return;
+        }
+        let braces = std::mem::take(&mut self.braces);
+        let owner = |t: &swift_spans::TypeSpan| {
+            let mut path = vec![t.name.as_str()];
+            let outer = braces.around(t.open).0;
+            path.extend(outer.iter().map(|t| braces.types[*t].name.as_str()));
+            path.reverse();
+            path.join(".")
+        };
+        let owners: Vec<String> = braces.types.iter().map(owner).collect();
+        // The typed properties of each type, and whether the grammar lost
+        // them too.
+        let mut fields: Vec<[Vec<(String, String)>; 2]> = Vec::new();
+        fields.resize_with(owners.len(), Default::default);
+        let mut stack = vec![(root, true)];
+        while let Some((n, lost)) = stack.pop() {
+            match n.kind() {
+                "property_declaration" => {
+                    if let (types, true) = braces.around(n.start_byte()) {
+                        let into = &mut fields[types[0]][usize::from(lost)];
+                        self.property_fields(n, &[], into);
+                    }
+                }
+                kind @ ("source_file" | "ERROR" | "class_declaration" | "class_body") => {
+                    let mut c = n.walk();
+                    let lost = matches!(kind, "source_file" | "ERROR");
+                    stack.extend(n.named_children(&mut c).map(|c| (c, lost)));
+                }
+                _ => {}
+            }
+        }
+        let lost: HashSet<&str> = self
+            .lost
+            .iter()
+            .filter_map(|d| self.facts.definitions[*d].qualified_name.rsplit_once('.'))
+            .map(|(owner, _)| owner)
+            .collect();
+        let of_lost: Vec<bool> =
+            owners.iter().map(|o| lost.contains(o.as_str())).collect();
+        for (i, owner) in owners.iter().enumerate() {
+            let t = &braces.types[i];
+            if !self.seen.contains(&t.name_byte) {
+                let line = self.source[..t.name_byte].iter().filter(|b| **b == b'\n');
+                let site_line = line.count() as u32 + 1;
+                for (kind, detail) in [
+                    (super::CLASS_BASES_KIND, t.bases.join("\n")),
+                    (TYPE_KIND, t.keyword.clone()),
+                ] {
+                    self.facts.view_refs.push(cgg_core::ViewRef {
+                        kind: kind.into(),
+                        name: owner.clone(),
+                        site_line,
+                        site_byte: t.name_byte as u32,
+                        detail,
+                    });
+                }
+            }
+            if of_lost[i] {
+                let [read, lost] = &fields[i];
+                super::record_member_fields(self.facts, 0, owner, ".", "self.", lost);
+                super::record_method_fields(self.facts, 0, owner, ".", "self.", read);
+            }
+        }
     }
 
     /// `@main struct App`, `@Suite struct S`: the attributes of a type,
@@ -256,6 +429,9 @@ impl<'a> SwiftWalker<'a> {
         if self.ctx.reference_sites {
             self.capture_value_positions(node);
         }
+        if !self.braces.types.is_empty() && self.walk_lost_member(node) {
+            return;
+        }
         match node.kind() {
             "class_declaration"
             | "struct_declaration"
@@ -269,6 +445,9 @@ impl<'a> SwiftWalker<'a> {
                 // By its full path (`Outer.Inner`), as its members' owner
                 // is written, so an `extension Outer.Inner` meets it.
                 if !name.is_empty() {
+                    if let Some(n) = node.child_by_field_name("name") {
+                        self.seen.insert(n.start_byte());
+                    }
                     let full = self.qn(&name);
                     super::record_class_bases(self.facts, node, &full, &bases);
                     crate::member_values::record(
@@ -382,6 +561,17 @@ impl<'a> SwiftWalker<'a> {
             _ => {}
         }
         self.walk_children(node);
+    }
+
+    /// The type of the literal a method that is not the standard library's
+    /// is called on.
+    fn literal(&self, on: &crate::receiver::Peeled, callee: Node) -> Option<String> {
+        let ty = literal_type(on.node)?;
+        let suffix = callee.child_by_kind("navigation_suffix")?;
+        let name = self.text(suffix.child_by_kind("simple_identifier")?);
+        let known =
+            cgg_core::stdlib::stdlib_names("swift").is_some_and(|std| std.contains(name));
+        (!known).then(|| ty.to_string())
     }
 
     fn record_open_type(&mut self, node: Node) {
@@ -805,8 +995,7 @@ impl<'a> SwiftWalker<'a> {
                     .child_by_field_name("target")
                     .map(|n| {
                         let p = crate::receiver::peel("swift", n, self.source);
-                        let literal = literal_type(p.node);
-                        match p.type_name().or(literal.map(str::to_string)) {
+                        match p.type_name().or_else(|| self.literal(&p, callee)) {
                             Some(t) => {
                                 typed_receiver = true;
                                 t

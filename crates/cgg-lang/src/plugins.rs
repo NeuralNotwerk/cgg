@@ -96,6 +96,7 @@ pub mod starlark;
 mod starlark_names;
 pub mod structured;
 pub mod swift;
+mod swift_spans;
 mod ts_namespaces;
 pub mod typescript;
 pub mod verilog;
