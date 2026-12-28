@@ -2181,6 +2181,10 @@ pub struct FileFacts {
     /// C#: what the file declares, and the values it calls methods on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub csharp: Option<Box<crate::csharp::CsFacts>>,
+    /// TypeScript: the types the file declares, and the values it calls
+    /// methods on. In-memory only.
+    #[serde(skip)]
+    pub typescript: Option<Box<crate::typescript::TsFacts>>,
     /// In-tree classes the file imports under another name, as (name,
     /// class path), sorted: Kotlin and Groovy `import a.b.Foo as Bar`. Set
     /// by the resolver, which knows what the tree declares.
@@ -4085,6 +4089,7 @@ impl FileFacts {
             value_copies: Vec::new(),
             go: None,
             csharp: None,
+            typescript: None,
             renamed_classes: Vec::new(),
             operator_uses: Vec::new(),
             kotlin: None,

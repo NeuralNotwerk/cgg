@@ -92,6 +92,10 @@ impl LanguagePlugin for TypeScriptPlugin {
         super::ts_namespaces::hiding(tree.root_node(), source, &mut out);
         super::ts_namespaces::keep_own_value_reads(&mut out);
         super::vuex::collect(tree.root_node(), source, &mut out);
+        // A minified file writes no types.
+        if crate::longest_line_bytes(source) <= crate::MINIFIED_LINE_BYTES {
+            out.typescript = crate::ts_values::collect(tree, source).map(Box::new);
+        }
         built.extend(super::js_fields::built_by_functions(
             tree.root_node(),
             source,

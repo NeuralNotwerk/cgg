@@ -1744,6 +1744,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         let _s = cgg_core::profile::span("resolve::cs-values");
         cgg_resolve::cs_values::settle(&mut all_facts);
     }
+    {
+        let _s = cgg_core::profile::span("resolve::ts-values");
+        cgg_resolve::ts_values::settle(&graph, &mut all_facts);
+    }
     cgg_resolve::type_hints::settle_implicit_receivers(&mut all_facts);
     cgg_resolve::apex_types::confirm(&mut all_facts);
     cgg_resolve::java_types::confirm(&mut all_facts);

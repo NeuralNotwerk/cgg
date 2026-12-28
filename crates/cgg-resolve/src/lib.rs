@@ -84,6 +84,8 @@ pub mod stack_graphs_resolver;
 pub mod starlark_names;
 pub mod swift_modules;
 pub mod ts_namespaces;
+mod js_statics;
+pub mod ts_values;
 pub mod type_hints;
 pub mod unreachable;
 pub mod value_refs;

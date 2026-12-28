@@ -21,6 +21,7 @@ pub mod apex;
 pub mod audit;
 pub mod cpu;
 pub mod csharp;
+pub mod typescript;
 pub mod deadcode;
 pub mod external;
 pub mod externals;

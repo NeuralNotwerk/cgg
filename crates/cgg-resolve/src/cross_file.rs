@@ -6148,8 +6148,12 @@ pub fn resolve(
                     } else {
                         lang.as_str()
                     };
-                    // An overload the declared types selected stands.
-                    let selected = matches!(lang.as_str(), "apex" | "java")
+                    // An overload the declared types selected stands, and a
+                    // JS/TS method told from the static one of its name.
+                    let selected = matches!(
+                        lang.as_str(),
+                        "apex" | "java" | "javascript" | "typescript"
+                    )
                         && facts.ns_calls.contains_key(&ri);
                     let cids = if !selected
                         && (r.arity.is_some()
