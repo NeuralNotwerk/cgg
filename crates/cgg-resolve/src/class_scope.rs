@@ -478,6 +478,8 @@ pub(crate) struct QualifiedHierarchy {
     /// Java/C#: (file, def start) -> the resolved bases a method record
     /// carries beyond its class's (a Java anonymous class body's).
     method_bases: HashMap<(FileId, u32), Vec<String>>,
+    /// The methods of anonymous class bodies.
+    anonymous: HashSet<(FileId, u32)>,
     #[allow(clippy::type_complexity)]
     memo: RefCell<HashMap<String, HashMap<String, Rc<Vec<String>>>>>,
 }
@@ -1288,7 +1290,14 @@ impl Ctx<'_> {
                 self.fallback(&names.language, clean)
             }
         };
-        out.retain(|k| k != owner);
+        // A class is not its own base, but an anonymous class body may
+        // extend the class it stands in (`interface F { F X = new F() {…}; }`,
+        // the body of an enum constant).
+        let anonymous =
+            !strict_java && matches!(names.language.as_str(), "java" | "apex");
+        if !anonymous {
+            out.retain(|k| k != owner);
+        }
         out
     }
 
@@ -2378,12 +2387,19 @@ impl Read {
 }
 
 impl QualifiedHierarchy {
+    /// Whether the definition at `start` is a method of an anonymous class
+    /// body (Java's).
+    pub(crate) fn in_anonymous_class(&self, file: FileId, start: u32) -> bool {
+        self.anonymous.contains(&(file, start))
+    }
+
     pub(crate) fn build(facts: &[FileFacts]) -> Self {
         let read = Read::of(facts, None);
         QualifiedHierarchy {
             langs: read.langs,
             def_keys: read.def_keys,
             method_bases: read.method_bases,
+            anonymous: read.anonymous,
             memo: RefCell::default(),
         }
     }

@@ -2065,6 +2065,19 @@ fn outside_contract_members(
         })
         .collect();
     let hierarchy = crate::dispatch::ClassHierarchy::build_scoped(graph, facts);
+    // What a method record itself names as its class's bases, where the class
+    // records are exact: an anonymous class's (`new Base<T>() {…}`), which the
+    // class around it does not have.
+    let own_bases: HashMap<(FileId, u32), &[String]> = facts
+        .iter()
+        .filter(|f| {
+            langs.contains(f.language.as_str())
+                && crate::dispatch::CLASS_RECORDS_ARE_EXACT.contains(&f.language.as_str())
+        })
+        .flat_map(|f| f.definitions.iter().map(move |d| (f.file, d)))
+        .filter(|(_, d)| !d.base_types.is_empty())
+        .map(|(file, d)| ((file, d.start_byte), d.base_types.as_slice()))
+        .collect();
     for (id, node) in &graph.callables {
         let lang = node.language.as_str();
         if node.synthetic || !langs.contains(lang) {
@@ -2074,7 +2087,17 @@ fn outside_contract_members(
             continue;
         };
         let name = node.simple_name.as_str();
-        let ancestors = hierarchy.ancestors(lang, owner);
+        let mut ancestors: Vec<String> = Vec::new();
+        for b in own_bases
+            .get(&(node.file, node.start_byte))
+            .copied()
+            .unwrap_or_default()
+        {
+            let b = crate::dispatch::type_stem(b);
+            ancestors.push(b.to_string());
+            ancestors.extend(hierarchy.ancestors(lang, b).iter().cloned());
+        }
+        ancestors.extend(hierarchy.ancestors(lang, owner).iter().cloned());
         let mut contract: Option<&str> = None;
         for a in ancestors.iter() {
             if hierarchy.declares(lang, a) {

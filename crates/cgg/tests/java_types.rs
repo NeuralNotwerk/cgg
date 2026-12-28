@@ -702,3 +702,58 @@ class U {
     got.sort_unstable();
     assert_eq!(got, ["Map.Entry.getKey", "Optional.isPresent"]);
 }
+
+#[test]
+fn bodies_of_anonymous_classes_and_enum_constants_are_live() {
+    // Each body overrides a member of the class it stands in, or one of an
+    // outside type (`Iterator`), and is called through that member.
+    let src = "package p;
+import java.util.Iterator;
+interface Filter {
+  Filter X = new Filter() {
+    public int check(int a) { return one(a); }
+  };
+  static int one(int a) { return a; }
+  int check(int a);
+}
+enum Api {
+  RED { @Override int parse() { return two(); } };
+  static int two() { return 2; }
+  abstract int parse();
+}
+abstract class Base<T> implements Iterator<T> {
+  T step() { return null; }
+  public boolean hasNext() { return false; }
+}
+class Main {
+  static Iterator<String> it() {
+    return new Base<String>() {
+      public String next() { return step(); }
+      void nobody() {}
+    };
+  }
+  public static void main(String[] a) {
+    Filter.X.check(1);
+    Api.valueOf(a[0]).parse();
+    for (Iterator<String> i = it(); i.hasNext();) i.next();
+  }
+}
+";
+    let tmp = TempDir::new().unwrap();
+    fs::write(tmp.path().join("Main.java"), src).unwrap();
+    let out = Command::cargo_bin("cgg")
+        .unwrap()
+        .args(["--dead-code", "--dead-code-format", "json", "--no-graph"])
+        .args(["--dead-code-confidence", "low"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let dead: Vec<&str> = doc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["simple_name"].as_str().unwrap())
+        .collect();
+    assert_eq!(dead, ["nobody"]);
+}

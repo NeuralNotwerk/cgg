@@ -342,6 +342,19 @@ impl<'a> JavaWalker<'a> {
                 self.walk_children(node);
                 return;
             }
+            // `RED { @Override int parse() {…} }`: the body is an anonymous
+            // subclass of the enum.
+            "enum_constant" if node.child_by_field_name("body").is_some() => {
+                match self.scope.last().cloned() {
+                    Some(e) => {
+                        self.bases.push(vec![e]);
+                        self.walk_children(node);
+                        self.bases.pop();
+                    }
+                    None => self.walk_children(node),
+                }
+                return;
+            }
             // `throw new IllegalStateException(…)` in a web controller.
             "throw_statement" if self.controllers.last().is_some_and(|c| c.1) => {
                 if let Some(t) = node
