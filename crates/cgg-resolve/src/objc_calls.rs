@@ -32,7 +32,9 @@ use cgg_core::audit::{AuditUnresolvedCall, UnresolvedReason};
 use cgg_core::graph::{CallEdge, Confidence, Graph, Uncertainty, Via};
 use cgg_core::ids::{CallableId, FileId, ResolverId};
 use cgg_core::objc::{ObjcExpr, ObjcMember, ObjcSend, ObjcType};
-use cgg_core::stdlib::{OBJC_ROOT_CLASSES, OBJC_SAME_TYPE_SELECTORS};
+use cgg_core::stdlib::{
+    OBJC_ROOT_CLASSES, OBJC_SAME_TYPE_SELECTORS, objc_shared_instance,
+};
 use cgg_core::{DefVariant, FileFacts, OBJC_SELECTOR_RECEIVER};
 
 use crate::swift_objc::{Bridge, Names, first_word, names};
@@ -639,7 +641,15 @@ impl<'a> Program<'a> {
     fn result(&self, class: &'a str, slot: Slot<'a>, from: FileId) -> Value<'a> {
         self.returns(class, slot, from)
             .or_else(|| self.member(class, slot.1, false, from))
-            .map_or(Value::Unknown, |t| Self::read(t, class, false))
+            .map(|t| Self::read(t, class, false))
+            // `[NSBundle mainBundle]`, of a class the tree does not declare.
+            .or_else(|| {
+                let ours = self.classes.get(class).is_some_and(Class::declared);
+                let shared = slot.0 && !ours && !self.foreign.contains(class);
+                (shared && objc_shared_instance(class, slot.1))
+                    .then_some(Value::Instance(class))
+            })
+            .unwrap_or(Value::Unknown)
     }
 
     /// `protocols` and those they extend.

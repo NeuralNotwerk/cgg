@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use cgg_core::graph::Graph;
 use cgg_core::ids::{CallableId, FileId};
 use cgg_core::objc::{ObjcMember, ObjcType};
+use cgg_core::stdlib::objc_class_name;
 use cgg_core::{DefRecord, DefVariant, FileFacts, ViewRef};
 use cgg_lang::plugins::CLASS_BASES_KIND;
 use cgg_lang::plugins::objc::OBJC_CLASS_KIND;
@@ -217,6 +218,7 @@ impl Bridge {
         let mut bases: HashMap<&str, &str> = HashMap::new();
         let mut marked: HashMap<&str, Vec<&str>> = HashMap::new();
         let mut extended: Vec<&str> = Vec::new();
+        let mut aliases: HashSet<&str> = HashSet::new();
         for f in swift() {
             for v in f.view_refs.iter().filter(|v| v.kind == TYPE_KIND) {
                 if v.detail != "extension" {
@@ -248,6 +250,7 @@ impl Bridge {
                     bases.entry(&v.name).or_insert(b);
                 }
             }
+            aliases.extend(f.type_aliases.iter().map(|a| a.name.as_str()));
             for c in &f.attributed_containers {
                 let of = marked.entry(&c.owner).or_default();
                 of.extend(c.attributes.iter().map(String::as_str));
@@ -300,6 +303,12 @@ impl Bridge {
         for path in extended {
             if objc.contains(path) && !by_name.contains_key(path) {
                 known.insert(path, path.to_string());
+            } else if !path.contains('.')
+                && !out.declared.contains(path)
+                && !aliases.contains(path)
+            {
+                // A class of a framework, as Objective-C names it.
+                known.insert(path, objc_class_name(path));
             }
         }
         if known.is_empty() {
