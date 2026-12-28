@@ -1732,6 +1732,12 @@ pub fn link_file_in(
         .iter()
         .map(|(b, n)| (*b, n.as_str()))
         .collect();
+    let cpp_of_constant: std::collections::HashSet<u32> = facts
+        .constructions
+        .iter()
+        .filter(|c| c.literal)
+        .map(|c| c.site_byte)
+        .collect();
     // A PHP file declaring several namespaces: which function or class a
     // name means there takes the namespace and its `use`s, which
     // `libscope::PhpIndex` reads; a name match in the file does not.
@@ -2305,6 +2311,19 @@ pub fn link_file_in(
         // where a lambda with receiver or a closure delegate can supply
         // the receiver (Kotlin, Groovy) it is kept, but never `high`.
         let mut member_doubt = false;
+        // C++ `T(3)`, `new T(3)`: a constant is no object to copy or move.
+        if cpp_of_constant.contains(&rref.site_byte) && candidates.len() > 1 {
+            let copies = |d: &DefRecord| {
+                d.variant == DefVariant::Constructor
+                    && crate::cpp_construct::takes_a_reference_to(
+                        &d.signature_hint,
+                        &d.simple_name,
+                    )
+            };
+            if !candidates.iter().all(|(_, d)| copies(d)) {
+                candidates.retain(|(_, d)| !copies(d));
+            }
+        }
         // C++ names are looked up as `cpp_scope` does for every file. A
         // named closure is no name of a scope it knows.
         let mut looked_up = false;

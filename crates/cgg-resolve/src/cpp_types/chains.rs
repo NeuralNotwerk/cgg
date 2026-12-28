@@ -21,7 +21,7 @@ use super::{FieldAs, Function, Tables, Value};
 use crate::cpp_scope::{last_segment, scope_of};
 use crate::scope::FileLocals;
 use crate::spans::SpanIndex;
-use crate::type_hints::{collect_param_types, enclosing_def};
+use crate::type_hints::{accepts_arity, collect_param_types, enclosing_def};
 
 /// An expression longer than this is not read: each call of a chain holds
 /// the text of all before it.
@@ -57,7 +57,8 @@ enum Head<'a> {
 struct Step<'a> {
     arrow: bool,
     name: &'a str,
-    called: bool,
+    /// When it is called: how many arguments it passes, as far as known.
+    called: Option<Option<u32>>,
 }
 
 impl<'a> Chain<'a> {
@@ -99,17 +100,17 @@ impl<'a> Chain<'a> {
             let arrow = match p.peek() {
                 None => break,
                 Some(b'.') => false,
-                Some(b'-') if p.text[p.at..].starts_with("->") => true,
+                Some(b'-') if p.rest().starts_with(b"->") => true,
                 Some(_) => return None,
             };
             p.at += 1 + usize::from(arrow);
             p.space();
             let name = p.path(false)?;
             p.space();
-            let called = p.peek() == Some(b'(');
-            if called {
-                p.group()?;
-            }
+            let called = match p.peek() {
+                Some(b'(') => Some(arguments(p.group()?)),
+                _ => None,
+            };
             steps.push(Step {
                 arrow,
                 name,
@@ -129,7 +130,7 @@ impl<'a> Chain<'a> {
     }
 
     fn calls_a_member(&self) -> bool {
-        self.steps.iter().any(|s| s.called)
+        self.steps.iter().any(|s| s.called.is_some())
             || matches!(&self.head, Head::Inner(c) if c.calls_a_member())
     }
 
@@ -143,7 +144,7 @@ impl<'a> Chain<'a> {
             Head::Inner(c) => c.callees(out),
             _ => {}
         }
-        out.extend(self.steps.iter().filter(|s| s.called).map(|s| s.name));
+        out.extend(self.steps.iter().filter(|s| s.called.is_some()).map(|s| s.name));
     }
 }
 
@@ -156,6 +157,30 @@ pub(super) fn receiver(r: &cgg_core::RefRecord) -> Option<Chain<'_>> {
     Chain::read(&r.receiver_hint).filter(Chain::calls_a_member)
 }
 
+/// How many arguments the text between a call's brackets holds; `None`
+/// where a comma may be a template's (`f(make<A, B>())`).
+fn arguments(text: &str) -> Option<u32> {
+    let mut p = Parser { text, at: 0 };
+    p.space();
+    let mut commas = 0;
+    let mut angle = false;
+    let any = p.peek().is_some();
+    while let Some(b) = p.peek() {
+        match b {
+            b'(' | b'[' | b'{' => {
+                p.skip_group();
+                continue;
+            }
+            b'"' | b'\'' => p.skip_quoted(b),
+            b',' => commas += 1,
+            b'<' => angle = true,
+            _ => {}
+        }
+        p.at += 1;
+    }
+    (!angle || commas == 0).then_some(if any { commas + 1 } else { 0 })
+}
+
 struct Parser<'a> {
     text: &'a str,
     at: usize,
@@ -164,6 +189,10 @@ struct Parser<'a> {
 impl<'a> Parser<'a> {
     fn peek(&self) -> Option<u8> {
         self.text.as_bytes().get(self.at).copied()
+    }
+
+    fn rest(&self) -> &'a [u8] {
+        self.text.as_bytes().get(self.at..).unwrap_or(&[])
     }
 
     fn space(&mut self) {
@@ -178,7 +207,7 @@ impl<'a> Parser<'a> {
         let start = self.at;
         let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80;
         while let Some(b) = self.peek() {
-            let colons = scoped && self.text[self.at..].starts_with("::");
+            let colons = scoped && self.rest().starts_with(b"::");
             if colons {
                 self.at += 2;
             } else if word(b) {
@@ -227,8 +256,15 @@ impl<'a> Parser<'a> {
 
     /// Past `(…)`, giving what is in it.
     fn group(&mut self) -> Option<&'a str> {
-        let bytes = self.text.as_bytes();
         let open = self.at;
+        self.skip_group()
+            .filter(|b| *b == b')')
+            .map(|_| &self.text[open + 1..self.at - 1])
+    }
+
+    /// Past the bracket that closes the one here, giving it.
+    fn skip_group(&mut self) -> Option<u8> {
+        let bytes = self.text.as_bytes();
         let mut depth = 0u32;
         while let Some(b) = self.peek() {
             match b {
@@ -237,24 +273,35 @@ impl<'a> Parser<'a> {
                     depth -= 1;
                     if depth == 0 {
                         self.at += 1;
-                        return (b == b')').then(|| &self.text[open + 1..self.at - 1]);
+                        return Some(b);
                     }
                 }
-                // `1'000` is a number.
-                b'\'' if bytes[self.at - 1].is_ascii_alphanumeric() => {}
                 // A raw string ends elsewhere.
-                b'"' if bytes[self.at - 1] == b'R' => return None,
-                b'"' | b'\'' => {
-                    self.at += 1;
-                    while self.peek().is_some_and(|c| c != b) {
-                        self.at += 1 + usize::from(self.peek() == Some(b'\\'));
-                    }
+                b'"' if bytes[self.at - 1] == b'R' => {
+                    self.at = bytes.len();
+                    return None;
                 }
+                b'"' | b'\'' => self.skip_quoted(b),
                 _ => {}
             }
             self.at += 1;
         }
         None
+    }
+
+    /// To the quote that closes the one here.
+    fn skip_quoted(&mut self, quote: u8) {
+        // `1'000` is a number.
+        if quote == b'\''
+            && self.at > 0
+            && self.text.as_bytes()[self.at - 1].is_ascii_alphanumeric()
+        {
+            return;
+        }
+        self.at += 1;
+        while self.peek().is_some_and(|c| c != quote) {
+            self.at += 1 + usize::from(self.peek() == Some(b'\\'));
+        }
     }
 }
 
@@ -409,7 +456,7 @@ impl<'a> Tables<'a> {
     /// What `step` gives on `of`.
     fn member(&self, of: Value, step: &Step<'_>, depth: u8) -> Value {
         // `ptr.get()` of a smart pointer the tree does not declare.
-        if step.called
+        if step.called.is_some()
             && !step.arrow
             && let Some(p) = &of.pointee
             && of.class.as_ref().is_none_or(|c| !self.names.contains(c))
@@ -433,15 +480,18 @@ impl<'a> Tables<'a> {
             of.class
         };
         match class {
-            Some(c) if step.called => self.method(&c, step.name, depth),
-            Some(c) => self.field(&c, step.name, depth),
+            Some(c) => match step.called {
+                Some(n) => self.method(&c, step.name, n, depth),
+                None => self.field(&c, step.name, depth),
+            },
             None => Value::default(),
         }
     }
 
     /// What the member function `name` of the class `class` returns: the
-    /// class's own hides those of its bases.
-    fn method(&self, class: &str, name: &str, depth: u8) -> Value {
+    /// class's own hides those of its bases. Of overloads, one that takes
+    /// `arity` arguments.
+    fn method(&self, class: &str, name: &str, arity: Option<u32>, depth: u8) -> Value {
         let (Some(all), Some(of)) = (self.functions.get(name), self.members.get(name))
         else {
             return Value::default();
@@ -449,6 +499,17 @@ impl<'a> Tables<'a> {
         let functions = |c: &str| -> Vec<&Function<'a>> {
             let of = of.get(c).into_iter().flatten();
             of.map(|i| &all[*i]).collect()
+        };
+        let agreed = |mut of: Vec<&Function<'a>>| {
+            let takes = |f: &&Function<'_>| {
+                arity.is_none_or(|n| {
+                    accepts_arity(f.def.arity_signature(), n) != Some(false)
+                })
+            };
+            if of.len() > 1 && of.iter().any(takes) {
+                of.retain(takes);
+            }
+            self.agreed(of.into_iter(), None, depth)
         };
         let own = functions(class);
         if !own.is_empty() {
@@ -466,11 +527,10 @@ impl<'a> Tables<'a> {
             if paths.len() > 1 && !paths.iter().all(has) {
                 return Value::default();
             }
-            return self.agreed(own.into_iter(), None, depth);
+            return agreed(own);
         }
         let above = self.nearest_above(class, &|c| of.contains_key(c));
-        let inherited = above.iter().flat_map(|c| functions(c));
-        self.agreed(inherited, None, depth)
+        agreed(above.iter().flat_map(|c| functions(c)).collect())
     }
 
     /// What every declaration of the field `name` in `class`, else in its

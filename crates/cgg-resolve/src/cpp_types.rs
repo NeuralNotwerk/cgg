@@ -310,14 +310,15 @@ impl<'a> Tables<'a> {
                 pointee: pointee(),
             };
         }
-        for path in self.readings(name, scope, f) {
-            if self.classes.contains(&path) {
+        let readings = self.readings(name, scope, f);
+        for path in &readings {
+            if self.classes.contains(path) {
                 return Value {
-                    class: Some(last_segment(&path).to_string()),
+                    class: Some(last_segment(path).to_string()),
                     pointee: pointee(),
                 };
             }
-            if let Some(all) = self.aliases.get(&path) {
+            if let Some(all) = self.aliases.get(path) {
                 let mut read = all.iter().map(|a| {
                     let mut v = self.named(a.target, &a.scope, a.file, depth - 1);
                     if ptr {
@@ -337,6 +338,11 @@ impl<'a> Tables<'a> {
                     Value::default()
                 };
             }
+        }
+        // `Foo::SharedPtr`, which a macro in the class `Foo` declares.
+        let in_class = |p: &String| scope_of(p).is_some_and(|o| self.classes.contains(o));
+        if name.contains("::") && readings.iter().any(in_class) {
+            return Value::default();
         }
         let class = last.starts_with(char::is_uppercase) && last.len() > 1;
         Value {

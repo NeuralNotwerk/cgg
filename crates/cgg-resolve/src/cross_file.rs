@@ -2993,6 +2993,7 @@ pub fn resolve(
                 .push((path, f.file));
         }
     }
+    let cpp_member_objects = crate::cpp_construct::MemberObjects::build(facts);
     let using_by_file: HashMap<FileId, &[cgg_core::CppUsing]> = facts
         .iter()
         .filter(|f| !f.cpp_using.is_empty())
@@ -4372,7 +4373,10 @@ pub fn resolve(
             // `new` settled here is not read again as a reference.
             let mut constructed: std::collections::HashSet<(u32, &str)> =
                 std::collections::HashSet::new();
-            if !facts.constructions.is_empty() {
+            let ctors_make = cpp_member_objects.made_by(facts, &|f| {
+                f == facts.file || file_mods.includes.contains_key(&f)
+            });
+            if !facts.constructions.is_empty() || !ctors_make.is_empty() {
                 let made = crate::cpp_construct::Constructions {
                     graph,
                     scope: &cpp_scope,
@@ -4389,6 +4393,41 @@ pub fn resolve(
                     },
                     doubtful: &|f| file_mods.uncertain_includes.contains(&f),
                 };
+                let mut member_edges = std::collections::HashSet::new();
+                for m in &ctors_make {
+                    let ctor = &facts.definitions[m.constructor];
+                    let span = (facts.file, ctor.start_byte, ctor.end_byte);
+                    let Some(&src) = callables_by_span.get(&span) else {
+                        continue;
+                    };
+                    let Some((targets, confidence)) =
+                        made.resolve(&m.made, Some(&m.within))
+                    else {
+                        continue;
+                    };
+                    if targets.len() > fanout_cap {
+                        continue;
+                    }
+                    let uncertain = (confidence != Confidence::High)
+                        .then_some(cgg_core::graph::Uncertainty::Candidates);
+                    for dst in targets.into_iter().filter(|d| *d != src) {
+                        // Two members of one class: one edge.
+                        if !member_edges.insert((src, dst, m.made.site_byte)) {
+                            continue;
+                        }
+                        out.edges.push(CallEdge {
+                            src,
+                            dst,
+                            site_line: m.made.site_line,
+                            site_byte: m.made.site_byte,
+                            confidence,
+                            via: Via::Direct,
+                            resolver: ResolverId::new("cross-file:construction"),
+                            weight: 1,
+                            uncertain,
+                        });
+                    }
+                }
                 for c in &facts.constructions {
                     let bare = c.type_name.rsplit("::").next().unwrap_or(&c.type_name);
                     let src = enclosing_callable_at(

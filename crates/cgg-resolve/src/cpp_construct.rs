@@ -7,14 +7,102 @@ use std::collections::HashMap;
 
 use cgg_core::graph::{Confidence, Graph};
 use cgg_core::ids::{CallableId, FileId};
-use cgg_core::{CallableKind, Construction};
+use cgg_core::{CallableKind, Construction, DefVariant, FileFacts};
 
-use crate::cpp_scope::{CppScope, scope_of};
+use crate::cpp_scope::{CppScope, named_scopes, scope_of};
 
 /// Every class of the run by bare name: its scope path, without template
 /// arguments and unnamed namespaces, and the file declaring it, once per
 /// declaration.
 pub(crate) type ClassIndex = HashMap<String, Vec<(String, FileId)>>;
+
+/// The data members of the run's classes that a constructor constructs, by
+/// the path of the class.
+pub(crate) struct MemberObjects<'a> {
+    of: HashMap<String, Vec<(FileId, &'a str, &'a Construction)>>,
+}
+
+/// What a constructor constructs before its body runs.
+pub(crate) struct MemberMade {
+    /// The constructor, among its file's definitions.
+    pub constructor: usize,
+    pub made: Construction,
+    /// A name in the class, which its members' types are looked up from.
+    pub within: String,
+}
+
+impl<'a> MemberObjects<'a> {
+    pub(crate) fn build(facts: &'a [FileFacts]) -> Self {
+        let mut of: HashMap<String, Vec<_>> = HashMap::new();
+        for f in facts {
+            for (owner, name, made) in &f.cpp_member_objects {
+                let all = of.entry(named_scopes(owner)).or_default();
+                all.push((f.file, name.as_str(), made));
+            }
+        }
+        Self { of }
+    }
+
+    /// The member objects each constructor `f` defines constructs, of the
+    /// classes `sees` says a file declares: by its initializer list, else as
+    /// the member's own declaration says. Not of one that hands over to
+    /// another constructor, nor where several files that `f` sees declare
+    /// the class.
+    pub(crate) fn made_by(
+        &self,
+        f: &FileFacts,
+        sees: &dyn Fn(FileId) -> bool,
+    ) -> Vec<MemberMade> {
+        let mut out = Vec::new();
+        if self.of.is_empty() || f.language != "cpp" {
+            return out;
+        }
+        let mut inits: HashMap<u32, Vec<(&str, &Construction)>> = HashMap::new();
+        for (at, name, made) in &f.cpp_member_inits {
+            inits.entry(*at).or_default().push((name, made));
+        }
+        for (i, d) in f.definitions.iter().enumerate() {
+            let sig = d.signature_hint.trim_end();
+            if d.variant != DefVariant::Constructor
+                || sig.ends_with(';') && !sig.contains("default")
+            {
+                continue;
+            }
+            let Some(owner) = scope_of(&d.qualified_name).map(named_scopes) else {
+                continue;
+            };
+            let Some(all) = self.of.get(&owner) else {
+                continue;
+            };
+            let mut seen = all.iter().filter(|(file, ..)| sees(*file)).peekable();
+            let Some(first) = seen.peek().map(|(file, ..)| *file) else {
+                continue;
+            };
+            let listed = inits.get(&d.start_byte).map_or(&[][..], Vec::as_slice);
+            let members: Vec<_> = seen.collect();
+            if members.iter().any(|(file, ..)| *file != first)
+                || listed.iter().any(|(name, _)| *name == d.simple_name)
+            {
+                continue;
+            }
+            let within = format!("{owner}::{}", d.simple_name);
+            for (_, name, own) in members {
+                let init = listed.iter().find(|(n, _)| n == name).map(|(_, made)| *made);
+                let mut made = init.unwrap_or(own).clone();
+                made.type_name = own.type_name.clone();
+                if init.is_none() {
+                    (made.site_line, made.site_byte) = (d.start_line, d.start_byte);
+                }
+                out.push(MemberMade {
+                    constructor: i,
+                    made,
+                    within: within.clone(),
+                });
+            }
+        }
+        out
+    }
+}
 
 /// What the declaring file can see.
 pub(crate) struct Constructions<'a> {
@@ -255,7 +343,7 @@ impl Constructions<'_> {
 
 /// Whether the first parameter of `sig` is `const Name&`, `Name&` or
 /// `Name&&`.
-fn takes_a_reference_to(sig: &str, name: &str) -> bool {
+pub(crate) fn takes_a_reference_to(sig: &str, name: &str) -> bool {
     let list = crate::type_hints::param_list(sig).unwrap_or("");
     let first = list.split(',').next().unwrap_or(list);
     first.split_once('&').is_some_and(|(ty, _)| {

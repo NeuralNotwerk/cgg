@@ -1782,6 +1782,16 @@ pub struct FileFacts {
     /// C++: the objects its declarations construct ([`Construction`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constructions: Vec<Construction>,
+    /// C++: the data members that are objects of a named class, by the path
+    /// of the class declaring them and their name, with what their own
+    /// initializer constructs (`M m{3};`), else a construction without
+    /// arguments.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpp_member_objects: Vec<(String, String, Construction)>,
+    /// C++: what each constructor's initializer list names (`: m(3)`), by
+    /// the start of the constructor. The construction has no type.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpp_member_inits: Vec<(u32, String, Construction)>,
     /// C-family declarations this file made that were merged into a body
     /// in another file ([`UnifiedDecl`]). The prototype is gone from
     /// `definitions`, but a file that `#include`s this one still sees the
@@ -4026,6 +4036,8 @@ impl FileFacts {
             classes: Vec::new(),
             unified_decls: Vec::new(),
             constructions: Vec::new(),
+            cpp_member_objects: Vec::new(),
+            cpp_member_inits: Vec::new(),
             cpp_using: Vec::new(),
             cpp_scope_macros: Vec::new(),
             cpp_macro_lines: Vec::new(),
