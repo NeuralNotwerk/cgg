@@ -2076,6 +2076,72 @@ pub fn java_package_declares(package: &str, name: &str) -> Option<bool> {
         .map(|types| types.contains(name))
 }
 
+/// Whether the JVM member `name` of a library's object may hand out an object
+/// of the program: what it put in, or one of a class it named.
+pub fn hands_out_held(name: &str) -> bool {
+    const ENDS: &[&str] = &[
+        "all",
+        "Argument",
+        "At",
+        "Attachment",
+        "Bean",
+        "Body",
+        "build",
+        "call",
+        "Content",
+        "Context",
+        "create",
+        "Data",
+        "Delegate",
+        "Element",
+        "Entity",
+        "Event",
+        "execute",
+        "Extension",
+        "first",
+        "Handler",
+        "head",
+        "Instance",
+        "invoke",
+        "Item",
+        "join",
+        "last",
+        "Message",
+        "Model",
+        "next",
+        "Null",
+        "Object",
+        "one",
+        "Owner",
+        "Parameter",
+        "Payload",
+        "peek",
+        "pop",
+        "poll",
+        "Principal",
+        "Proxy",
+        "Request",
+        "Response",
+        "Result",
+        "Root",
+        "run",
+        "single",
+        "Source",
+        "take",
+        "Target",
+        "User",
+        "Value",
+    ];
+    if matches!(name, "get" | "orNull" | "apply") {
+        return true;
+    }
+    ENDS.iter().any(|e| {
+        name.ends_with(e)
+            // `body` as `getBody`.
+            || name.eq_ignore_ascii_case(e)
+    })
+}
+
 /// The path of the class a Groovy file knows as `name` without an import,
 /// `java.lang`'s aside.
 pub fn groovy_default_import(name: &str) -> Option<String> {

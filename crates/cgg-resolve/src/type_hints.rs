@@ -1966,7 +1966,12 @@ fn read_through_copies(facts: &mut FileFacts) -> Vec<CopiedReceiver> {
     let locals = crate::scope::FileLocals::build(facts);
     let spans = SpanIndex::build(&facts.definitions);
     let mut by_name: HashMap<&str, Vec<&cgg_core::ValueCopy>> = HashMap::new();
-    for c in &facts.value_copies {
+    // A chain of members is followed by `member_types::open_value_chains`.
+    let chain = |c: &cgg_core::ValueCopy| {
+        let source = c.source.strip_prefix("this.").unwrap_or(&c.source);
+        facts.language == "scala" && source.contains('.')
+    };
+    for c in facts.value_copies.iter().filter(|c| !chain(c)) {
         by_name.entry(c.name.as_str()).or_default().push(c);
     }
     let kotlin = facts.language == "kotlin";
@@ -3138,9 +3143,26 @@ fn propagate_file_types(
         // only over its own span, and shadows every outer binding of the
         // name there.
         if let Some(ty) = scoped.get(rh).and_then(|spans| {
+            // Scala: a name bound again inside the pattern's span is that
+            // binding's.
+            let bound_again = |s: u32, e: u32| {
+                facts.language == "scala"
+                    && local_index_of()
+                        .binds(rh)
+                        .iter()
+                        .filter(|b| {
+                            s <= b.start_byte
+                                && b.end_byte <= e
+                                && b.start_byte <= rref.site_byte
+                                && rref.site_byte < b.end_byte
+                        })
+                        .nth(1)
+                        .is_some()
+            };
             spans
                 .iter()
                 .filter(|(s, e, _)| *s <= rref.site_byte && rref.site_byte < *e)
+                .filter(|(s, e, _)| !bound_again(*s, *e))
                 .min_by_key(|(s, e, _)| (e - s, std::cmp::Reverse(*s)))
                 .map(|(_, _, ty)| *ty)
         }) {

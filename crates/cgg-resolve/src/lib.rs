@@ -76,6 +76,7 @@ mod shell_defs;
 pub use scope::local_receiver_heads;
 pub mod renames;
 pub mod scala_chains;
+pub mod scala_values;
 pub mod solidity_types;
 mod spans;
 mod sql_names;

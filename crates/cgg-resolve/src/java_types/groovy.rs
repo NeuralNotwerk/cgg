@@ -13,6 +13,7 @@ use super::{
     outside, package_of, plain,
 };
 use cgg_core::java::{JavaBinding, JavaExpr, JavaFacts, NONE};
+use cgg_core::stdlib::hands_out_held;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -104,67 +105,6 @@ fn may_be(p: &str, base: &str) -> bool {
         (true, true) => a.eq(b) && kind(p).is_none_or(|k| kind(base) == Some(k)),
         _ => false,
     }
-}
-
-/// Methods and getters that hand out what the program put in, or an object
-/// they made of a class the program named.
-fn hands_out(name: &str) -> bool {
-    let ends = [
-        "all",
-        "argument",
-        "At",
-        "Attachment",
-        "Bean",
-        "Body",
-        "build",
-        "call",
-        "Content",
-        "Context",
-        "create",
-        "Data",
-        "Delegate",
-        "Element",
-        "Entity",
-        "Event",
-        "execute",
-        "Extension",
-        "first",
-        "Handler",
-        "Instance",
-        "instance",
-        "invoke",
-        "Item",
-        "join",
-        "last",
-        "Message",
-        "Model",
-        "next",
-        "Null",
-        "Object",
-        "one",
-        "Owner",
-        "Parameter",
-        "Payload",
-        "peek",
-        "pop",
-        "poll",
-        "Principal",
-        "Proxy",
-        "Request",
-        "Response",
-        "Result",
-        "result",
-        "Root",
-        "run",
-        "single",
-        "Source",
-        "take",
-        "Target",
-        "User",
-        "Value",
-        "value",
-    ];
-    matches!(name, "get" | "orNull") || ends.iter().any(|e| name.ends_with(e))
 }
 
 impl<'a> World<'a> {
@@ -383,7 +323,7 @@ impl<'a> Eval<'_, 'a> {
                 // The rest of an outside object's results may be the
                 // program's own objects, where it asked for one of them.
                 let own = args.is_empty()
-                    && !hands_out(name)
+                    && !hands_out_held(name)
                     && targs.iter().flat_map(|a| a.iter()).all(plain);
                 let ty = match object_method(name) {
                     Some(t) => t,
@@ -408,7 +348,7 @@ impl<'a> Eval<'_, 'a> {
                 Ty::Outside(p, _) if !gives_own(p) => {
                     let ty = library::static_result(self, p, name, args);
                     let whole = !matches!(&ty, Ty::Outside(q, _) if q == package_of(p));
-                    let known = whole || args.is_empty() && !hands_out(name);
+                    let known = whole || args.is_empty() && !hands_out_held(name);
                     let ty = if known { ty } else { Ty::Unknown };
                     Some((Some(Called::Outside(p.to_string())), ty))
                 }

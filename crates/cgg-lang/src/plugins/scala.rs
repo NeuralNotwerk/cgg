@@ -10,6 +10,15 @@ use tree_sitter::{Node, Tree};
 /// declares: callable on a value of a type from outside the tree.
 pub const EXTENSION_METHOD_KIND: &str = "scala-extension";
 
+/// [`cgg_core::ViewRef::kind`] of a `type A = Foo[…]`: `name` is `A`, and
+/// `detail` the class `Foo`, followed by ` in a.p` for one of the package
+/// object `p`.
+pub const TYPE_ALIAS_KIND: &str = "scala-type-alias";
+
+/// [`cgg_core::ViewRef::kind`] of the names of the types a file writes with
+/// type arguments, one a line in `detail`.
+pub const GENERIC_TYPES_KIND: &str = "scala-generic-types";
+
 #[derive(Debug)]
 pub struct ScalaPlugin;
 
@@ -64,6 +73,7 @@ impl LanguagePlugin for ScalaPlugin {
             package: String::new(),
             value_fields: Vec::new(),
             last_call: None,
+            generic_types: Default::default(),
             bodies: if tree.root_node().has_error() {
                 super::scala_types::type_bodies(source)
             } else {
@@ -73,6 +83,15 @@ impl LanguagePlugin for ScalaPlugin {
         };
         w.walk(tree.root_node());
         w.record_recovered_fields();
+        if !w.generic_types.is_empty() {
+            let names: Vec<&str> = w.generic_types.iter().copied().collect();
+            let detail = names.join("\n");
+            w.facts.view_refs.push(cgg_core::ViewRef {
+                kind: GENERIC_TYPES_KIND.into(),
+                detail,
+                ..Default::default()
+            });
+        }
         // A case class's `copy`/`apply`/…: call targets the source never
         // writes.
         super::generated::scala(tree.root_node(), source, &mut facts);
@@ -113,6 +132,8 @@ struct ScalaWalker<'a> {
     /// The last call the innermost method, class or object being walked
     /// makes outside the declarations nested in it.
     last_call: Option<u32>,
+    /// The names of the types written with type arguments.
+    generic_types: std::collections::BTreeSet<&'a str>,
     /// In a file whose tree has errors, its types as the text delimits
     /// them ([`super::scala_types`]).
     bodies: Vec<TypeBody>,
@@ -298,6 +319,40 @@ impl<'a> ScalaWalker<'a> {
     fn walk_node(&mut self, node: Node) {
         crate::closure_types::record("scala", node, self.source, self.facts);
         match node.kind() {
+            "generic_type" => {
+                if let Some(name) = node
+                    .child_by_field_name("type")
+                    .and_then(|t| t.utf8_text(self.source).ok())
+                {
+                    self.generic_types
+                        .insert(name.rsplit('.').next().unwrap_or(name));
+                }
+            }
+            "type_definition" => {
+                if let (Some(name), Some(ty)) = (
+                    node.child_by_field_name("name"),
+                    node.child_by_field_name("type"),
+                ) && let Some(ty) =
+                    crate::closure_types::nominal("scala", self.text(ty))
+                {
+                    let object = std::iter::successors(node.parent(), |p| p.parent())
+                        .take(2)
+                        .find(|p| p.kind() == "package_object")
+                        .and_then(|p| p.child_by_field_name("name"));
+                    let place = object.map_or(String::new(), |o| {
+                        let dot = if self.package.is_empty() { "" } else { "." };
+                        format!(" in {}{dot}{}", self.package, self.text(o))
+                    });
+                    let alias = cgg_core::ViewRef {
+                        kind: TYPE_ALIAS_KIND.into(),
+                        name: self.text(name).to_string(),
+                        site_line: node.start_position().row as u32 + 1,
+                        site_byte: node.start_byte() as u32,
+                        detail: format!("{ty}{place}"),
+                    };
+                    self.facts.view_refs.push(alias);
+                }
+            }
             "package_clause" => {
                 let name = node
                     .child_by_field_name("name")

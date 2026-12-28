@@ -12,7 +12,8 @@
 //! * Dart `function_expression` — `(Foo x) => …`, `(Foo x) { … }`
 //! * C# `lambda_expression` — `(Foo x) => …`, `(Foo? x) => { … }`
 //! * Scala `lambda_expression` — `(x: Foo) => …`; `case_clause` —
-//!   `case x: Foo => …`, `case x @ Foo(…) => …`
+//!   and the other patterns:
+//!   [`crate::scala_patterns`]
 
 use cgg_core::{FileFacts, ScopedType};
 use tree_sitter::Node;
@@ -65,12 +66,8 @@ pub fn record(lang: &str, node: Node, src: &[u8], facts: &mut FileFacts) {
                     .collect()
             })
             .unwrap_or_default(),
-        ("scala", "case_clause") => {
-            let mut typed = Vec::new();
-            if let Some(p) = node.child_by_field_name("pattern") {
-                scala_pattern(p, node, src, &mut typed, facts);
-            }
-            typed
+        ("scala", "case_clause" | "val_definition" | "var_definition" | "enumerator") => {
+            return crate::scala_patterns::record(node, src, facts);
         }
         _ => return,
     };
@@ -94,54 +91,6 @@ pub fn record(lang: &str, node: Node, src: &[u8], facts: &mut FileFacts) {
             start_byte: node.start_byte() as u32,
             end_byte: node.end_byte() as u32,
         });
-    }
-}
-
-/// The variables a Scala `pattern` of `clause` gives a type: `x: Foo`, on
-/// its own or inside another (`Some(x: Foo)`, `(a: Foo, b)`), into `typed`;
-/// and `x @ Foo(…)`, whose `Foo` is a class or an extractor object. That
-/// one is recorded as [`CONSTRUCTOR_PATTERN`] until every file is read.
-fn scala_pattern<'t>(
-    pattern: Node<'t>,
-    clause: Node,
-    src: &[u8],
-    typed: &mut Vec<(Node<'t>, Node<'t>)>,
-    facts: &mut FileFacts,
-) {
-    let inner = pattern.child_by_field_name("pattern");
-    match pattern.kind() {
-        "typed_pattern" => {
-            typed.extend(
-                inner
-                    .filter(|n| n.kind() == "identifier")
-                    .zip(pattern.child_by_field_name("type")),
-            );
-        }
-        "capture_pattern" => {
-            let built = inner.filter(|p| p.kind() == "case_class_pattern");
-            if let Some(name) = pattern.child_by_field_name("name")
-                && let Some(ty) = built.and_then(|p| p.child_by_field_name("type"))
-                && let (Ok(name), Ok(ty)) = (name.utf8_text(src), ty.utf8_text(src))
-                && let Some(ty) = nominal("scala", ty)
-            {
-                facts.scoped_types.push(ScopedType {
-                    name: name.to_string(),
-                    type_name: format!("{ty}{CONSTRUCTOR_PATTERN}"),
-                    start_byte: clause.start_byte() as u32,
-                    end_byte: clause.end_byte() as u32,
-                });
-            }
-            if let Some(p) = inner {
-                scala_pattern(p, clause, src, typed, facts);
-            }
-        }
-        "case_class_pattern" | "tuple_pattern" | "infix_pattern" => {
-            let mut c = pattern.walk();
-            for p in pattern.named_children(&mut c) {
-                scala_pattern(p, clause, src, typed, facts);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -301,7 +250,7 @@ fn formal_parameters(list: Node) -> Vec<Node> {
 /// The nominal class a written parameter type names: nullability and
 /// maybe-wrappers removed ([`cgg_core::declared_type`]), type arguments
 /// cut, and only a capitalised name (a type, not a primitive keyword).
-fn nominal<'a>(lang: &str, ty: &'a str) -> Option<&'a str> {
+pub fn nominal<'a>(lang: &str, ty: &'a str) -> Option<&'a str> {
     let ty = cgg_core::declared_type(lang, ty)?;
     let ty = ty.split(['<', '[', '(', ' ']).next()?.trim();
     let last = ty.rsplit('.').next().unwrap_or(ty);
