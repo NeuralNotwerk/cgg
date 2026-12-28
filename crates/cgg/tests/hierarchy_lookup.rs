@@ -306,8 +306,8 @@ fn a_receiver_typed_by_an_empty_subclass_binds_the_inherited_member_high() {
 }
 
 /// Two member-less classes of one name: where the scopes say which one the
-/// receiver's type is, the inherited member is certain; a type read from
-/// another file's signature names neither, and stays a guess.
+/// receiver's type is, the inherited member is certain; so it is for a type
+/// read from another file's signature, which that file's scopes settle.
 #[test]
 fn two_empty_classes_of_one_name_are_told_apart_by_scope_alone() {
     let dir = TempDir::new().unwrap();
@@ -339,10 +339,7 @@ fn two_empty_classes_of_one_name_are_told_apart_by_scope_alone() {
     );
     let es = edges(dir.path());
     assert!(has(&es, "a.User.go", "a.Base.m", Some("high")), "{es:?}");
-    assert!(
-        !has(&es, "a.User.far", "a.Base.m", Some("high")),
-        "two classes named Mid: {es:?}"
-    );
+    assert!(has(&es, "a.User.far", "a.Base.m", Some("high")), "{es:?}");
 }
 
 // ---------------------------------------------------------------------
@@ -572,10 +569,9 @@ fn own_fields_win_and_ambiguous_bases_contribute_nothing() {
         "package a;\npublic class Res extends BaseRes { void get() { this.svc.find(); } }\n",
     );
     let es = edges(dir.path());
-    assert!(
-        !has(&es, "a.Res.get", "a.Svc.find", Some("high")),
-        "two classes named BaseRes: {es:?}"
-    );
+    // `BaseRes` is the one of the package `a`.
+    assert!(has(&es, "a.Res.get", "a.Svc.find", Some("high")), "{es:?}");
+    assert!(!has(&es, "a.Res.get", "a.Other.find", None), "{es:?}");
 }
 
 // ---------------------------------------------------------------------

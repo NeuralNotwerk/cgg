@@ -5371,8 +5371,9 @@ pub fn resolve(
                         } else if cids.len() > 1
                             && cids.len() > fanout_cap
                             // The methods of one Julia function: the callee
-                            // is known, as in `one_method`.
-                            && (lang != "julia" || fanout_cap == 0)
+                            // is known, as in `one_method`; the
+                            // overloads of one Java method.
+                            && (!matches!(lang.as_str(), "julia" | "java") || fanout_cap == 0)
                         {
                             capped = cids.len() as u32;
                             None
@@ -5966,7 +5967,8 @@ pub fn resolve(
                         lang.as_str()
                     };
                     // An overload the declared types selected stands.
-                    let selected = lang == "apex" && facts.ns_calls.contains_key(&ri);
+                    let selected = matches!(lang.as_str(), "apex" | "java")
+                        && facts.ns_calls.contains_key(&ri);
                     let cids = if !selected
                         && (r.arity.is_some()
                         || matches!(

@@ -2792,11 +2792,19 @@ impl Pass {
                 } else {
                     name
                 };
+                // Of a Java receiver whose type is known only what names a
+                // type is part of the path (`Map.Entry`), not the field or
+                // the expression it is (`this.names`, `names().first()`).
+                let value = lang == "java"
+                    && evidence == ExternalEvidence::ResolverRefusal
+                    && !q
+                        .split('.')
+                        .all(|p| p.starts_with(char::is_uppercase) && !p.contains('('));
                 let symbol = symbol_for(
                     &library,
                     via.as_deref().unwrap_or(&module),
                     q,
-                    &head,
+                    if value { q } else { &head },
                     &name,
                     sep,
                     evidence,
