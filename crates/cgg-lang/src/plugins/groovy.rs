@@ -503,10 +503,6 @@ impl<'a> GroovyWalker<'a> {
         self.record_def(node, name, variant);
         if let Some(d) = self.facts.definitions.get_mut(at) {
             d.signature_hint = format!("{name} at line {}", d.start_line);
-            // A field's annotations (`@Shared`) are the field's.
-            if node.kind() == "field_declaration" {
-                d.attributes.clear();
-            }
         }
     }
 
@@ -677,7 +673,11 @@ impl<'a> GroovyWalker<'a> {
             visibility: String::new(),
             // Annotations are `@FunctionName("X")` here exactly as in
             // Java, and the shared collector reads them the same way.
-            attributes: super::attrs::collect_with_preceding(node, self.source),
+            // A field's (`@Shared`) are not its initializer's.
+            attributes: match node.kind() {
+                "field_declaration" => Vec::new(),
+                _ => super::attrs::collect_with_preceding(node, self.source),
+            },
             ..Default::default()
         });
     }

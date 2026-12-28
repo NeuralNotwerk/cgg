@@ -424,3 +424,36 @@ class U { O o
     has(&c, "a.U.getO", "");
     has(&c, "a.U.setO", "");
 }
+
+#[test]
+fn an_accessor_is_on_the_line_of_its_property() {
+    let c = calls(&[(
+        "A.groovy",
+        r#"package a
+class S { static S mk() { new S() } }
+class U {
+  int zero
+
+  S one = S.mk()
+  int two
+
+  S three = S.mk()
+  def go() { getOne(); getTwo(); getThree(); getZero() }
+}
+"#,
+    )]);
+    has(&c, "a.U.<instance-init>", "a.S.mk:2 high");
+    has(
+        &c,
+        "a.U.go",
+        "a.U.getOne:6 high, a.U.getThree:9 high, a.U.getTwo:7 high, a.U.getZero:4 high",
+    );
+    has(&c, "a.U.getOne", "");
+    has(&c, "a.U.getThree", "");
+    has(&c, "a.U.getTwo", "");
+    has(&c, "a.U.getZero", "");
+    has(&c, "a.U.setOne", "");
+    has(&c, "a.U.setThree", "");
+    has(&c, "a.U.setTwo", "");
+    has(&c, "a.U.setZero", "");
+}
