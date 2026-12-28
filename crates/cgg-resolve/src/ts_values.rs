@@ -163,6 +163,9 @@ pub fn settle(graph: &Graph, facts: &mut [FileFacts]) {
 /// A class, by file and place in its [`TsFacts::classes`].
 type At = (u32, u32);
 
+/// (file, type name) -> its class.
+type PlacedTypes<'a> = HashMap<(u32, &'a str), Option<Arc<str>>>;
+
 struct Tree<'a> {
     facts: &'a [FileFacts],
     links: &'a BaseLinks,
@@ -305,8 +308,7 @@ struct View<'t, 'a> {
     at: u32,
     file: &'a FileFacts,
     ts: &'a TsFacts,
-    /// (file, type name) -> its class.
-    placed: RefCell<HashMap<(u32, &'a str), Option<Arc<str>>>>,
+    placed: RefCell<PlacedTypes<'a>>,
     heads: RefCell<Option<crate::heads::FileHeads>>,
 }
 
@@ -463,7 +465,7 @@ impl<'t, 'a> View<'t, 'a> {
             TsValue::Await(on) => get(on).awaited(),
             TsValue::Call(callee, args) => {
                 let args: Vec<Ty> = args.iter().map(get).collect();
-                self.result(&get(callee), &args)
+                result(&get(callee), &args)
             }
             TsValue::New(ty, first) => match self.lower(self.at, ty, None, 0) {
                 Ty::Set(t) if *t == Ty::Unknown => {
@@ -671,89 +673,6 @@ impl<'t, 'a> View<'t, 'a> {
             on => Ty::Method(Arc::new(on.clone()), Arc::from(name)),
         }
     }
-
-    /// What a call of `callee` gives.
-    fn result(&self, callee: &Ty, args: &[Ty]) -> Ty {
-        let (on, name) = match callee {
-            Ty::Function(t) => return (**t).clone(),
-            Ty::Method(on, name) => (&**on, &**name),
-            _ => return Ty::Unknown,
-        };
-        let first = args.first();
-        let returned = || match first {
-            Some(Ty::Function(t)) => (**t).clone(),
-            _ => Ty::Unknown,
-        };
-        match (on, name) {
-            (Ty::Array(t), _) => match name {
-                "at" | "pop" | "shift" => (**t).clone(),
-                "find" | "findLast" if keeps(first) => (**t).clone(),
-                "filter" if keeps(first) => on.clone(),
-                "slice" | "reverse" | "sort" | "toSorted" | "toReversed" | "splice"
-                | "toSpliced" | "fill" | "copyWithin" => on.clone(),
-                "concat" if args.iter().all(|a| a == on || *a == **t) => on.clone(),
-                "map" => array(returned()),
-                "flatMap" => match returned() {
-                    Ty::Array(t) => Ty::Array(t),
-                    Ty::Unknown | Ty::Mixed(_) | Ty::Tuple(_) => array(Ty::Unknown),
-                    t => array(t),
-                },
-                "flat" if args.is_empty() => match &**t {
-                    Ty::Array(t) => Ty::Array(t.clone()),
-                    _ => array(Ty::Unknown),
-                },
-                "values" => Ty::Iter(t.clone()),
-                "keys" => Ty::Iter(Arc::new(Ty::Primitive)),
-                "entries" => pairs(Ty::Primitive, (**t).clone()),
-                "join" | "includes" | "indexOf" | "push" | "some" | "every" => {
-                    Ty::Primitive
-                }
-                _ => Ty::Unknown,
-            },
-            (Ty::Mixed(parts), "map" | "filter" | "slice" | "find" | "concat") => {
-                match same(parts) {
-                    Ty::Unknown => Ty::Unknown,
-                    t => self
-                        .result(&Ty::Method(Arc::new(array(t)), Arc::from(name)), args),
-                }
-            }
-            (Ty::Set(t), "values" | "keys") => Ty::Iter(t.clone()),
-            (Ty::Map(kv), "get") => kv.1.clone(),
-            (Ty::Map(kv), "values") => Ty::Iter(Arc::new(kv.1.clone())),
-            (Ty::Map(kv), "keys") => Ty::Iter(Arc::new(kv.0.clone())),
-            (Ty::Map(kv), "entries") => pairs(kv.0.clone(), kv.1.clone()),
-            (Ty::Set(_), "add") | (Ty::Map(_), "set") => on.clone(),
-            (Ty::Promise(_), "then") if args.len() == 1 => match returned() {
-                Ty::Unknown => Ty::Unknown,
-                t => Ty::Promise(Arc::new(t.awaited())),
-            },
-            (Ty::Promise(_), "finally") => on.clone(),
-            (Ty::Global(of), _) => match (&**of, name, first) {
-                ("Object", "values", Some(Ty::Record(t))) => Ty::Array(t.clone()),
-                ("Object", "entries", Some(Ty::Record(t))) => {
-                    match pairs(Ty::Primitive, (**t).clone()) {
-                        Ty::Iter(t) => Ty::Array(t),
-                        _ => Ty::Unknown,
-                    }
-                }
-                ("Object", "freeze", Some(t)) => t.clone(),
-                ("Array", "from", Some(t)) => match args.get(1) {
-                    None => array(t.element()),
-                    Some(Ty::Function(r)) => array((**r).clone()),
-                    Some(_) => Ty::Unknown,
-                },
-                ("Promise", "resolve", Some(t)) => Ty::Promise(Arc::new(t.awaited())),
-                ("Promise", "all", Some(Ty::Array(t))) => {
-                    Ty::Promise(Arc::new(array(t.awaited())))
-                }
-                ("Promise", "all", Some(Ty::Mixed(parts))) => Ty::Promise(Arc::new(
-                    Ty::Tuple(parts.iter().map(Ty::awaited).collect()),
-                )),
-                _ => Ty::Unknown,
-            },
-            _ => Ty::Unknown,
-        }
-    }
 }
 
 fn array(t: Ty) -> Ty {
@@ -797,6 +716,86 @@ fn given(callee: &Ty, arg: u32, index: u32) -> Ty {
         (Ty::Array(_), "reduce" | "reduceRight", 0, 2) => Ty::Primitive,
         (Ty::Map(kv), "forEach", 0, 0) => kv.1.clone(),
         (Ty::Map(kv), "forEach", 0, 1) => kv.0.clone(),
+        _ => Ty::Unknown,
+    }
+}
+
+/// What a call of `callee` gives.
+fn result(callee: &Ty, args: &[Ty]) -> Ty {
+    let (on, name) = match callee {
+        Ty::Function(t) => return (**t).clone(),
+        Ty::Method(on, name) => (&**on, &**name),
+        _ => return Ty::Unknown,
+    };
+    let first = args.first();
+    let returned = || match first {
+        Some(Ty::Function(t)) => (**t).clone(),
+        _ => Ty::Unknown,
+    };
+    match (on, name) {
+        (Ty::Array(t), _) => match name {
+            "at" | "pop" | "shift" => (**t).clone(),
+            "find" | "findLast" if keeps(first) => (**t).clone(),
+            "filter" if keeps(first) => on.clone(),
+            "slice" | "reverse" | "sort" | "toSorted" | "toReversed" | "splice"
+            | "toSpliced" | "fill" | "copyWithin" => on.clone(),
+            "concat" if args.iter().all(|a| a == on || *a == **t) => on.clone(),
+            "map" => array(returned()),
+            "flatMap" => match returned() {
+                Ty::Array(t) => Ty::Array(t),
+                Ty::Unknown | Ty::Mixed(_) | Ty::Tuple(_) => array(Ty::Unknown),
+                t => array(t),
+            },
+            "flat" if args.is_empty() => match &**t {
+                Ty::Array(t) => Ty::Array(t.clone()),
+                _ => array(Ty::Unknown),
+            },
+            "values" => Ty::Iter(t.clone()),
+            "keys" => Ty::Iter(Arc::new(Ty::Primitive)),
+            "entries" => pairs(Ty::Primitive, (**t).clone()),
+            "join" | "includes" | "indexOf" | "push" | "some" | "every" => Ty::Primitive,
+            _ => Ty::Unknown,
+        },
+        (Ty::Mixed(parts), "map" | "filter" | "slice" | "find" | "concat") => {
+            match same(parts) {
+                Ty::Unknown => Ty::Unknown,
+                t => result(&Ty::Method(Arc::new(array(t)), Arc::from(name)), args),
+            }
+        }
+        (Ty::Set(t), "values" | "keys") => Ty::Iter(t.clone()),
+        (Ty::Map(kv), "get") => kv.1.clone(),
+        (Ty::Map(kv), "values") => Ty::Iter(Arc::new(kv.1.clone())),
+        (Ty::Map(kv), "keys") => Ty::Iter(Arc::new(kv.0.clone())),
+        (Ty::Map(kv), "entries") => pairs(kv.0.clone(), kv.1.clone()),
+        (Ty::Set(_), "add") | (Ty::Map(_), "set") => on.clone(),
+        (Ty::Promise(_), "then") if args.len() == 1 => match returned() {
+            Ty::Unknown => Ty::Unknown,
+            t => Ty::Promise(Arc::new(t.awaited())),
+        },
+        (Ty::Promise(_), "finally") => on.clone(),
+        (Ty::Global(of), _) => match (&**of, name, first) {
+            ("Object", "values", Some(Ty::Record(t))) => Ty::Array(t.clone()),
+            ("Object", "entries", Some(Ty::Record(t))) => {
+                match pairs(Ty::Primitive, (**t).clone()) {
+                    Ty::Iter(t) => Ty::Array(t),
+                    _ => Ty::Unknown,
+                }
+            }
+            ("Object", "freeze", Some(t)) => t.clone(),
+            ("Array", "from", Some(t)) => match args.get(1) {
+                None => array(t.element()),
+                Some(Ty::Function(r)) => array((**r).clone()),
+                Some(_) => Ty::Unknown,
+            },
+            ("Promise", "resolve", Some(t)) => Ty::Promise(Arc::new(t.awaited())),
+            ("Promise", "all", Some(Ty::Array(t))) => {
+                Ty::Promise(Arc::new(array(t.awaited())))
+            }
+            ("Promise", "all", Some(Ty::Mixed(parts))) => {
+                Ty::Promise(Arc::new(Ty::Tuple(parts.iter().map(Ty::awaited).collect())))
+            }
+            _ => Ty::Unknown,
+        },
         _ => Ty::Unknown,
     }
 }
