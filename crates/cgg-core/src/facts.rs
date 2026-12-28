@@ -2670,6 +2670,23 @@ pub struct GoFacts {
     pub underlying: Vec<(String, GoType)>,
     /// Package-level variables of a written-out type.
     pub vars: Vec<(String, GoType)>,
+    /// Those made by a generic function given its type arguments.
+    pub made: Vec<(String, GoExpr)>,
+    /// The generic functions, by where they start.
+    pub generics: Vec<(u32, GoGeneric)>,
+    /// The constraints of a generic type's parameters, when one says what
+    /// a value of it can do.
+    pub constraints: Vec<(String, Vec<GoType>)>,
+}
+
+/// What a call of a generic Go function gives its type parameters.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoGeneric {
+    /// How many type parameters it has.
+    pub count: u32,
+    /// Its parameters' types; a variadic one is its element's.
+    pub params: Vec<GoType>,
+    pub variadic: bool,
 }
 
 /// A Go type as written, pointers dropped.
@@ -2677,8 +2694,14 @@ pub struct GoFacts {
 pub enum GoType {
     /// `T`, `pkg.T`.
     Named(String),
-    /// `T[X]`: what its members give may be `X`.
-    Inst(String),
+    /// `T[X]`, with what it is given: what its members give may be `X`.
+    Inst(String, Vec<GoType>),
+    /// The type parameter of this position of the generic type or function
+    /// a declaration belongs to.
+    Param(u32),
+    /// In the body of a method: the type parameter of this position of its
+    /// receiver's type.
+    Own(String, u32),
     /// A slice or an array.
     List(Box<GoType>),
     Map(Box<(GoType, GoType)>),
@@ -2687,7 +2710,7 @@ pub enum GoType {
     Func(Vec<GoType>),
     Struct(Vec<(String, GoType)>),
     Interface,
-    /// A predeclared type, a type parameter, or none that is read.
+    /// A predeclared type, or none that is read.
     #[default]
     Unknown,
 }
@@ -2712,8 +2735,13 @@ pub enum GoStep {
     Field(String),
     /// The result of this index of a call.
     Call(u32),
+    /// The arguments of the call that follows, of a function reached by its
+    /// name alone, which may be generic; `xs...` is `xs[i]`.
+    Infer(Vec<Option<GoExpr>>),
     /// `x[i]`.
     Index,
+    /// `F[X]` with what is written there, or an element of `F`.
+    Inst(Vec<GoType>),
     /// The first and the second variable of `range x`.
     RangeFirst,
     RangeSecond,

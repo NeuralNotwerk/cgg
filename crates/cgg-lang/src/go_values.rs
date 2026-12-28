@@ -7,10 +7,11 @@
 //! through (results, slices, maps, anonymous structs);
 //! `cgg_resolve::go_fields` follows them.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use cgg_core::{
-    GoExpr, GoFacts, GoHead, GoReceiver, GoStep, GoType, GoValue, LocalBinding, ValueCopy,
+    GoExpr, GoFacts, GoGeneric, GoHead, GoReceiver, GoStep, GoType, GoValue, LocalBinding, ValueCopy,
 };
 use tree_sitter::{Node, Tree, TreeCursor};
 
@@ -18,6 +19,9 @@ use tree_sitter::{Node, Tree, TreeCursor};
 const MAX_STEPS: usize = 48;
 /// Parts of one written-out type.
 const MAX_PARTS: usize = 256;
+/// Arguments recorded of one call, and calls within them.
+const MAX_ARGS: usize = 6;
+const ARG_DEPTH: u32 = 2;
 
 /// What the file writes, and the locals that copy a value reached by names
 /// alone (`x := s.db`), for `FileFacts::value_copies`.
@@ -38,6 +42,7 @@ pub fn collect(
         copies: Vec::new(),
         inside: 0,
         outer: 0,
+        args: Cell::new(0),
     };
     w.walk(&mut tree.walk());
     (w.out, w.copies)
@@ -55,6 +60,8 @@ struct Walker<'a> {
     inside: u32,
     /// Where its parent starts (`Node::parent` descends from the root).
     outer: u32,
+    /// How many calls hold, as an argument, the value being read.
+    args: Cell<u32>,
 }
 
 impl<'a> Walker<'a> {
@@ -106,25 +113,56 @@ impl<'a> Walker<'a> {
     }
 
     fn function(&mut self, node: Node) {
-        self.type_parameters(node);
-        let receiver = node.child_by_field_name("receiver");
-        // `func (b *Box[T]) Get() T`.
-        if let Some(args) = receiver.and_then(|r| {
-            let mut t = r.named_child(0)?.child_by_field_name("type")?;
+        let at = self.named.len();
+        let receiver = node
+            .child_by_field_name("receiver")
+            .and_then(|r| r.named_child(0));
+        // `func (b *Box[T]) Get() T`: the type, and its names for the
+        // parameters.
+        let generic = receiver.and_then(|r| {
+            let mut t = r.child_by_field_name("type")?;
             while t.kind() != "generic_type" {
                 t = t.named_child(0)?;
             }
-            t.child_by_field_name("type_arguments")
-        }) {
+            let args = t.child_by_field_name("type_arguments")?;
             let mut c = args.walk();
-            for a in args.named_children(&mut c) {
-                self.named.push((self.text(a).to_string(), GoType::Unknown));
+            let names: Vec<&str> =
+                args.named_children(&mut c).map(|a| self.text(a)).collect();
+            Some((self.text(t.child_by_field_name("type")?), names))
+        });
+        let count = if let Some((_, names)) = &generic {
+            for (i, n) in names.iter().enumerate() {
+                self.named.push((n.to_string(), GoType::Param(i as u32)));
             }
-        }
+            0
+        } else {
+            self.type_parameters(node, receiver.is_none())
+        };
         self.results(node);
+        if count > 0 && receiver.is_none() {
+            self.generic(node, count);
+        }
+        // In the body a type parameter is what its constraint says.
+        if let Some((ty, names)) = &generic {
+            self.named.truncate(at);
+            for (i, n) in names.iter().enumerate() {
+                let own = GoType::Own(ty.to_string(), i as u32);
+                self.named.push((n.to_string(), own));
+            }
+        } else if count > 0 {
+            self.named.truncate(at);
+            self.constrained(node);
+        }
         let Some(body) = node.child_by_field_name("body") else {
             return;
         };
+        if let (Some((ty, names)), Some(name)) = (
+            &generic,
+            receiver.and_then(|r| r.child_by_field_name("name")),
+        ) {
+            let own = (0..names.len()).map(|i| GoType::Own(ty.to_string(), i as u32));
+            self.parameter(name, GoType::Inst(ty.to_string(), own.collect()), body);
+        }
         let literal = node.kind() == "func_literal";
         for (list, all) in [
             (node.child_by_field_name("parameters"), literal),
@@ -139,9 +177,10 @@ impl<'a> Walker<'a> {
                     continue;
                 };
                 // A named function's parameter of a named type is typed
-                // by its signature.
-                let plain =
-                    matches!(ty, GoType::Named(_) | GoType::Inst(_) | GoType::Unknown);
+                // by its signature; one of a type parameter is not.
+                let written = p.child_by_field_name("type").map_or("", |t| self.text(t));
+                let plain = matches!(&ty, GoType::Named(n)
+                    if n == written.trim_start_matches(['*', ' ']));
                 if ty == GoType::Unknown || plain && !all {
                     continue;
                 }
@@ -180,17 +219,146 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn type_parameters(&mut self, node: Node) {
+    /// Names the type parameters `node` declares, by position when
+    /// `known`, and counts them.
+    fn type_parameters(&mut self, node: Node, known: bool) -> u32 {
         let Some(tp) = node.child_by_field_name("type_parameters") else {
-            return;
+            return 0;
         };
+        let mut count = 0;
         let mut c = tp.walk();
         for d in tp.named_children(&mut c) {
             let mut dc = d.walk();
             for n in d.children_by_field_name("name", &mut dc) {
-                self.named.push((self.text(n).to_string(), GoType::Unknown));
+                let ty = match known {
+                    true => GoType::Param(count),
+                    false => GoType::Unknown,
+                };
+                self.named.push((self.text(n).to_string(), ty));
+                count += 1;
             }
         }
+        count
+    }
+
+    /// The constraint of each type parameter `node` declares: a named
+    /// interface, or the slice, map or function of `~[]E`.
+    fn constraints(&self, node: Node) -> Vec<(String, GoType)> {
+        let mut out = Vec::new();
+        let Some(tp) = node.child_by_field_name("type_parameters") else {
+            return out;
+        };
+        let mut c = tp.walk();
+        for d in tp.named_children(&mut c) {
+            let ty = d
+                .child_by_field_name("type")
+                .filter(|t| t.named_child_count() == 1)
+                .and_then(|t| t.named_child(0))
+                .map_or(GoType::Unknown, |t| match t.kind() {
+                    "negated_type" => {
+                        t.named_child(0).map_or(GoType::Unknown, |t| self.type_of(t))
+                    }
+                    _ => self.type_of(t),
+                });
+            let mut dc = d.walk();
+            for n in d.children_by_field_name("name", &mut dc) {
+                out.push((self.text(n).to_string(), ty.clone()));
+            }
+        }
+        out
+    }
+
+    /// Names a generic function's type parameters by their constraints,
+    /// one of which may name another (`[S ~[]E, E Shape]`).
+    fn constrained(&mut self, node: Node) {
+        let at = self.named.len();
+        self.type_parameters(node, false);
+        let first = self.constraints(node);
+        self.named.truncate(at);
+        self.named.extend(first);
+        let second = self.constraints(node);
+        self.named.truncate(at);
+        self.named.extend(second);
+    }
+
+    /// What a call of the generic function `node` tells of its type
+    /// parameters.
+    fn generic(&mut self, node: Node, count: u32) {
+        let mut out = GoGeneric {
+            count,
+            ..GoGeneric::default()
+        };
+        if let Some(list) = node.child_by_field_name("parameters") {
+            let mut c = list.walk();
+            for p in list.named_children(&mut c) {
+                let Some(mut ty) = self.parameter_type(p) else {
+                    continue;
+                };
+                if p.kind() == "variadic_parameter_declaration" {
+                    out.variadic = true;
+                    if let GoType::List(e) = ty {
+                        ty = *e;
+                    }
+                }
+                let mut nc = p.walk();
+                let names = p.children_by_field_name("name", &mut nc).count();
+                out.params.extend(std::iter::repeat_n(ty, names.max(1)));
+            }
+        }
+        self.out.generics.push((node.start_byte() as u32, out));
+    }
+
+    /// The types written in `T[X, Y]`.
+    fn type_arguments(&self, args: Node) -> Vec<GoType> {
+        let mut c = args.walk();
+        args.named_children(&mut c)
+            .map(|a| match a.kind() {
+                "type_elem" if a.named_child_count() == 1 => {
+                    a.named_child(0).map_or(GoType::Unknown, |t| self.type_of(t))
+                }
+                "type_elem" => GoType::Unknown,
+                _ => self.type_of(a),
+            })
+            .collect()
+    }
+
+    /// The arguments of a call, for [`GoStep::Infer`].
+    fn arguments(&self, call: Node) -> Option<GoStep> {
+        let list = call.child_by_field_name("arguments")?;
+        if self.args.get() >= ARG_DEPTH || list.named_child_count() == 0 {
+            return None;
+        }
+        self.args.set(self.args.get() + 1);
+        let mut c = list.walk();
+        let args: Vec<Option<GoExpr>> = list
+            .named_children(&mut c)
+            .filter(|a| a.kind() != "comment")
+            .take(MAX_ARGS)
+            .map(|a| {
+                if a.kind() != "variadic_argument" {
+                    return self.value(a);
+                }
+                let mut e = self.value(a.named_child(0)?)?;
+                e.steps.push(GoStep::Index);
+                Some(e)
+            })
+            .collect();
+        self.args.set(self.args.get() - 1);
+        args.iter()
+            .any(Option::is_some)
+            .then_some(GoStep::Infer(args))
+    }
+
+    /// Whether a callee is a function reached by its name alone (`F`,
+    /// `pkg.F`), which may be generic.
+    fn by_name(&self, f: Node) -> bool {
+        let head = match f.kind() {
+            "selector_expression" => f.child_by_field_name("operand"),
+            _ => Some(f),
+        };
+        head.is_some_and(|h| {
+            h.kind() == "identifier" && !self.bindings.contains_key(self.text(h))
+        })
     }
 
     fn results(&mut self, node: Node) {
@@ -244,19 +412,25 @@ impl<'a> Walker<'a> {
             // One that names itself is not followed.
             self.named.push((name.clone(), GoType::Unknown));
             let at = self.named.len();
-            self.type_parameters(spec);
+            self.type_parameters(spec, false);
             let ty = self.type_of(ty);
             self.named.truncate(at);
             // An interface or a named type is its own.
             if parts(&ty) <= MAX_PARTS
-                && !matches!(ty, GoType::Named(_) | GoType::Inst(_) | GoType::Interface)
+                && !matches!(ty, GoType::Named(_) | GoType::Inst(..) | GoType::Interface)
             {
                 self.named.push((name, ty));
             }
             return;
         }
         let at = self.named.len();
-        self.type_parameters(spec);
+        self.constrained(spec);
+        let constraints: Vec<GoType> =
+            self.named.drain(at..).map(|(_, ty)| ty).collect();
+        if constraints.iter().any(|t| *t != GoType::Unknown) {
+            self.out.constraints.push((name.clone(), constraints));
+        }
+        self.type_parameters(spec, true);
         match self.type_of(ty) {
             GoType::Struct(fields) => {
                 for (field, ty) in fields {
@@ -296,9 +470,12 @@ impl<'a> Walker<'a> {
                 }
                 GoType::Named(name.to_string())
             }
-            "qualified_type" => GoType::Named(self.text(t).to_string()),
+            "qualified_type" | "selector_expression" => GoType::Named(self.text(t).to_string()),
             "generic_type" => match field("type") {
-                GoType::Named(n) => GoType::Inst(n),
+                GoType::Named(n) => {
+                    let args = t.child_by_field_name("type_arguments");
+                    GoType::Inst(n, args.map_or(Vec::new(), |a| self.type_arguments(a)))
+                }
                 _ => GoType::Unknown,
             },
             "pointer_type" | "parenthesized_type" => t
@@ -329,7 +506,7 @@ impl<'a> Walker<'a> {
                         .collect();
                     if names.is_empty() {
                         // Embedded: named after its type.
-                        if let GoType::Named(n) | GoType::Inst(n) = &ty {
+                        if let GoType::Named(n) | GoType::Inst(n, _) = &ty {
                             let name = n.rsplit('.').next().unwrap_or(n).to_string();
                             fields.push((name, ty));
                         }
@@ -398,7 +575,8 @@ impl<'a> Walker<'a> {
                 let mut steps: Vec<GoStep> = Vec::new();
                 let first = names.next()?.to_string();
                 steps.extend(names.map(|n| GoStep::Field(n.to_string())));
-                steps.push(GoStep::Index);
+                let args = ty.child_by_field_name("type_arguments")?;
+                steps.push(GoStep::Inst(self.type_arguments(args)));
                 steps.push(GoStep::Call(0));
                 Some(GoExpr {
                     head: GoHead::Name(first),
@@ -417,7 +595,29 @@ impl<'a> Walker<'a> {
                 let builtin = cgg_core::stdlib::GO_BUILTIN_FUNCS.contains(&name)
                     && !self.bindings.contains_key(name);
                 if !builtin {
-                    return step(Some(f), GoStep::Call(0));
+                    // `F[T](x)`: `F[T]` reads as an element of `F`.
+                    let given = match field("type_arguments") {
+                        Some(a) => Some((f, self.type_arguments(a))),
+                        None if f.kind() == "index_expression" => {
+                            let mut at = f.child_by_field_name("index")?;
+                            if at.kind() == "unary_expression" {
+                                at = at.child_by_field_name("operand")?;
+                            }
+                            let of = f.child_by_field_name("operand")?;
+                            Some((of, vec![self.type_of(at)]))
+                        }
+                        None => None,
+                    };
+                    let (f, before) = match given {
+                        Some((f, types)) => (f, Some(GoStep::Inst(types))),
+                        None if self.by_name(f) => (f, self.arguments(v)),
+                        None => (f, None),
+                    };
+                    let mut e = step(Some(f), GoStep::Call(0))?;
+                    if let Some(before) = before {
+                        e.steps.insert(e.steps.len() - 1, before);
+                    }
+                    return Some(e);
                 }
                 let first = field("arguments")?.named_child(0)?;
                 match name {
@@ -450,16 +650,25 @@ impl<'a> Walker<'a> {
             .filter(|t| *t != GoType::Unknown);
         if self.inside == 0 {
             for (i, name) in names.iter().enumerate() {
-                let ty = declared.clone().or_else(|| {
+                let value = || {
                     let v = values.get(i).filter(|_| values.len() == names.len())?;
-                    match self.value(*v)? {
-                        GoExpr {
-                            head: GoHead::Type(ty),
+                    self.value(*v)
+                };
+                let mut ty = declared.clone();
+                if ty.is_none() {
+                    match value() {
+                        Some(GoExpr {
+                            head: GoHead::Type(t),
                             steps,
-                        } if steps.is_empty() => Some(ty),
-                        _ => None,
+                        }) if steps.is_empty() => ty = Some(t),
+                        Some(e)
+                            if e.steps.iter().any(|s| matches!(s, GoStep::Inst(_))) =>
+                        {
+                            self.out.made.push((self.text(*name).to_string(), e));
+                        }
+                        _ => {}
                     }
-                });
+                }
                 // One of a named type is in `FileFacts::module_types`.
                 if let Some(ty) =
                     ty.filter(|t| !matches!(t, GoType::Named(_) | GoType::Interface))
@@ -698,6 +907,7 @@ fn parts(t: &GoType) -> usize {
         GoType::List(e) | GoType::Chan(e) => parts(e),
         GoType::Map(kv) => parts(&kv.0) + parts(&kv.1),
         GoType::Func(rs) => rs.iter().map(parts).sum(),
+        GoType::Inst(_, args) => args.iter().map(parts).sum(),
         GoType::Struct(fs) => fs.iter().map(|(_, t)| parts(t)).sum(),
         _ => 0,
     }

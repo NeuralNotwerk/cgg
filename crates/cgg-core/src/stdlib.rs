@@ -3541,6 +3541,26 @@ pub const GO_GENERIC_PACKAGES: &[&str] = &[
     "slices",
 ];
 
+/// How a value of a generic type gives one of its type arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GoGives {
+    /// The result of the method.
+    Result,
+    /// The first and the second variable of `range`.
+    First,
+    Second,
+}
+
+/// Go's standard generic types whose members give a type argument:
+/// `(package, type or type.method, how, which argument)`.
+pub const GO_GENERIC_MEMBERS: &[(&str, &str, GoGives, usize)] = &[
+    ("iter", "Seq", GoGives::First, 0),
+    ("iter", "Seq2", GoGives::First, 0),
+    ("iter", "Seq2", GoGives::Second, 1),
+    ("sync/atomic", "Pointer.Load", GoGives::Result, 0),
+    ("sync/atomic", "Pointer.Swap", GoGives::Result, 0),
+];
+
 /// Go's predeclared functions: `x := make(…)`, `p := new(T)` call no
 /// function of the calling package (WS27).
 pub const GO_BUILTIN_FUNCS: &[&str] = &[

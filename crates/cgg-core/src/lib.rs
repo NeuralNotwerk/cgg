@@ -80,7 +80,7 @@ pub use facts::{
     ErlangImport, ExportRecord, FIELD_VALUE_SUFFIX, FORTRAN_PROGRAM_ATTR, FRIEND_ATTR,
     FSHARP_AUTO_OPEN_ATTR, FSHARP_EXTENSION_ATTR, FSHARP_MODULE_ATTR, FSHARP_REC_ATTR,
     FieldType, FieldValue, FileFacts, FnMacro, ForeignDecl, FunctionReturn,
-    GENERATED_OWNER_ATTR, GoExpr, GoFacts, GoHead, GoReceiver, GoStep, GoType, GoValue,
+    GENERATED_OWNER_ATTR, GoExpr, GoFacts, GoGeneric, GoHead, GoReceiver, GoStep, GoType, GoValue,
     HASKELL_TYPECLASS_MEMBER_ATTR, HDL_INTERFACE_ATTR, HDL_TESTBENCH_ATTR,
     HELD_OBJECT_ATTR, HandedFunction, HandlerFactory, HaskellClass, HaskellExport,
     HaskellFacts, HaskellImport, HaskellTypeItem, HclFacts, HclRef, HeldTarget,
