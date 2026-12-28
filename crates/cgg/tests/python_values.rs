@@ -414,3 +414,19 @@ fn a_class_over_a_parameter_may_implement_a_protocol() {
         &["a.Whole.put_one medium", "a.make.Made.put_one medium"],
     );
 }
+
+/// Each of many checks in one function is read where it holds.
+#[test]
+fn many_checks_of_one_name_are_all_read() {
+    let checks = "    if isinstance(x, A): x.run()\n".repeat(60);
+    let src = format!(
+        "class A:\n    def run(self): pass\nclass B:\n    def run(self): pass\n\
+         def f(x):\n{checks}"
+    );
+    let g = graph(&[("m.py", src.as_str())]);
+    let sure = |e: &&serde_json::Value| e["confidence"] == "high";
+    assert_eq!(
+        g["edges"].as_array().unwrap().iter().filter(sure).count(),
+        60
+    );
+}

@@ -353,10 +353,11 @@ impl<'t> Walker<'t> {
     /// is read, if it still holds what it held.
     fn told(&self, name: &'t str, scope: u32, at: At, pos: u32) -> Option<PyType> {
         let checks = self.checks.get(&(self.holder(at.scope), name))?;
-        let near = checks.iter().rev().take(MAX_CHECKS);
+        let before = checks.partition_point(|c| c.start <= pos);
+        let near = checks[..before].iter().rev().take(MAX_CHECKS);
         let check = near
             .filter(|c| c.start <= pos && pos < c.end)
-            .max_by_key(|c| c.at)?;
+            .max_by_key(|c| (c.start, c.at))?;
         let s = &self.scopes[scope as usize];
         // Another's name, a comprehension's or a parameter's.
         if self.blocks[s.block as usize].start > check.at {
@@ -1077,6 +1078,9 @@ impl<'t> Walker<'t> {
     // ---- values ----
 
     fn finish(mut self) -> PyValues {
+        for checks in self.checks.values_mut() {
+            checks.sort_by_key(|c| (c.start, c.at));
+        }
         for (i, s) in self.scopes.iter_mut().enumerate() {
             let whole = s.block;
             let function = s.kind == ScopeKind::Function;
