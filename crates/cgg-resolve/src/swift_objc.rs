@@ -353,7 +353,10 @@ impl Bridge {
                 };
                 out.methods.push(Method {
                     owner: owner.clone(),
-                    class_side: d.variant == DefVariant::StaticMethod,
+                    class_side: d.variant == DefVariant::StaticMethod
+                        || d.signature_hint
+                            .split_once("func ")
+                            .is_some_and(|(m, _)| m.split(' ').any(|w| w == "class")),
                     selector,
                     returns,
                     file: f.file,

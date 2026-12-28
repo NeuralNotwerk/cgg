@@ -62,6 +62,7 @@ pub mod determinism;
 pub mod dispatch_certainty;
 pub mod dynamic_symbols;
 pub mod eex;
+pub mod element_values;
 pub mod elixir_names;
 pub mod entry_scoping;
 pub mod erb;

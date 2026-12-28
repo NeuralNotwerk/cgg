@@ -441,9 +441,12 @@ impl<'a> Walker<'a> {
 }
 
 fn kids(n: Node<'_>) -> Vec<Node<'_>> {
+    if n.named_child_count() == 0 {
+        return Vec::new();
+    }
     let mut c = n.walk();
     n.named_children(&mut c)
-        .filter(|k| !k.kind().contains("comment"))
+        .filter(|k| !k.is_extra() || k.is_error())
         .collect()
 }
 

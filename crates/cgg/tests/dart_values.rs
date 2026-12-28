@@ -210,7 +210,7 @@ fn a_chain_headed_by_a_name_in_scope_is_typed_by_its_last_member() {
 }
 
 #[test]
-fn a_type_parameter_says_nothing_of_the_class() {
+fn a_field_of_a_type_parameter_has_the_argument_given() {
     let c = Calls::of(&[
         ("lib.dart", LIB),
         (
@@ -221,7 +221,7 @@ fn a_type_parameter_says_nothing_of_the_class() {
              void call(Box<Db> b) { b.take().save(); }\n",
         ),
     ]);
-    c.check("field", GUESS);
+    c.check("field", &["Db.save high"]);
     c.check(
         "call",
         &["Box.take high", "Db.save medium", "Log.save medium"],

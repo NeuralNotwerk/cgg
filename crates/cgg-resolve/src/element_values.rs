@@ -17,7 +17,7 @@ use cgg_core::stdlib::element_types::{
     Gives, Holds, dart_property, extended_as, gives, holds, swift_takes_two, takes,
 };
 use cgg_core::{DefRecord, FileFacts, RefRecord};
-use cgg_lang::element_values::parameters;
+use cgg_lang::element_values::{Parameter, parameters};
 
 use crate::member_types::{Extensions, Members, last_segment};
 use crate::swift_values::OutsideValues;
@@ -26,6 +26,9 @@ use crate::swift_values::OutsideValues;
 const MAX_STEPS: u8 = 8;
 /// Names in a type; a larger one is not followed.
 const MAX_SIZE: usize = 48;
+
+/// Classes looked through above one.
+const MAX_ABOVE: usize = 64;
 
 /// What a call is made on.
 pub(crate) enum Receiver {
@@ -129,7 +132,17 @@ pub(crate) struct Elements<'a> {
     facts: &'a [FileFacts],
     /// The functions of the Dart files by their full names, once a call is
     /// read by what it takes.
-    functions: OnceLock<HashMap<&'a str, Vec<(FileId, &'a DefRecord)>>>,
+    functions: OnceLock<HashMap<&'a str, Vec<Function<'a>>>>,
+    /// Dart methods marked `@override` that no class of the tree above theirs
+    /// declares: a value of an outside type may answer with one.
+    overrides: HashSet<&'a str>,
+}
+
+/// A Dart function, and the parameters its signature has once one is asked for.
+struct Function<'a> {
+    file: FileId,
+    def: &'a DefRecord,
+    takes: OnceLock<Option<Vec<Parameter>>>,
 }
 
 /// The file a type is written in, and the declaration around it.
@@ -149,6 +162,7 @@ impl<'a> Elements<'a> {
             outside: OutsideValues::build(facts, members),
             facts,
             functions: OnceLock::new(),
+            overrides: HashSet::new(),
         };
         for f in facts {
             let Some(e) = &f.elements else { continue };
@@ -189,7 +203,44 @@ impl<'a> Elements<'a> {
                 lang.globals.entry(name).or_default().push((f.file, ty));
             }
         }
+        out.overrides = out.overriding();
         out
+    }
+
+    fn overriding(&self) -> HashSet<&'a str> {
+        let dart = || self.facts.iter().filter(|f| f.language == "dart");
+        let defs = || dart().flat_map(|f| &f.definitions);
+        let known: HashSet<&str> = defs().map(|d| d.qualified_name.as_str()).collect();
+        let above = |class: &'a str, name: &str| {
+            let mut next = vec![class];
+            let mut seen: HashSet<&str> = HashSet::new();
+            while let Some(class) = next.pop() {
+                if seen.len() > MAX_ABOVE {
+                    return false;
+                }
+                if !seen.insert(class) {
+                    continue;
+                }
+                if seen.len() > 1 && known.contains(format!("{class}::{name}").as_str()) {
+                    return true;
+                }
+                let decls = self.dart.decls.get(class).into_iter().flatten();
+                for base in decls.flat_map(|(_, d)| &d.bases) {
+                    if let ElType::Named(base, _) = base {
+                        next.push(last_segment(base));
+                    }
+                }
+            }
+            false
+        };
+        let marked = defs().filter(|d| d.attributes.iter().any(|a| a == "@override"));
+        marked
+            .filter_map(|d| {
+                let class = d.qualified_name.strip_suffix(d.simple_name.as_str())?;
+                let class = class.strip_suffix("::")?;
+                (!above(class, &d.simple_name)).then_some(d.simple_name.as_str())
+            })
+            .collect()
     }
 
     fn lang(&self, lang: &str) -> &Lang<'a> {
@@ -775,12 +826,16 @@ impl<'a> Elements<'a> {
 
     // ---- what a Dart function takes ----
 
-    fn functions(&self) -> &HashMap<&'a str, Vec<(FileId, &'a DefRecord)>> {
+    fn functions(&self) -> &HashMap<&'a str, Vec<Function<'a>>> {
         self.functions.get_or_init(|| {
-            let mut out: HashMap<&str, Vec<(FileId, &DefRecord)>> = HashMap::new();
+            let mut out: HashMap<&str, Vec<Function>> = HashMap::new();
             for f in self.facts.iter().filter(|f| f.language == "dart") {
                 for d in f.definitions.iter().filter(|d| !d.is_nested_fn()) {
-                    out.entry(&d.qualified_name).or_default().push((f.file, d));
+                    out.entry(&d.qualified_name).or_default().push(Function {
+                        file: f.file,
+                        def: d,
+                        takes: OnceLock::new(),
+                    });
                 }
             }
             out
@@ -809,10 +864,11 @@ impl<'a> Elements<'a> {
                 }
                 let all = self.functions().get(name.as_str());
                 let files: Vec<FileId> =
-                    all.into_iter().flatten().map(|(f, _)| *f).collect();
+                    all.into_iter().flatten().map(|f| f.file).collect();
                 let lib = &self.members.lib;
                 if let Some(seen) = lib.dart_declaring(f.file, None, name, &files) {
-                    let all = all.into_iter().flatten().filter(|(f, _)| seen.contains(f));
+                    let all =
+                        all.into_iter().flatten().filter(|f| seen.contains(&f.file));
                     return self.takes(all, &[], None, place).unwrap_or(Ty::Unknown);
                 }
                 match &out[callee as usize] {
@@ -886,7 +942,7 @@ impl<'a> Elements<'a> {
     /// `place`; `None` for no function.
     fn takes<'d>(
         &self,
-        all: impl Iterator<Item = &'d (FileId, &'a DefRecord)>,
+        all: impl Iterator<Item = &'d Function<'a>>,
         params: &'a [(String, ElType)],
         on: Option<&Ty<'a>>,
         (place, label): (u32, &str),
@@ -895,10 +951,10 @@ impl<'a> Elements<'a> {
         'a: 'd,
     {
         let mut found = None;
-        for (file, d) in all {
-            let read = parameters(&d.signature_hint, &d.simple_name);
-            let param = read.and_then(|all| {
-                let mut same = all.into_iter().filter(|p| p.named != label.is_empty());
+        for f in all {
+            let read = || parameters(&f.def.signature_hint, &f.def.simple_name);
+            let param = f.takes.get_or_init(read).as_ref().and_then(|all| {
+                let mut same = all.iter().filter(|p| p.named != label.is_empty());
                 match label {
                     "" => same.nth(place as usize),
                     _ => same.find(|p| p.name == label),
@@ -908,7 +964,7 @@ impl<'a> Elements<'a> {
                 (Some(p), Some(on @ Ty::Tree(class, args))) if p.field => self
                     .declared("dart", class, args, on, &p.name)
                     .unwrap_or(Ty::Unknown),
-                (Some(p), on) => self.written(*file, &p.ty, params, on),
+                (Some(p), on) => self.written(f.file, &p.ty, params, on),
                 (None, _) => Ty::Unknown,
             };
             match &found {
@@ -1056,6 +1112,9 @@ impl<'a> Elements<'a> {
                 && (p.start_byte..p.end_byte).contains(&r.site_byte)
         });
         if checked || self.members.outside(f, name) && matches!(ty, Ty::Tree(..)) {
+            return None;
+        }
+        if matches!(ty, Ty::Outside(..)) && self.overrides.contains(r.name.as_str()) {
             return None;
         }
         let extended = extensions.declare("dart", &r.name);

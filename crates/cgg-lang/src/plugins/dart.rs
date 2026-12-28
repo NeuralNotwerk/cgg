@@ -77,6 +77,10 @@ impl LanguagePlugin for DartPlugin {
     }
 }
 
+/// The longest parameter list of a primary constructor read for its default
+/// values.
+const MAX_PRIMARY: usize = 32 * 1024;
+
 struct DartWalker<'a> {
     /// Record tear-offs as value references; see
     /// `crate::ExtractCtx::reference_sites`.
@@ -681,7 +685,8 @@ impl<'a> DartWalker<'a> {
     fn record_defaults(&mut self, class: Node, primary: &super::dart_headers::Primary) {
         let at = primary.params.clone();
         let params = &self.source[at.clone()];
-        if !params.contains(&b'=') {
+        // Text the grammar cannot read costs the square of its length.
+        if !params.contains(&b'=') || params.len() > MAX_PRIMARY {
             return;
         }
         let head = b"class C { C";

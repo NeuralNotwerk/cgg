@@ -240,7 +240,10 @@ impl<'a> Walker<'a> {
                 let Some(on) = v.named_child(0) else {
                     return ElType::Unknown;
                 };
-                if self.subscript(v).is_some() {
+                if child(v, "call_suffix")
+                    .and_then(|s| self.subscript(s))
+                    .is_some()
+                {
                     return ElType::Unknown;
                 }
                 match on.kind() {
@@ -406,9 +409,11 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// The argument list of a subscript.
-    fn subscript(&self, n: Node<'a>) -> Option<Node<'a>> {
-        let suffix = child(n, "call_suffix")?;
+    /// The argument list of a subscript, in the suffix of a call.
+    fn subscript(&self, suffix: Node<'a>) -> Option<Node<'a>> {
+        if !matches!(self.src.get(suffix.start_byte()), Some(b'[')) {
+            return None;
+        }
         let args = child(suffix, "value_arguments")?;
         (self.src.get(args.start_byte()) == Some(&b'[')).then_some(args)
     }
@@ -611,6 +616,12 @@ impl<'a> Walker<'a> {
         (op, ElType::Unknown)
     }
 
+    /// Whether a `?` is written before `n`, on what it is read off.
+    fn optional_before(&self, n: Node<'a>) -> bool {
+        let before = self.src[..n.start_byte()].iter().rev();
+        before.copied().find(|b| !b.is_ascii_whitespace()) == Some(b'?')
+    }
+
     /// What a member is read off, and the member.
     fn swift_member(&mut self, n: Node<'a>) -> (u32, u32) {
         let mut on = EL_NONE;
@@ -620,16 +631,13 @@ impl<'a> Walker<'a> {
                 _ => self.swift(t),
             };
         }
-        let mut c = n.walk();
-        let opens = n
-            .children(&mut c)
-            .any(|k| self.src.get(k.start_byte()) == Some(&b'?'));
-        if opens {
+        let after = n.child_by_field_name("suffix");
+        if let Some(after) = after
+            && self.optional_before(after)
+        {
             on = self.off(on, ElValue::Unwrap(on));
         }
-        let suffix = n
-            .child_by_field_name("suffix")
-            .and_then(|s| s.child_by_field_name("suffix"));
+        let suffix = after.and_then(|s| s.child_by_field_name("suffix"));
         let Some(suffix) = suffix else {
             return (on, EL_NONE);
         };
@@ -643,15 +651,14 @@ impl<'a> Walker<'a> {
     }
 
     fn swift_call(&mut self, n: Node<'a>) -> u32 {
-        let Some(f) = n.named_child(0) else {
+        let parts = kids(n);
+        let Some(&f) = parts.first() else {
             return EL_NONE;
         };
-        if let Some(args) = self.subscript(n) {
+        let suffix = parts.iter().find(|k| k.kind() == "call_suffix").copied();
+        if let Some(args) = suffix.and_then(|s| self.subscript(s)) {
             let mut on = self.swift(f);
-            let mut c = n.walk();
-            if n.children(&mut c)
-                .any(|k| self.src.get(k.start_byte()) == Some(&b'?'))
-            {
+            if suffix.is_some_and(|s| self.optional_before(s)) {
                 on = self.off(on, ElValue::Unwrap(on));
             }
             let mut slice = false;
@@ -670,7 +677,6 @@ impl<'a> Walker<'a> {
                 v
             };
         }
-        let suffix = child(n, "call_suffix");
         // `[A]()`.
         if matches!(f.kind(), "array_literal" | "dictionary_literal") {
             if let Some(s) = suffix {

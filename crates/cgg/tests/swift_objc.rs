@@ -191,3 +191,39 @@ fn a_swift_string_is_an_ns_string() {
     ]);
     only(&es, "Doc::go", &["NSString::quoted high"]);
 }
+
+/// Swift's extension of a framework class is a category of it, under the name
+/// Objective-C has for the class.
+#[test]
+fn objective_c_reaches_a_swift_extension_of_a_framework_class() {
+    let es = edges(&[
+        (
+            "a.swift",
+            "extension Bundle { @objc func check(isMenu: Bool) {}\n\
+             \x20 func hidden() {} }\n\
+             extension UserDefaults { @objc class func make() {} }\n\
+             extension NSView { @objc func tint() {} }\n\
+             class Timer { @objc func stop() {} }\n\
+             extension Timer { @objc func pause() {} }\n",
+        ),
+        (
+            "b.m",
+            "@interface V : NSView\n@end\n@implementation V\n\
+             - (void)a { [NSBundle.mainBundle checkWithIsMenu:YES]; }\n\
+             - (void)b { [[NSBundle mainBundle] checkWithIsMenu:YES]; }\n\
+             - (void)c { NSBundle *b = [self find]; [b checkWithIsMenu:YES]; }\n\
+             - (void)d { [[NSBundle mainBundle] hidden]; }\n\
+             - (void)e { [NSUserDefaults make]; }\n\
+             - (void)f { [self tint]; }\n\
+             - (void)g:(NSTimer *)t { [t pause]; }\n@end\n",
+        ),
+    ]);
+    for of in ["a", "b", "c"] {
+        let of = format!("V::{of}");
+        only(&es, &of, &["Bundle.check high"]);
+    }
+    only(&es, "V::d", &[]);
+    only(&es, "V::e", &["UserDefaults.make high"]);
+    only(&es, "V::f", &["NSView.tint high"]);
+    only(&es, "V::g", &[]);
+}

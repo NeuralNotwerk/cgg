@@ -206,3 +206,23 @@ fn a_type_that_holds_another_does_not_stand_for_it() {
     only(&es, "Task.resume", &["Request.resume high"]);
     only(&es, "t", &["Request.resume medium", "Task.resume medium"]);
 }
+
+/// A raw identifier may hold a quote or a backslash; a backtick in a string
+/// starts none.
+#[test]
+fn a_raw_identifier_with_a_quote_names_a_function() {
+    let es = edges(&[(
+        "a.swift",
+        "class T {\n  func `say \"hi\" now`() { helper() }\n\
+         \x20 func `back \\\\ slash`() { helper() }\n\
+         \x20 func `plain two`() { helper() }\n}\n\
+         func helper() {}\n\
+         func c(t: T) { t.`say \"hi\" now`(); t.`plain two`() }\n\
+         func s() { print(\"func `\", \"`\"); helper() }\n",
+    )]);
+    only(&es, "T.`say \"hi\" now`", &["helper high"]);
+    only(&es, "T.`back \\\\ slash`", &["helper high"]);
+    only(&es, "s", &["helper high"]);
+    let calls = ["T.`plain two` high", "T.`say \"hi\" now` high"];
+    only(&es, "c", &calls);
+}

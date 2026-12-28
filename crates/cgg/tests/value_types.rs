@@ -530,7 +530,7 @@ fn swift_member_chains_have_the_type_of_their_last_member() {
     for nothing in ["outside", "middle", "held", "closure"] {
         c.check(nothing, &[]);
     }
-    c.check("block", &["App.find high"]);
+    c.check("block", &["App.find high", "Store.save high"]);
 }
 
 #[test]
