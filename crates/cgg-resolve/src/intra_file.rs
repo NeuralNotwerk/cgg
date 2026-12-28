@@ -5360,9 +5360,9 @@ mod tests {
     /// A bare call in a member reaches the members of its own type, the
     /// types enclosing it, its bases and imports — never those of an
     /// unrelated type of the same file, which bound `high` before 0.18.2.
-    /// Groovy keeps it (a closure delegate may supply the receiver; Kotlin
-    /// only in a lambda), and C++ (namespace functions
-    /// recorded like members, argument-dependent lookup), at medium.
+    /// Groovy and Kotlin keep it in a closure (whose delegate may supply the
+    /// receiver), and C++ (namespace functions recorded like members,
+    /// argument-dependent lookup) anywhere, at medium.
     #[test]
     fn a_bare_call_reaches_only_members_in_scope() {
         for (lang, sep, want) in [
@@ -5377,7 +5377,7 @@ mod tests {
             ("fsharp", ".", None),
             ("powershell", ".", None),
             ("kotlin", ".", None),
-            ("groovy", ".", Some(Confidence::Medium)),
+            ("groovy", ".", None),
         ] {
             let q = |o: &str, n: &str| format!("{o}{sep}{n}");
             let defs = vec![

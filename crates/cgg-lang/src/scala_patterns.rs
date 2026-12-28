@@ -246,6 +246,8 @@ impl<'s> Binder<'_, 's> {
                         && p.kind() == "identifier"
                         && variable(self.text(*p))
                         && whole
+                        && !sequence
+                        && !matches!(class, "Option" | "Some" | "Left" | "Right")
                         && let Some(class) = nominal("scala", class)
                     {
                         self.push(*p, part_of(class, i, parts.len()));

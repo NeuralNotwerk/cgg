@@ -1559,7 +1559,8 @@ mod tests {
     /// result; a call through a receiver does not, and a local's written
     /// type is its type. The
     /// typed field is recorded as the declared type of `this.c` in each
-    /// method of the class instead (issue #18).
+    /// method of the class instead (issue #18), the `<instance-init>` of
+    /// `a`, `b` and `c` included.
     #[test]
     fn call_results_type_their_locals() {
         let f = extract(
@@ -1572,7 +1573,7 @@ mod tests {
             .filter(|l| l.var_name.starts_with("this."))
             .map(|l| (l.var_name.as_str(), l.type_name.as_str()))
             .collect();
-        assert_eq!(fields, vec![("this.c", "Foo")]);
+        assert_eq!(fields, vec![("this.c", "Foo"), ("this.c", "Foo")]);
         let got: Vec<(&str, &str)> = f
             .local_types
             .iter()
