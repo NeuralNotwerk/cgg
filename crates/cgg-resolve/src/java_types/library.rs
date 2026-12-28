@@ -352,14 +352,7 @@ fn from_collectors(e: &mut Eval, on: u32, name: u32) -> bool {
             if matches!(&*t, Ty::Outside(p, _) if p == COLLECTORS));
     }
     let name = e.java.name(name);
-    e.java.imports.iter().any(|i| {
-        i.is_static
-            && match i.path.strip_prefix(COLLECTORS) {
-                Some("") => i.star,
-                Some(m) => !i.star && m.strip_prefix('.') == Some(name),
-                None => false,
-            }
-    })
+    e.w.brings(e.file, name).any(|(of, _)| of == COLLECTORS)
 }
 
 /// What a method of an outside type that no table lists gives: another

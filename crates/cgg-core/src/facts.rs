@@ -1901,7 +1901,8 @@ pub struct FileFacts {
     /// class a receiver is built with (`ruby_types`). Lua: the function a
     /// local, a field or a method name holds (`lua_tables`). Solidity and
     /// Apex: the function the declared types select (`solidity_types`,
-    /// `apex_types`). An Aura bundle's script: the function of its helper
+    /// `apex_types`), and so Java for a receiver that is no `this`
+    /// (`java_types`). An Aura bundle's script: the function of its helper
     /// (`aura_helpers`).
     /// In-memory only.
     #[serde(skip)]
@@ -1997,7 +1998,8 @@ pub struct FileFacts {
     /// Go: the calls whose receiver's declared type is a dependency's
     /// (`s.hc.Do()`, `hc *http.Client`), by index in
     /// [`Self::references`], with the import path. No callable of the tree
-    /// is the callee. Filled by type propagation; in-memory only.
+    /// is the callee. Filled by type propagation. Java: the same, with the
+    /// type's path (`java_types`). In-memory only.
     #[serde(skip)]
     pub dep_receivers: HashMap<usize, String>,
     /// Go: the functions written into struct fields, for framework rules

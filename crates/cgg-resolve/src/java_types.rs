@@ -12,7 +12,8 @@
 //! JDK give is in [`library`].
 //!
 //! A call names the method its receiver's declared type declares or
-//! inherits, never an override. Overloads are told apart by argument count.
+//! inherits, never an override. Overloads are told apart by the number and the
+//! types of the arguments ([`overload`]).
 //! A value whose type cannot be settled leaves its call as it was: an
 //! outside type is one an import, a full path or the JDK's own tables name,
 //! never merely one the tree does not declare.
@@ -185,6 +186,10 @@ struct File<'a> {
     singles: HashMap<&'a str, &'a str>,
     /// `import a.*;`.
     stars: Vec<&'a str>,
+    /// Name → the types it is taken from, of `import static a.B.name;`.
+    members: HashMap<&'a str, Vec<&'a str>>,
+    /// `import static a.B.*;`.
+    member_stars: Vec<&'a str>,
     spans: Nest,
     params: HashMap<&'a str, Nest>,
 }
@@ -338,13 +343,19 @@ impl<'a> World<'a> {
         }
         let mut singles = HashMap::new();
         let mut stars = Vec::new();
+        let mut members = HashMap::new();
+        let mut member_stars = Vec::new();
         for i in &java.imports {
             if i.star {
-                if !i.is_static {
-                    stars.push(i.path.as_str());
+                match i.is_static {
+                    true => member_stars.push(i.path.as_str()),
+                    false => stars.push(i.path.as_str()),
                 }
             } else {
-                let name = i.path.rsplit('.').next().unwrap_or("");
+                let (of, name) = i.path.rsplit_once('.').unwrap_or(("", &i.path));
+                if i.is_static {
+                    members.entry(name).or_insert_with(Vec::new).push(of);
+                }
                 // `import static a.B.C;` may name a class or a member.
                 if !i.is_static || name.starts_with(char::is_uppercase) {
                     singles.entry(name).or_insert(i.path.as_str());
@@ -371,6 +382,8 @@ impl<'a> World<'a> {
             dir,
             singles,
             stars,
+            members,
+            member_stars,
             spans: Nest::build(spans),
             params: params
                 .into_iter()
@@ -627,6 +640,19 @@ impl<'a> World<'a> {
             (None, Some(_)) => self.at_path(file, path),
             (None, None) => Named::Unknown,
         }
+    }
+
+    /// The types `import static` takes a member of this name from; `true`
+    /// with those it takes every member from.
+    fn brings(
+        &self,
+        file: usize,
+        name: &str,
+    ) -> impl Iterator<Item = (&'a str, bool)> + use<'_, 'a> {
+        let f = &self.files[file];
+        let named = f.members.get(name).into_iter().flatten();
+        let named = named.map(|of| (*of, false));
+        named.chain(f.member_stars.iter().map(|of| (*of, true)))
     }
 
     /// What the first name of a type means: a class around, one those
@@ -1150,14 +1176,7 @@ impl<'w, 'a> Eval<'w, 'a> {
         if let Some(l) = local {
             return self.local(l);
         }
-        for i in self.java.imports.iter().filter(|i| i.is_static) {
-            let of = match i.star {
-                true => i.path.as_str(),
-                false => match i.path.rsplit_once('.') {
-                    Some((of, m)) if m == name => of,
-                    _ => continue,
-                },
-            };
+        for (of, _) in self.w.brings(self.file, name) {
             if let Named::Class(c) = self.w.at_path(self.file, of)
                 && let Some(t) = self.w.field(c, &None, name)
             {
@@ -1375,14 +1394,7 @@ impl<'w, 'a> Eval<'w, 'a> {
             }
             around = k.outer;
         }
-        for i in self.java.imports.iter().filter(|i| i.is_static) {
-            let of = match i.star {
-                true => i.path.as_str(),
-                false => match i.path.rsplit_once('.') {
-                    Some((of, m)) if m == name => of,
-                    _ => continue,
-                },
-            };
+        for (of, star) in self.w.brings(self.file, name) {
             match self.w.at_path(self.file, of) {
                 Named::Class(c) => {
                     let found = self.w.methods(c, &None, name, args.len());
@@ -1392,7 +1404,7 @@ impl<'w, 'a> Eval<'w, 'a> {
                     }
                 }
                 Named::Outside(p)
-                    if !i.star || cgg_core::stdlib::java_gives_first(&p, name) =>
+                    if !star || cgg_core::stdlib::java_gives_first(&p, name) =>
                 {
                     return library::static_result(self, &p, name, args);
                 }
@@ -1731,12 +1743,7 @@ impl<'w, 'a> Eval<'w, 'a> {
                         }
                         around = self.w.classes[c].outer;
                     }
-                    let i = self.java.imports.iter().find(|i| {
-                        i.is_static
-                            && !i.star
-                            && i.path.rsplit_once('.').is_some_and(|(_, m)| m == name)
-                    });
-                    let of = i.and_then(|i| i.path.rsplit_once('.'));
+                    let of = self.w.brings(self.file, name).find(|(_, star)| !star);
                     return match of.map(|(of, _)| self.w.at_path(self.file, of)) {
                         Some(Named::Class(c)) => {
                             let found = self.w.methods(c, &None, name, args.len());

@@ -293,7 +293,6 @@ public class U {
         &[
             "p.U.a > p.A.o:5",
             "p.U.a > p.B.fin:3",
-            "p.U.b > p.A.o:5",
             "p.U.b > p.B.fin:3",
             "p.U.c > p.B.fin:3",
             "p.U.d > p.A.w:4",

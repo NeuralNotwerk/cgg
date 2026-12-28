@@ -5724,7 +5724,7 @@ fn shaped_java_receivers_resolve_as_their_typed_form() {
         tmp.path(),
         "Main.java",
         concat!(
-            "class Main {\n  Object make() { return null; }\n",
+            "class Main {\n  Unk make() { return null; }\n",
             "  void run(Object o, Foo f) {\n",
             "    (f).m();\n    ((Foo) o).m();\n    new Foo().m();\n    (new Foo()).m();\n",
             "  }\n  void near() { make().m(); }\n}\n",

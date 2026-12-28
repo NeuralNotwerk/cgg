@@ -838,8 +838,18 @@ impl<'a> Reader<'a> {
             | "octal_integer_literal"
             | "binary_integer_literal"
             | "decimal_floating_point_literal"
-            | "hex_floating_point_literal"
-            | "character_literal" => self.value(node, "int"),
+            | "hex_floating_point_literal" => {
+                let float = node.kind().contains("floating");
+                let last = node.end_byte().checked_sub(1).map(|i| self.source[i]);
+                let ty = match last {
+                    Some(b'l' | b'L') if !float => "long",
+                    Some(b'f' | b'F') if float => "float",
+                    _ if float => "double",
+                    _ => "int",
+                };
+                self.value(node, ty)
+            }
+            "character_literal" => self.value(node, "char"),
             "class_literal" => {
                 let ty = node.named_child(0).map(|t| self.ty(t)).unwrap_or_default();
                 let ty = self.push_type(ty);
