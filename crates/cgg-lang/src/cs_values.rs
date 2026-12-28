@@ -384,7 +384,12 @@ impl<'a> Walker<'a> {
             }
             CsKind::Type => {
                 // `record R(Foo F)`, `class C(IRepo repo)`.
-                for p in child(n, "parameter_list").map(named).unwrap_or_default() {
+                let list = child(n, "parameter_list");
+                if list.is_some() && n.kind().starts_with("record") {
+                    let method = self.method_of(n, 0);
+                    self.member("Deconstruct".into(), CsType::Unknown, Some(method));
+                }
+                for p in list.map(named).unwrap_or_default() {
                     if let Some(name) = field(p, "name") {
                         let ty = self.written(field(p, "type"));
                         self.member(self.text(name).to_string(), ty, None);
@@ -437,7 +442,8 @@ impl<'a> Walker<'a> {
             type_params: type_params as u32,
             extension: false,
         };
-        let Some(list) = field(n, "parameters") else {
+        let list = field(n, "parameters").or_else(|| child(n, "parameter_list"));
+        let Some(list) = list else {
             return out;
         };
         let modified = |p: Node, by: &str| {
@@ -860,6 +866,14 @@ impl<'a> Walker<'a> {
                 CS_NONE
             }
             "query_expression" => self.query(n),
+            "with_expression" => {
+                let mut parts = named(n).into_iter();
+                let v = parts.next().map_or(CS_NONE, |v| self.visit(v));
+                for p in parts {
+                    self.children(p);
+                }
+                v
+            }
             "typeof_expression" => {
                 self.of(CsType::Named("System.Type".to_string(), Vec::new()))
             }
@@ -899,6 +913,15 @@ impl<'a> Walker<'a> {
                     parts.push(head);
                     parts.reverse();
                     return Some(parts.join("."));
+                }
+                "alias_qualified_name" => {
+                    let (alias, name) = (field(at, "alias")?, field(at, "name")?);
+                    if self.text(alias) != "global" || name.kind() != "identifier" {
+                        return None;
+                    }
+                    parts.push(self.text(name));
+                    parts.reverse();
+                    return Some(format!("global::{}", parts.join(".")));
                 }
                 _ => return None,
             }
@@ -949,7 +972,8 @@ impl<'a> Walker<'a> {
             }
         };
         self.conditions.truncate(pushed);
-        if on.is_none() && f.kind() == "generic_name" {
+        let own = field(f, "expression").is_none_or(|e| e.kind() == "this");
+        if own && name.is_some_and(|n| n.kind() == "generic_name") {
             self.out.generic_calls.push(n.start_byte() as u32);
         }
         let (name, type_args) = name.map_or_else(Default::default, |n| self.type_args(n));

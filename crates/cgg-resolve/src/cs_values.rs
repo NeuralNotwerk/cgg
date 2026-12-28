@@ -109,6 +109,8 @@ struct Tree<'a> {
     extensions: HashMap<&'a str, Vec<At>>,
     /// The enums and delegates, which [`CsTypes`] leaves out, by bare name.
     others: HashMap<&'a str, Vec<At>>,
+    /// The types that declare a method, by its name.
+    declaring: HashMap<&'a str, Vec<Arc<str>>>,
     /// Names a method of the tree extends some type with.
     extending: HashSet<&'a str>,
     /// Methods a type of the tree may have from a base outside it, or for
@@ -126,6 +128,7 @@ impl<'a> Tree<'a> {
             info: HashMap::new(),
             extensions: HashMap::new(),
             others: HashMap::new(),
+            declaring: HashMap::new(),
             extending: HashSet::new(),
             exposed: HashSet::new(),
         };
@@ -166,6 +169,13 @@ impl<'a> Tree<'a> {
                 }
             }
             out.paths.push(paths);
+        }
+        for (path, info) in &out.info {
+            for (name, at) in &info.members {
+                if at.iter().any(|at| out.member(*at).method.is_some()) {
+                    out.declaring.entry(name).or_default().push(path.clone());
+                }
+            }
         }
         let mut exposed = HashSet::new();
         for (path, info) in &out.info {
@@ -251,6 +261,20 @@ impl<'a> Tree<'a> {
         out
     }
 
+    /// Whether a method of a type from outside the tree, which `path` or a
+    /// base of it extends, is declared by a type of the tree that is a
+    /// `path`: that declaration may be what runs, which only its name says.
+    fn runs_below(&self, path: &Arc<str>, name: &str) -> bool {
+        let owners = self.declaring.get(name).map_or(&[][..], Vec::as_slice);
+        let above = self.types.ancestors(path);
+        let is = |o: &Arc<str>| o == path || above.contains(&&**o);
+        !owners.iter().any(is)
+            && self.has_outside_base(path)
+            && owners
+                .iter()
+                .any(|o| self.types.ancestors(o).contains(&&**path))
+    }
+
     fn settled(&self, f: &FileFacts, ri: usize, ty: &Ty) -> Option<Settled> {
         let r = &f.references[ri];
         let hint = r.receiver_hint.trim_end_matches('?');
@@ -261,6 +285,9 @@ impl<'a> Tree<'a> {
                 let name = path.rsplit('.').next().unwrap_or(path);
                 // The type is written, and read where it is.
                 if last == name && !r.weak_receiver_type || hint == "super" {
+                    return None;
+                }
+                if self.runs_below(path, &r.name) {
                     return None;
                 }
                 let sure = if *guess { "?" } else { "" };
@@ -484,6 +511,23 @@ impl<'a> Eval<'_, 'a> {
                 }
                 Ty::Out(name, args) if &*name == "KeyValuePair" => {
                     args.get(*i as usize).cloned().unwrap_or(Ty::Unknown)
+                }
+                // A record's own order, or a `Deconstruct` written out.
+                Ty::Tree(path, _, args) => {
+                    let i = *i as usize;
+                    let (hits, ..) = self.find(&path, &args, "Deconstruct", |m| {
+                        m.method.as_ref().is_some_and(|m| m.params.len() > i)
+                    });
+                    match hits.as_slice() {
+                        [(at, args)] => {
+                            let m = self.tree.member(*at);
+                            let ty = m.method.as_ref().map(|m| &m.params[i]);
+                            ty.map_or(Ty::Unknown, |t| {
+                                self.written((at.0, m.owner), t, args, &[])
+                            })
+                        }
+                        _ => Ty::Unknown,
+                    }
                 }
                 _ => Ty::Unknown,
             },
@@ -763,12 +807,14 @@ impl<'a> Eval<'_, 'a> {
                     t @ (Ty::Tree(..) | Ty::Enum(_)) => {
                         ty = t;
                         rest = path.get(end + 1..).unwrap_or("");
-                        break;
                     }
-                    _ => match path.get(end + 1..) {
-                        Some(r) => end += 1 + r.find('.').unwrap_or(r.len()),
-                        None => return Ty::Unknown,
-                    },
+                    // Past the type, and the types nested in it.
+                    _ if ty != Ty::Unknown => break,
+                    _ => {}
+                }
+                match path.get(end + 1..) {
+                    Some(r) => end += 1 + r.find('.').unwrap_or(r.len()),
+                    None => break,
                 }
             }
         }
@@ -818,6 +864,9 @@ impl<'a> Eval<'_, 'a> {
     fn method(&mut self, on: &Ty, name: &str, type_args: &[Ty], args: &[Ty]) -> Target {
         if matches!(on, Ty::Unknown | Ty::Null) {
             return Target::Unknown;
+        }
+        if matches!(on, Ty::Function(_)) && name == "Invoke" {
+            return Target::Held(on.clone());
         }
         let mut open = false;
         if let Ty::Tree(path, _, own) = on {

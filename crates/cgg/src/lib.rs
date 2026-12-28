@@ -958,7 +958,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                             );
                         }
                     }
-                    if f.language == "csharp" && !f.references.is_empty() {
+                    if f.language == "csharp" {
                         let cs = cgg_lang::cs_values::collect(&out.tree, &bytes);
                         f.csharp = Some(Box::new(cs));
                     }

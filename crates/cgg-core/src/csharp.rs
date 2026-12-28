@@ -131,7 +131,8 @@ pub struct CsFacts {
     pub values: Vec<(u32, CsValue)>,
     /// In source order; of those that start together, the innermost first.
     pub sites: Vec<CsSite>,
-    /// Where a call without a receiver writes type arguments (`Gen<int>()`):
-    /// it is to a method, for a delegate takes none. Sorted.
+    /// Where a call of a member of the type around writes type arguments
+    /// (`Gen<int>()`, `this.Gen<int>()`): it is to a method, for a delegate
+    /// takes none. Sorted.
     pub generic_calls: Vec<u32>,
 }

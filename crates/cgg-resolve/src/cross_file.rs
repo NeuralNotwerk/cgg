@@ -11465,8 +11465,27 @@ pub(crate) fn csharp_extension_target(sig: &str) -> Option<(String, bool)> {
         }
         None
     })?;
-    let rest = sig[open + 1..].trim_start().strip_prefix("this ")?;
+    // `[NotNull] this X x`, `this ref X x`
+    let mut rest = sig[open + 1..].trim_start();
+    while rest.starts_with('[') {
+        let mut depth = 0i32;
+        let close = rest.char_indices().find(|(_, c)| {
+            depth += i32::from(*c == '[') - i32::from(*c == ']');
+            depth == 0
+        });
+        rest = close.map_or("", |(i, _)| rest[i + 1..].trim_start());
+    }
+    let rest = rest
+        .strip_prefix("in ")
+        .or_else(|| rest.strip_prefix("ref "))
+        .unwrap_or(rest);
+    let rest = rest.trim_start().strip_prefix("this ")?;
     let ty = rest.trim_start();
+    let ty = ty
+        .strip_prefix("in ")
+        .or_else(|| ty.strip_prefix("ref "))
+        .unwrap_or(ty)
+        .trim_start();
     let end = ty
         .char_indices()
         .find(|(_, c)| c.is_whitespace() || matches!(c, '<' | '[' | '?' | ',' | ')'))
@@ -17829,7 +17848,18 @@ fn try_resolve_ref(
             } else {
                 let recv = rh.rsplit('.').next().unwrap_or(rh);
                 let recv = recv.split('<').next().unwrap_or(recv).trim();
-                with_ancestors(lang, vec![recv.to_string()], bases_by_owner)
+                // A collection of the base library is an `IEnumerable<T>`.
+                let listed = &cgg_core::stdlib::csharp_types::CS_ELEMENTS;
+                let sequence = rh.contains('<')
+                    && !recv.ends_with("Span")
+                    && recv != "IAsyncEnumerable"
+                    && listed.iter().any(|(n, ..)| *n == recv);
+                let mut family =
+                    with_ancestors(lang, vec![recv.to_string()], bases_by_owner);
+                if sequence {
+                    family.insert("IEnumerable".to_string());
+                }
+                family
             };
             // `Table.rows.At(i)`: a member path whose type is not known.
             let maybe_array = cs_array || rh.contains('.');
@@ -25024,6 +25054,8 @@ mod tests {
             ("static void R(this P.Foo?[]? xs)", "Foo[]", false),
             ("static void R<T>(this T[] xs)", "T[]", true),
             ("static void R(this byte[] xs)", "byte[]", false),
+            ("static void R([NotNull] this Foo f)", "Foo", false),
+            ("static void R([A(\"x\")][B] this ref Foo f)", "Foo", false),
         ] {
             assert_eq!(
                 csharp_extension_target(sig),
