@@ -1731,6 +1731,12 @@ impl BaseLinks {
         table.is_some_and(|t| t.declared.contains(key))
     }
 
+    /// JS/TS: whether the class `key` is declared in `file`.
+    pub(crate) fn is_of(&self, file: FileId, key: &str) -> bool {
+        let at = key.split_once('#').and_then(|(at, _)| at.parse().ok());
+        at.is_some() && self.index_of.get(&file).copied() == at
+    }
+
     /// The class the file at `file` exports as `name`.
     pub(crate) fn class_exported(
         &self,
