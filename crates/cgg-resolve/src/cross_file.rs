@@ -3217,6 +3217,7 @@ pub fn resolve(
             links,
             &by_owner_method,
             &modix,
+            fanout_cap,
         )
     });
     let swift = crate::swift_modules::SwiftModules::build(graph, facts);
@@ -5382,7 +5383,6 @@ pub fn resolve(
                     && (matches!(r.receiver_hint.as_str(), "this" | "super")
                         || r.typed_receiver && !r.receiver_hint.contains('.')
                         || cgg_core::looks_like_type_name(&r.receiver_hint))
-                    && let Some(named) = by_simple.get(&(lang.clone(), r.name.clone()))
                     && let Some(class) = match r.receiver_hint.as_str() {
                         "this" | "super" => caller_qn.and_then(owner_from_qn),
                         ty => Some(ty),
@@ -5392,7 +5392,7 @@ pub fn resolve(
                         vec![class.rsplit('.').next().unwrap_or(class).to_string()],
                         &bases_by_owner,
                     );
-                    let mut found = js_mixins.members(graph, classes.iter(), named);
+                    let mut found = js_mixins.members(classes.iter(), &r.name);
                     if found.is_empty() || found.len() > fanout_cap {
                         resolved
                     } else {
@@ -7849,13 +7849,28 @@ fn scoped_import_views(facts: &FileFacts) -> Option<Vec<FileFacts>> {
     }
     let mut groups: std::collections::BTreeMap<Vec<usize>, Vec<usize>> =
         std::collections::BTreeMap::new();
-    for (ri, r) in facts.references.iter().enumerate() {
-        let key: Vec<usize> = scoped
-            .iter()
-            .copied()
-            .filter(|&n| facts.imports[n].visible_at(r.site_byte))
-            .collect();
+    // By place, with the scopes around it: a file may load a module in each
+    // of thousands of functions.
+    let span = |n: usize| facts.imports[n].scope.unwrap_or_default();
+    let mut opening = scoped.clone();
+    opening.sort_by_key(|&n| (span(n).0, n));
+    let mut opening = opening.into_iter().peekable();
+    let mut sites: Vec<usize> = (0..facts.references.len()).collect();
+    sites.sort_by_key(|&ri| facts.references[ri].site_byte);
+    let mut around: Vec<usize> = Vec::new();
+    for ri in sites {
+        let at = facts.references[ri].site_byte;
+        while let Some(n) = opening.next_if(|&n| span(n).0 <= at) {
+            around.push(n);
+        }
+        around.retain(|&n| facts.imports[n].visible_at(at));
+        let mut key = around.clone();
+        key.sort_unstable();
         groups.entry(key).or_default().push(ri);
+    }
+    groups.values_mut().for_each(|sites| sites.sort_unstable());
+    if matches!(facts.language.as_str(), "javascript" | "typescript") {
+        groups = share_js_views(facts, groups);
     }
     // Every call site sees every import (a file whose `using`s stand in its
     // one namespace): the file as it is.
@@ -7866,6 +7881,100 @@ fn scoped_import_views(facts: &FileFacts) -> Option<Vec<FileFacts>> {
         facts.imports[n].scope.is_none() || key.binary_search(&n).is_ok()
     };
     Some(import_views(facts, groups, visible))
+}
+
+/// The most views a JS/TS file is read in, and more for a small one: each is
+/// a copy of its facts.
+const MAX_JS_VIEWS: usize = 64;
+
+/// Puts groups of call sites that can be read together into one view, where
+/// there are too many ([`MAX_JS_VIEWS`]): no name one group's imports bind is
+/// used, or bound to something else, in the other. A group that fits in none
+/// of the views loses its scoped imports, and its calls are read by name.
+fn share_js_views(
+    facts: &FileFacts,
+    groups: std::collections::BTreeMap<Vec<usize>, Vec<usize>>,
+) -> std::collections::BTreeMap<Vec<usize>, Vec<usize>> {
+    use std::collections::{BTreeMap, BTreeSet, HashSet};
+    let size = facts.definitions.len() + facts.ts_hiding.len() + 1;
+    let most = (200_000 / size).clamp(MAX_JS_VIEWS, 1024);
+    if groups.len() <= most {
+        return groups;
+    }
+    #[derive(Default)]
+    struct View<'a> {
+        imports: BTreeSet<usize>,
+        sites: Vec<usize>,
+        /// Each name bound, with what it is of which module.
+        bound: HashMap<&'a str, (&'a str, &'a str)>,
+        free: HashSet<&'a str>,
+    }
+    let mut views: Vec<View<'_>> = Vec::new();
+    let mut rest: Vec<usize> = Vec::new();
+    for (key, sites) in groups {
+        if key.is_empty() {
+            rest.extend(sites);
+            continue;
+        }
+        let mut own = View::default();
+        let mut twice = false;
+        for i in key.iter().map(|&n| &facts.imports[n]) {
+            for item in i.alias.split(',').map(str::trim) {
+                let (orig, local) = item.split_once(" as ").unwrap_or((item, item));
+                let orig = if i.kind == "import" { "*" } else { orig.trim() };
+                let what = (i.path.as_str(), orig);
+                twice |= own
+                    .bound
+                    .insert(local.trim(), what)
+                    .is_some_and(|w| w != what);
+            }
+        }
+        for r in sites.iter().map(|&ri| &facts.references[ri]) {
+            let written = match r.receiver_hint.as_str() {
+                "" => r.name.as_str(),
+                recv => recv,
+            };
+            let head = written.trim_start_matches("new ");
+            let head = head
+                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                .next()
+                .unwrap_or(head);
+            for used in [head, r.name.as_str()] {
+                if !own.bound.contains_key(used) {
+                    own.free.insert(used);
+                }
+            }
+        }
+        let fits = |v: &View<'_>| {
+            own.bound.iter().all(|(name, what)| {
+                !v.free.contains(name) && v.bound.get(name).is_none_or(|w| w == what)
+            }) && !own.free.iter().any(|name| v.bound.contains_key(name))
+        };
+        let at = match views.iter().position(|v| !twice && fits(v)) {
+            Some(at) => at,
+            None if views.len() < most => {
+                views.push(View::default());
+                views.len() - 1
+            }
+            None => {
+                rest.extend(sites);
+                continue;
+            }
+        };
+        let v = &mut views[at];
+        v.imports.extend(key);
+        v.sites.extend(sites);
+        v.bound.extend(own.bound);
+        v.free.extend(own.free);
+    }
+    let mut out: BTreeMap<Vec<usize>, Vec<usize>> = BTreeMap::new();
+    out.insert(Vec::new(), rest);
+    for v in views {
+        let of = out.entry(v.imports.into_iter().collect()).or_default();
+        of.extend(v.sites);
+    }
+    out.values_mut().for_each(|sites| sites.sort_unstable());
+    out
 }
 
 /// One view of `facts` per group of call sites (by index), holding the imports

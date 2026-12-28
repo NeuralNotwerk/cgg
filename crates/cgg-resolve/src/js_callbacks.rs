@@ -57,6 +57,7 @@ impl Callbacks {
         links: &BaseLinks,
         members: &Members,
         modix: &ModuleIndex<'_>,
+        cap: usize,
     ) -> Self {
         let mut stores: HashMap<&str, Vec<&JsStoredParam>> = HashMap::new();
         for f in facts {
@@ -166,6 +167,8 @@ impl Callbacks {
         for v in out.held.values_mut().flat_map(HashMap::values_mut) {
             v.sort_by_key(place);
             v.dedup();
+            // Enough to see that it is over the cap.
+            v.truncate(cap.saturating_add(2));
         }
         out
     }

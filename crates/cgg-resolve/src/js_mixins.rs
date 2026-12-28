@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use cgg_core::graph::CallableNode;
 use cgg_core::ids::{CallableId, FileId};
 use cgg_core::{CallableKind, FileFacts, Graph};
 use cgg_lang::plugins::{CLASS_BASES_KIND, MIXIN_CALL};
@@ -15,8 +16,8 @@ use cgg_lang::plugins::{CLASS_BASES_KIND, MIXIN_CALL};
 pub(crate) struct Mixins {
     /// The mixins a class's `extends` calls, by the class's simple name.
     of: HashMap<String, Vec<String>>,
-    /// Where the functions of those names stand.
-    spans: HashMap<String, Vec<(FileId, u32, u32)>>,
+    /// The methods inside the functions of those names, by mixin and name.
+    members: HashMap<String, HashMap<String, Vec<CallableId>>>,
 }
 
 impl Mixins {
@@ -41,48 +42,67 @@ impl Mixins {
         }
         let named: HashSet<&str> =
             out.of.values().flatten().map(String::as_str).collect();
-        for c in graph.callables.values() {
-            if matches!(c.language.as_str(), "javascript" | "typescript")
-                && named.contains(c.simple_name.as_str())
+        let js = |c: &&CallableNode| {
+            matches!(c.language.as_str(), "javascript" | "typescript")
+        };
+        let files: HashSet<FileId> = graph
+            .callables
+            .values()
+            .filter(js)
+            .filter(|c| named.contains(c.simple_name.as_str()))
+            .map(|c| c.file)
+            .collect();
+        let mut inside: Vec<&CallableNode> = graph
+            .callables
+            .values()
+            .filter(|c| files.contains(&c.file))
+            .filter(|c| {
+                c.kind == CallableKind::Method || named.contains(c.simple_name.as_str())
+            })
+            .collect();
+        inside.sort_by_key(|c| (c.file, c.start_byte, std::cmp::Reverse(c.end_byte)));
+        // The mixins around each method, innermost last.
+        let mut around: Vec<&CallableNode> = Vec::new();
+        for c in inside {
+            while around
+                .last()
+                .is_some_and(|m| m.file != c.file || m.end_byte <= c.start_byte)
             {
-                out.spans.entry(c.simple_name.clone()).or_default().push((
-                    c.file,
-                    c.start_byte,
-                    c.end_byte,
-                ));
+                around.pop();
+            }
+            if named.contains(c.simple_name.as_str()) && c.kind != CallableKind::Method {
+                around.push(c);
+            } else if let Some(m) = around.last() {
+                out.members
+                    .entry(m.simple_name.clone())
+                    .or_default()
+                    .entry(c.simple_name.clone())
+                    .or_default()
+                    .push(c.id);
             }
         }
         out
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.spans.is_empty()
+        self.members.is_empty()
     }
 
-    /// Those of `named` a mixin of one of `classes` declares.
+    /// The methods `name` a mixin of one of `classes` declares.
     pub(crate) fn members<'c>(
         &self,
-        graph: &Graph,
         classes: impl Iterator<Item = &'c String>,
-        named: &[CallableId],
+        name: &str,
     ) -> Vec<CallableId> {
-        let spans: Vec<&(FileId, u32, u32)> = classes
-            .filter_map(|c| self.of.get(c))
+        let mut mixins: Vec<&String> =
+            classes.filter_map(|c| self.of.get(c)).flatten().collect();
+        mixins.sort_unstable();
+        mixins.dedup();
+        mixins
+            .into_iter()
+            .filter_map(|m| self.members.get(m)?.get(name))
             .flatten()
-            .filter_map(|m| self.spans.get(m))
-            .flatten()
-            .collect();
-        named
-            .iter()
             .copied()
-            .filter(|c| {
-                graph.callables.get(c).is_some_and(|n| {
-                    n.kind == CallableKind::Method
-                        && spans.iter().any(|(file, start, end)| {
-                            *file == n.file && *start < n.start_byte && n.end_byte <= *end
-                        })
-                })
-            })
             .collect()
     }
 }
