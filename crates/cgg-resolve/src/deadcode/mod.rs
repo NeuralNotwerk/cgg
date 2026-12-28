@@ -830,7 +830,19 @@ impl<'a> Contracts<'a> {
         // kind: `async def` methods are recorded with kind `function`.
         let mangled = name.starts_with("__") && !name.ends_with("__");
         let python = lang == "python" && !mangled && self.hierarchy.declares(lang, owner);
-        if !marked && !python {
+        // PHP's marker (`#[\Override]`) is new and rarely written: any
+        // method but a private one or a constructor may be the outside
+        // base's hook.
+        let php = lang == "php"
+            && !name.eq_ignore_ascii_case("__construct")
+            // The plugin records no visibility: read the modifiers.
+            && !nd
+                .signature_hint
+                .split(' ')
+                .take_while(|w| *w != "function")
+                .any(|w| w == "private")
+            && (self.unnamed_bases(nd).is_some() || self.hierarchy.declares(lang, owner));
+        if !marked && !python && !php {
             return None;
         }
         let ancestors = self.ancestors_of(nd);

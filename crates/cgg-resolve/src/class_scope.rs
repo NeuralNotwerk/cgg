@@ -1494,6 +1494,26 @@ impl BaseLinks {
         names.get(written.trim()).map(String::as_str)
     }
 
+    /// The name the class of the tree an import of `file` calls `written` is
+    /// declared under (`use Db\Grammar as BaseGrammar`), or
+    /// [`Self::renamed`]'s.
+    pub(crate) fn alias_of(
+        &self,
+        language: &str,
+        file: FileId,
+        written: &str,
+    ) -> Option<&str> {
+        if let Some(name) = self.renamed(file, written) {
+            return Some(name);
+        }
+        let names = self.files[*self.index_of.get(&file)?].as_ref()?;
+        let Target::Path(p) = names.singles.get(clean_name(written))? else {
+            return None;
+        };
+        let known = self.langs.get(language)?.declared.contains(p.as_str());
+        known.then(|| last_segment(p))
+    }
+
     /// What the type `written` in `file` is called where it is declared:
     /// an import may rename it (`import ext.Widget as W`).
     pub(crate) fn declared_name<'w>(&'w self, file: FileId, written: &'w str) -> &'w str {

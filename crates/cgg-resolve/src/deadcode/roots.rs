@@ -1707,6 +1707,8 @@ pub(crate) fn discover_with(
                 CONVENTIONAL_METHODS.contains(&node.simple_name.as_str())
             }
             || (DUNDER_LANGS.contains(&lang) && is_dunder(&node.simple_name))
+            // Every Dart class overrides `Object`'s, as it does `hashCode`.
+            || (lang == "dart" && node.simple_name == "operator==")
             || (lang == "php"
                 && node.kind != CallableKind::Function
                 && PHP_MAGIC_METHODS

@@ -296,7 +296,9 @@ impl ClassHierarchy {
                 // A type outside the tree with a namesake in it is marked
                 // here too: no class record of the file may write it.
                 let stem = |b: &String| {
-                    let s = type_stem(b);
+                    let s = links
+                        .and_then(|l| l.alias_of(&f.language, f.file, b))
+                        .unwrap_or_else(|| type_stem(b));
                     let outside = links.is_some_and(|l| {
                         let owner = l.def_key(f.file, d.start_byte);
                         matches!(
@@ -321,7 +323,7 @@ impl ClassHierarchy {
                     .or_default();
                 for b in list {
                     let s = links
-                        .and_then(|l| l.renamed(file, b))
+                        .and_then(|l| l.alias_of(lang, file, b))
                         .unwrap_or_else(|| type_stem(b));
                     // Keep a base whose short name IS the owner's
                     // (`class Container extends Impl::Container`): it is a
