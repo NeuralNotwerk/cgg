@@ -958,6 +958,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                             );
                         }
                     }
+                    if f.language == "csharp" && !f.references.is_empty() {
+                        let cs = cgg_lang::cs_values::collect(&out.tree, &bytes);
+                        f.csharp = Some(Box::new(cs));
+                    }
                     // Go: what each local holds, and the types written out.
                     if f.language == "go" {
                         let (go, copies) = cgg_lang::go_values::collect(
@@ -1732,6 +1736,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         &swift_aliases,
         value_chains,
     );
+    {
+        let _s = cgg_core::profile::span("resolve::cs-values");
+        cgg_resolve::cs_values::settle(&mut all_facts);
+    }
     cgg_resolve::type_hints::settle_implicit_receivers(&mut all_facts);
     cgg_resolve::apex_types::confirm(&mut all_facts);
     {

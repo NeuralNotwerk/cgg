@@ -55,6 +55,8 @@ pub(crate) struct FileLocals {
     /// calls the method `data`; a local or parameter can only be called
     /// through a member, `f.apply(x)`).
     calls_never_values: bool,
+    /// C#: the calls of a method by its type arguments.
+    generic_calls: std::collections::HashSet<u32>,
 }
 
 /// Languages in which a bare call `f(…)` names a function even where a
@@ -260,6 +262,11 @@ impl FileLocals {
                 .contains(&facts.language.as_str()),
             imported,
             callable_params,
+            generic_calls: facts
+                .csharp
+                .iter()
+                .flat_map(|c| c.generic_calls.iter().copied())
+                .collect(),
             calls_never_values: matches!(facts.language.as_str(), "java" | "apex"),
         }
     }
@@ -318,6 +325,7 @@ impl FileLocals {
             && r.receiver_hint.is_empty()
             && !r.dot_call
             && !r.macro_call
+            && !self.generic_calls.contains(&r.site_byte)
             && self.binding_decl_at(&r.name, r.site_byte).is_some_and(|b| {
                 !self.imported.contains(r.name.as_str())
                     || (b.param

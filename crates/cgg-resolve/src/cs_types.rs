@@ -245,6 +245,25 @@ impl<'a> CsTypes<'a> {
         self.named_from(f, site, &around, written)
     }
 
+    /// The type `written` means in the type `around` as `file` declares it.
+    pub(crate) fn named_in(&self, file: FileId, around: &str, written: &str) -> Named {
+        match self.files.get(&file) {
+            Some(f) => self.named_from(f, header_site(f, around), around, written),
+            None => Named::Unknown,
+        }
+    }
+
+    /// Whether `written`, which no type in scope is, is none of the tree's.
+    pub(crate) fn outside(&self, file: FileId, written: &str) -> bool {
+        let head = written.split('.').next().unwrap_or(written);
+        !self.may_name(written)
+            && self.files.get(&file).is_some_and(|f| {
+                f.imports
+                    .iter()
+                    .all(|i| i.alias != head || i.alias.is_empty())
+            })
+    }
+
     /// The path of the type a field's declarations write as `written`, each
     /// in the class of a file: what
     /// [`cgg_core::RefRecord::receiver_module`] carries for a receiver typed

@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
+pub mod csharp_types;
 pub mod sql_text;
 pub use sql_text::{
     SQL_CONTEXT_VERBS, SQL_DRIVER_CURSOR_NAMES, SQL_DRIVER_HANDOVER_METHODS,

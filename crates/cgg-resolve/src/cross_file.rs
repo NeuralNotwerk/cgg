@@ -11451,7 +11451,7 @@ fn import_names_callee(paths: Option<&Vec<String>>, name: &str, qn: &str) -> boo
 /// parameters (`static T Or<T>(this T x, …)` extends every type). An array
 /// is its element's name and `[]` (`this Foo[] xs`, any rank).
 /// `None` for a method whose first parameter is not `this`.
-fn csharp_extension_target(sig: &str) -> Option<(String, bool)> {
+pub(crate) fn csharp_extension_target(sig: &str) -> Option<(String, bool)> {
     // The parameter list's `(`: not one inside the method's type
     // parameter list, whose attributes take arguments
     // (`M<T, [DynamicallyAccessedMembers(…)] U>(this X x)`).
