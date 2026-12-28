@@ -18,14 +18,14 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use cgg_core::py_types::{
     PY_NONE, PyBound, PyFunction, PyHeld, PyType, PyValue, PyValues,
 };
 use cgg_core::stdlib::python_types as std_types;
 use cgg_core::stdlib::python_types::{PyBuiltin, PyGives, PyMeans};
-use cgg_core::{FileFacts, NsCall};
+use cgg_core::{DefRecord, FileFacts, NsCall};
 use rayon::prelude::*;
 
 /// How many modules a name is followed through, and how many values one is
@@ -174,6 +174,8 @@ struct Module<'a> {
     bound: HashMap<&'a str, Vec<&'a PyBound>>,
     /// The functions of each class, by name.
     methods: Vec<HashMap<&'a str, Vec<u32>>>,
+    /// The definitions by where they start.
+    by_start: OnceLock<HashMap<u32, &'a DefRecord>>,
 }
 
 /// What a class has in its line of bases.
@@ -321,6 +323,7 @@ impl<'a> World<'a> {
                 dir,
                 bound,
                 methods,
+                by_start: OnceLock::new(),
             });
         }
         out
@@ -525,12 +528,11 @@ impl<'w, 'a> Eval<'w, 'a> {
                         }
                         let defs = run.iter().map(|f| (module.facts.file, f.start_byte));
                         let defs: Vec<_> = defs.collect();
-                        let qn = &module
-                            .facts
-                            .definitions
-                            .iter()
-                            .find(|d| d.start_byte == defs[0].1)?
-                            .qualified_name;
+                        let by_start = module.by_start.get_or_init(|| {
+                            let defs = module.facts.definitions.iter().rev();
+                            defs.map(|d| (d.start_byte, d)).collect()
+                        });
+                        let qn = &by_start.get(&defs[0].1)?.qualified_name;
                         let mut call = NsCall::new(qn.clone(), defs);
                         call.doubtful = doubt || !on.sure || call.defs.len() > 1;
                         Some(Settled::To(call))
@@ -906,6 +908,7 @@ impl<'w, 'a> Eval<'w, 'a> {
                 _ => out.push(Base::Unknown),
             }
             if out.len() > MAX_BASES {
+                out.truncate(MAX_BASES);
                 out.push(Base::Unknown);
                 break;
             }

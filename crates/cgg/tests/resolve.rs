@@ -6132,8 +6132,7 @@ fn java_overload_cut_to_one_by_arity_is_high() {
 /// outside module (`pd.Series(...)`, recorded as the bare `Series`) stays
 /// `medium` even though the workspace declares a `Series` with that
 /// method — the type's module is not known. An inherited method two bases
-/// declare stays `medium`: the first one found is a guess at the method
-/// resolution order.
+/// declare is the first's in Python's method resolution order.
 #[test]
 fn python_typed_receivers_are_high_only_when_the_type_is_anchored() {
     let tmp = TempDir::new().unwrap();
@@ -6162,7 +6161,10 @@ fn python_typed_receivers_are_high_only_when_the_type_is_anchored() {
         "high"
     );
     for (s, d, c) in &edges {
-        if s == "shop.use.frame" || s == "shop.use.built" || s == "shop.use.both" {
+        if s == "shop.use.both" {
+            assert_eq!((d.as_str(), c.as_str()), ("shop.store.A.ping", "high"));
+        }
+        if s == "shop.use.frame" || s == "shop.use.built" {
             assert_eq!(c, "medium", "{s} -> {d} must not be high: {edges:?}");
         }
     }

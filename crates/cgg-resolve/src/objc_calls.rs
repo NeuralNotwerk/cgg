@@ -35,7 +35,7 @@ use cgg_core::objc::{ObjcExpr, ObjcMember, ObjcSend, ObjcType};
 use cgg_core::stdlib::{OBJC_ROOT_CLASSES, OBJC_SAME_TYPE_SELECTORS};
 use cgg_core::{DefVariant, FileFacts, OBJC_SELECTOR_RECEIVER};
 
-use crate::swift_objc::{Bridge, Names, names};
+use crate::swift_objc::{Bridge, Names, first_word, names};
 
 /// `(class method, selector)`.
 type Slot<'a> = (bool, &'a str);
@@ -67,6 +67,9 @@ struct Protocol<'a> {
     extends: Vec<&'a str>,
     requires: HashMap<Slot<'a>, (Option<CallableId>, &'a ObjcType)>,
 }
+
+/// The slots of a class by the first word of the selector.
+type ByWord<'a> = HashMap<&'a str, HashMap<&'a str, Vec<Slot<'a>>>>;
 
 /// What a receiver is.
 #[derive(Clone, Debug)]
@@ -364,14 +367,24 @@ impl<'a> Program<'a> {
         class_side: bool,
         name: &str,
         labels: &[&str],
+        by_word: &mut ByWord<'a>,
     ) -> Option<(Vec<CallableId>, bool)> {
         let mut cur = class;
         let mut seen = HashSet::new();
         while seen.insert(cur) {
             let c = self.classes.get(cur)?;
-            let mut found: Vec<(&str, Names)> = c
-                .returns
-                .keys()
+            let starting = by_word.entry(cur).or_insert_with(|| {
+                let mut by: HashMap<&str, Vec<Slot>> = HashMap::new();
+                for slot in c.returns.keys() {
+                    let first = slot.1.split(':').next().unwrap_or("");
+                    by.entry(first_word(first)).or_default().push(*slot);
+                }
+                by
+            });
+            let mut found: Vec<(&str, Names)> = starting
+                .get(first_word(name))
+                .into_iter()
+                .flatten()
                 .filter(|(side, _)| *side == class_side)
                 .map(|(_, s)| (*s, names(s, name, labels)))
                 .filter(|(_, n)| *n != Names::No)
@@ -916,12 +929,15 @@ struct SwiftCall {
     site_byte: u32,
     dst: CallableId,
     sure: bool,
+    /// A bare name: a member comes before a function of the name.
+    bare: bool,
 }
 
 /// The Swift calls whose receiver, or what they construct, is a class
 /// Objective-C declares, by the one selector they name on it.
-fn swift_calls(program: &Program, facts: &[FileFacts]) -> Vec<SwiftCall> {
+fn swift_calls<'a>(program: &Program<'a>, facts: &'a [FileFacts]) -> Vec<SwiftCall> {
     let mut out = Vec::new();
+    let mut by_word = ByWord::new();
     // The one type each stored property is declared with.
     let mut fields: HashMap<(&str, &str), Option<&str>> = HashMap::new();
     for t in facts
@@ -1008,7 +1024,9 @@ fn swift_calls(program: &Program, facts: &[FileFacts]) -> Vec<SwiftCall> {
             if labels.is_empty() {
                 labels.resize(r.arity.unwrap_or(0) as usize, "_");
             }
-            if let Some((ids, sure)) = program.named(class, of_class, name, &labels) {
+            if let Some((ids, sure)) =
+                program.named(class, of_class, name, &labels, &mut by_word)
+            {
                 let told = !r.weak_receiver_type && (!field || own.is_some());
                 let sure = sure && told && ids.len() == 1;
                 out.extend(ids.into_iter().map(|dst| SwiftCall {
@@ -1017,6 +1035,7 @@ fn swift_calls(program: &Program, facts: &[FileFacts]) -> Vec<SwiftCall> {
                     site_byte: r.site_byte,
                     dst,
                     sure,
+                    bare,
                 }));
             }
         }
@@ -1024,7 +1043,8 @@ fn swift_calls(program: &Program, facts: &[FileFacts]) -> Vec<SwiftCall> {
     out
 }
 
-/// Adds the edges of `calls` whose site has none.
+/// Adds the edges of `calls` whose site has none but to a function that a
+/// member hides.
 fn add_swift_calls(graph: &mut Graph, facts: &[FileFacts], calls: Vec<SwiftCall>) {
     if calls.is_empty() {
         return;
@@ -1038,14 +1058,29 @@ fn add_swift_calls(graph: &mut Graph, facts: &[FileFacts], calls: Vec<SwiftCall>
     for c in graph.callables.values().filter(|c| c.language == "swift") {
         by_span.insert((c.file, c.start_byte, c.end_byte), c.id);
     }
-    for e in &graph.edges {
-        if let Some(src) = graph.callables.get(&e.src) {
-            let at = (src.file, e.site_byte);
-            if sites.contains(&at) {
-                bound.insert(at);
-            }
+    let hiding: HashSet<(FileId, u32)> = calls
+        .iter()
+        .filter(|c| c.bare && c.sure)
+        .map(|c| (facts[c.file].file, c.site_byte))
+        .collect();
+    let callables = &graph.callables;
+    graph.edges.retain(|e| {
+        let Some(src) = callables.get(&e.src) else {
+            return true;
+        };
+        let at = (src.file, e.site_byte);
+        if !sites.contains(&at) {
+            return true;
         }
-    }
+        let function = callables
+            .get(&e.dst)
+            .is_some_and(|d| d.language == "swift" && d.qualified_name == d.simple_name);
+        if function && hiding.contains(&at) {
+            return false;
+        }
+        bound.insert(at);
+        true
+    });
     let resolver = ResolverId::new("objc-calls");
     let mut spans: Option<(usize, crate::spans::SpanIndex)> = None;
     for c in calls {

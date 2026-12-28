@@ -354,6 +354,11 @@ impl Bridge {
     }
 }
 
+/// The word every selector that a call `name(…)` names starts with.
+pub(crate) fn first_word(name: &str) -> &str {
+    words(name).first().copied().unwrap_or(name)
+}
+
 /// How a Swift call names a selector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Names {

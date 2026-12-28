@@ -139,7 +139,7 @@ pub struct PyValues {
     pub functions: Vec<PyFunction>,
     pub bound: Vec<(String, PyBound)>,
     pub values: Vec<PyValue>,
-    /// In source order; of those that start together, the innermost first.
+    /// In source order; of those that start together, the outermost first.
     pub sites: Vec<PySite>,
     /// Attributes the file assigns on something other than `self`.
     pub assigned: Vec<String>,

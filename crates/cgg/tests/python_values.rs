@@ -1,0 +1,163 @@
+//! Python values whose type an annotation, a constructor or a declared result
+//! gives: what a collection, a `with` or an `await` hands out, and values that
+//! come from outside the tree.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+use assert_cmd::prelude::*;
+use std::process::Command;
+use tempfile::TempDir;
+
+/// The JSON graph of `files`.
+fn graph(files: &[(&str, &str)]) -> serde_json::Value {
+    let dir = TempDir::new().unwrap();
+    for (rel, body) in files {
+        let p = dir.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap_or(Path::new("."))).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    let out = Command::cargo_bin("cgg")
+        .expect("cgg binary")
+        .args(["-t", "json", "--jobs", "1", "--no-entry-nodes"])
+        .arg(dir.path())
+        .assert()
+        .success();
+    serde_json::from_slice(&out.get_output().stdout).expect("json graph")
+}
+
+/// The edges of `files`, `caller -> callee confidence`.
+fn edges(files: &[(&str, &str)]) -> BTreeSet<String> {
+    let doc = graph(files);
+    let name = |id: &serde_json::Value| {
+        doc["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    doc["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let confidence = e["confidence"].as_str().unwrap();
+            format!("{} -> {} {confidence}", name(&e["src"]), name(&e["dst"]))
+        })
+        .collect()
+}
+
+/// `caller` has exactly the edges `want`.
+#[track_caller]
+fn only(es: &BTreeSet<String>, caller: &str, want: &[&str]) {
+    let head = format!("{caller} -> ");
+    let got: Vec<&str> = es.iter().filter_map(|e| e.strip_prefix(&head)).collect();
+    assert_eq!(got, want, "{caller}: {es:#?}");
+}
+
+/// `a.py`: two classes answering `run`, then `body`.
+fn with_runners(body: &str) -> BTreeSet<String> {
+    let two = "class A:\n    def run(self): pass\n    def kid(self) -> 'A': ...\n\
+               class B:\n    def run(self): pass\n";
+    edges(&[("a.py", &format!("{two}{body}"))])
+}
+
+#[test]
+fn an_element_of_a_typed_collection_has_its_type() {
+    for body in [
+        "def f(xs: list[A]):\n    for x in xs:\n        x.run()\n",
+        "def f(xs: list[A]):\n    xs[0].run()\n",
+        "def f(d: dict[str, A]):\n    d['k'].run()\n",
+        "def f(d: dict[str, A]):\n    for v in d.values():\n        v.run()\n",
+        "def f(d: dict[str, A]):\n    for k, v in d.items():\n        v.run()\n",
+        "def f(xs: list[A]):\n    return [x.run() for x in xs]\n",
+        "def f(xs: list[A]):\n    for i, x in enumerate(xs):\n        x.run()\n",
+        "def f(xs: list[A]):\n    x = xs.pop()\n    x.run()\n",
+        "def f(xs: list[A], ys: list[B]):\n    for x, y in zip(xs, ys):\n        x.run()\n",
+        "def f(*xs: A):\n    xs[0].run()\n",
+        "from typing import Optional, List\ndef f(xs: Optional[List['A']]):\n    xs[0].run()\n",
+    ] {
+        only(&with_runners(body), "a.f", &["a.A.run high"]);
+    }
+}
+
+#[test]
+fn a_with_and_an_await_hand_out_the_declared_type() {
+    let es = with_runners(
+        "from contextlib import contextmanager\n\
+         from typing import Iterator\n\
+         class Store:\n    def __enter__(self): return self\n    def run(self): pass\n\
+         def open_store() -> Store: ...\n\
+         @contextmanager\ndef lent() -> Iterator[A]:\n    yield A()\n\
+         class Repo:\n    async def find(self) -> A: ...\n\
+         def f():\n    with open_store() as s:\n        s.run()\n\
+         def g():\n    with lent() as s:\n        s.run()\n\
+         async def h(repo: Repo):\n    x = await repo.find()\n    x.run()\n",
+    );
+    only(&es, "a.f", &["a.Store.run high", "a.open_store high"]);
+    only(&es, "a.g", &["a.A.run high", "a.lent high"]);
+    only(&es, "a.h", &["a.A.run high", "a.Repo.find high"]);
+}
+
+/// A value of a dependency's type runs no method of the tree, however it is
+/// reached.
+#[test]
+fn a_value_from_outside_names_no_method() {
+    let es = edges(&[(
+        "a.py",
+        "from ext import Node\n\
+         class Using:\n    def zorp(self): return 1\n\
+         def called(n: Node):\n    n.parent().zorp()\n\
+         def held(n: Node):\n    n.child.zorp()\n\
+         def built():\n    n = Node()\n    n.parent().zorp()\n\
+         def each(n: Node):\n    for c in n.children():\n        c.zorp()\n",
+    )]);
+    for caller in ["called", "held", "built", "each"] {
+        only(&es, &format!("a.{caller}"), &[]);
+    }
+}
+
+/// One that may be, or give back, something of the tree keeps its candidates.
+#[test]
+fn a_value_that_may_be_of_the_tree_keeps_its_candidates() {
+    for body in [
+        "def f(n):\n    n.parent().zorp()\n",
+        "def f(n: Node, u):\n    n.wrap(u).zorp()\n",
+        "def f(n: Node, u):\n    if u:\n        n = u\n    n.a.zorp()\n",
+        "def f(q: Queue):\n    q.get().zorp()\n",
+        "def f():\n    m = Mock()\n    m.a.zorp()\n",
+    ] {
+        let es = edges(&[(
+            "a.py",
+            &format!(
+                "from ext import Node\nfrom queue import Queue\n\
+                 from unittest.mock import Mock\n\
+                 class Using:\n    def zorp(self): return 1\n{body}"
+            ),
+        )]);
+        only(&es, "a.f", &["a.Using.zorp medium"]);
+    }
+    // A class of the tree derives from the outside type.
+    let es = edges(&[(
+        "a.py",
+        "from ext import Node\nclass Sub(Node):\n    def zorp(self): return 1\n\
+         def f(n: Node):\n    n.parent().zorp()\n",
+    )]);
+    only(&es, "a.f", &["a.Sub.zorp medium"]);
+}
+
+/// The class an import names, among two of one name.
+#[test]
+fn a_type_is_the_one_its_module_imports() {
+    let class = "class A:\n    def run(self): pass\n";
+    let es = edges(&[
+        ("pkg/__init__.py", ""),
+        ("pkg/one.py", class),
+        ("pkg/two.py", class),
+        (
+            "pkg/use.py",
+            "from .two import A\ndef f(xs: list[A]):\n    xs[0].run()\n",
+        ),
+    ]);
+    only(&es, "pkg.use.f", &["pkg.two.A.run high"]);
+}

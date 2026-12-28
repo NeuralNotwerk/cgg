@@ -522,7 +522,7 @@ class Flow:
         v
     };
     let (w, e) = ("agents.Writer.run", "agents.Editor.run");
-    assert_eq!(of("chain"), [(e, "medium"), (w, "medium")]);
+    assert_eq!(of("chain"), [(e, "high"), (w, "high")]);
     assert_eq!(of("literal"), [(e, "medium")]);
     assert_eq!(of("fanned"), [(e, "medium"), (w, "medium")]);
     assert_eq!(of("pooled"), [(e, "medium")]);

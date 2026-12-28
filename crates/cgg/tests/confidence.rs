@@ -598,13 +598,13 @@ fn a_return_type_from_another_language_or_copy_does_not_type_a_receiver() {
         conf(&edges, "main.main", "svc.Service.run").is_empty(),
         "{edges:#?}"
     );
-    // Near miss: one Python `make`, declared to return `Service`.
+    // The Python `make` the import names, declared to return `Service`.
     let edges = graph(&py(
         "from svc import Service\n\ndef make() -> Service:\n    return Service()\n",
     ));
     assert_eq!(
         conf(&edges, "main.main", "svc.Service.run"),
-        medium(),
+        vec!["high"],
         "{edges:#?}"
     );
 }

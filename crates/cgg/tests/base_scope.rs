@@ -178,7 +178,7 @@ const CASES: &[Case] = &[
         outside: "extlib",
         inside: "t.w",
         reached: 3,
-        high: 2,
+        high: 3,
     },
     Case {
         lang: "typescript",
