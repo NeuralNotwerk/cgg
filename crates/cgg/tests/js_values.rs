@@ -155,7 +155,8 @@ fn a_callback_the_constructor_stores_is_reached() {
             "import { Runner } from './r';\n\
              function doCheck() {}\nfunction onDone() {}\nfunction other() {}\n\
              export function main(other: any) {\n\
-             return new Runner(doCheck, { done: onDone }, other); }\n",
+             return new Runner(doCheck, { done: onDone }, other); }\n\
+             export function direct(r: Runner) { r.done(); }\n",
         ),
         (
             "s.ts",
@@ -170,6 +171,7 @@ fn a_callback_the_constructor_stores_is_reached() {
         "Runner.go -> doCheck medium",
         "Runner.go -> onDone medium",
         "Runner.go -> Sub.own medium",
+        "direct -> onDone medium",
         "Sub.more -> doCheck medium",
         "Sub.more -> Sub.own medium",
     ];

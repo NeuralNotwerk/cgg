@@ -18,6 +18,10 @@ fn text<'a>(n: Node, source: &'a [u8]) -> &'a str {
     std::str::from_utf8(&source[n.byte_range()]).unwrap_or("")
 }
 
+fn holds(source: &[u8], word: &str) -> bool {
+    std::str::from_utf8(source).is_ok_and(|s| s.contains(word))
+}
+
 /// A function written with `this` of its own.
 fn is_function(n: Node) -> bool {
     matches!(
@@ -70,11 +74,12 @@ pub(super) fn built_by_functions(
     root: Node,
     source: &[u8],
 ) -> Vec<(BuiltField, Vec<u32>)> {
-    if !source.windows(10).any(|w| w == b".prototype") {
+    if !holds(source, ".prototype") {
         return Vec::new();
     }
     let mut makers: BTreeMap<&str, Vec<Node>> = BTreeMap::new();
     let mut members: HashMap<&str, Vec<Node>> = HashMap::new();
+    let mut c = root.walk();
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         match n.kind() {
@@ -127,8 +132,11 @@ pub(super) fn built_by_functions(
             }
             _ => {}
         }
-        let mut c = n.walk();
-        stack.extend(n.named_children(&mut c));
+        c.reset(n);
+        stack.extend(
+            n.named_children(&mut c)
+                .filter(|k| k.named_child_count() > 0),
+        );
     }
     let mut out = Vec::new();
     for (name, made) in makers {
@@ -302,11 +310,16 @@ fn handed(
 /// The constructor parameters the file's classes keep in a field, and the
 /// functions it may hand to constructors.
 pub(super) fn stored(root: Node, source: &[u8]) -> (Vec<JsStoredParam>, Vec<JsHanded>) {
+    // Neither `new X(…)` nor a constructor: nothing to read.
+    if !holds(source, "new ") && !holds(source, "constructor") {
+        return Default::default();
+    }
     let mut kept: Vec<JsStoredParam> = Vec::new();
     let mut given: Vec<JsHanded> = Vec::new();
     let mut of: HashMap<u32, Params<'_>> = HashMap::new();
     // Each node with the method whose `this` it sees, and whether it stands
     // in a class's body.
+    let mut c = root.walk();
     let mut stack: Vec<(Node, Option<u32>, bool)> = vec![(root, None, false)];
     while let Some((n, mut this, in_class)) = stack.pop() {
         match n.kind() {
@@ -379,8 +392,11 @@ pub(super) fn stored(root: Node, source: &[u8]) -> (Vec<JsStoredParam>, Vec<JsHa
             _ => {}
         }
         let body = n.kind() == "class_body";
-        let mut c = n.walk();
-        stack.extend(n.named_children(&mut c).map(|k| (k, this, body)));
+        c.reset(n);
+        let kids = n
+            .named_children(&mut c)
+            .filter(|k| k.named_child_count() > 0);
+        stack.extend(kids.map(|k| (k, this, body)));
     }
     kept.sort_by(|a, b| {
         (a.method, &a.field, a.index).cmp(&(b.method, &b.field, b.index))

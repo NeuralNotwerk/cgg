@@ -5423,7 +5423,8 @@ pub fn resolve(
                             && !r.value_ref
                             && matches!(lang.as_str(), "javascript" | "typescript")
                             && (r.receiver_hint == "this"
-                                || r.typed_receiver && !r.receiver_hint.is_empty()) =>
+                                || r.typed_receiver && !r.receiver_hint.is_empty()
+                                || cgg_core::looks_like_type_name(&r.receiver_hint)) =>
                     {
                         let on = r.receiver_hint.as_str();
                         held.reached(graph, links, caller, on, &r.name, fanout_cap)
