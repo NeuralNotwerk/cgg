@@ -690,12 +690,10 @@ impl<'w, 'a> Eval<'w, 'a> {
                 || shape && wanted.keys().all(|n| has(line, n))
         };
         let mut functions = found.iter().filter_map(|f| world.function(owner.0, *f));
-        // Of the methods of a class that has one itself, its own is right
-        // for most; a declaration never is.
-        let (runs, above) = match functions.all(declared) {
-            true => (false, Others::TooMany),
-            false => (true, Others::None),
-        };
+        let runs = !functions.all(declared);
+        // Overrides are told by their bases; nothing but this call tells
+        // of a `Protocol`'s implementations.
+        let above = if shape { Others::TooMany } else { Others::None };
         let mut defs: Vec<(FileId, u32)> = Vec::new();
         for c in world.declaring.get(name).into_iter().flatten() {
             let module = &world.modules[c.0 as usize];

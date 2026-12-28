@@ -217,3 +217,19 @@ fn too_many_implementations_leave_the_call_open() {
     )]);
     only(&es, "a.f", &["a.mk high"]);
 }
+
+/// Overrides of an abstract method are told by their base instead.
+#[test]
+fn too_many_overrides_leave_the_declared_method() {
+    let classes: String = (0..12)
+        .map(|i| format!("class C{i}(P):\n    def go(self): pass\n"))
+        .collect();
+    let es = edges(&[(
+        "a.py",
+        &format!(
+            "from abc import ABC, abstractmethod\nclass P(ABC):\n    @abstractmethod\n\
+             \x20   def go(self): ...\n{classes}def mk() -> P: ...\ndef f():\n    mk().go()\n"
+        ),
+    )]);
+    only(&es, "a.f", &["a.P.go high", "a.mk high"]);
+}
