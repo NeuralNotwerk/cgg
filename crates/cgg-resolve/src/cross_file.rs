@@ -1521,12 +1521,11 @@ impl SuperChains {
                     if b.is_empty() {
                         continue;
                     }
-                    // What a mixin adds to the class it is handed is unread.
-                    let mixed = b.strip_prefix(cgg_lang::plugins::MIXED_BASE);
-                    if mixed.is_some() && !slot.contains(&None) {
-                        slot.push(None);
+                    // A mixin's own members are read apart (`js_mixins`).
+                    if b.starts_with(cgg_lang::plugins::MIXIN_CALL) {
+                        continue;
                     }
-                    let b = mixed.unwrap_or(b);
+                    let b = b.strip_prefix(cgg_lang::plugins::MIXED_BASE).unwrap_or(b);
                     let read = if b.contains('(') {
                         None
                     } else if links.is_some_and(|l| l.is_outside(f.file, b)) {
@@ -5368,12 +5367,12 @@ pub fn resolve(
                 let resolved = if !js_mixins.is_empty()
                     && !module_certain
                     && matches!(lang.as_str(), "javascript" | "typescript")
-                    && (r.receiver_hint == "this"
+                    && (matches!(r.receiver_hint.as_str(), "this" | "super")
                         || r.typed_receiver && !r.receiver_hint.contains('.')
                         || cgg_core::looks_like_type_name(&r.receiver_hint))
                     && let Some(named) = by_simple.get(&(lang.clone(), r.name.clone()))
                     && let Some(class) = match r.receiver_hint.as_str() {
-                        "this" => caller_qn.and_then(owner_from_qn),
+                        "this" | "super" => caller_qn.and_then(owner_from_qn),
                         ty => Some(ty),
                     } {
                     let classes = with_ancestors(
