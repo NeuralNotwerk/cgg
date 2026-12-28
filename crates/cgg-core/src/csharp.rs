@@ -113,6 +113,9 @@ pub enum CsValue {
     Part(u32, u32),
     /// A sequence of such values.
     Many(u32),
+    /// `(Name: a, b)` and `new { Name = a, x.B }`, each part by its name,
+    /// or `""`.
+    Tuple(Vec<(String, u32)>),
 }
 
 /// A method call on a value.

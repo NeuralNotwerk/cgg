@@ -2999,7 +2999,9 @@ know](#adding-a-framework-cgg-does-not-know).
   Rust type parameter with one non-marker trait bound, which is read as
   the bound (a struct
   field's, since 0.19.0 a function's own `<T: Bound>` or
-  `where T: Bound`, and since 0.19.1 an `impl<B: Bound>` block's)
+  `where T: Bound`, and since 0.19.1 an `impl<B: Bound>` block's), and
+  Go and C# type arguments, substituted into the members of the generic
+  type they are written on (`cache[*Item]`, `Box<Foo>`)
 - No daemon / watch mode, and **no on-disk cache**. Every run re-walks,
   re-parses and re-resolves from source, which is what makes a run
   reproducible from the tree alone. Parsing dominates the wall clock, so

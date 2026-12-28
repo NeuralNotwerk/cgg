@@ -148,7 +148,8 @@ fn a_name_means_the_nearest_declaration() {
     runs(
         "public class Task<T> { public Bar Result; }
          public class S { public static S Instance { get; } public Foo F; public class In { public static Bar B; } }
-         public partial class A { Foo x; Task<Foo> t; (Foo a, Bar b) Two() => default; }",
+         public class Has { public Foo Foo { get; } }
+         public partial class A { Foo x; Has h; Task<Foo> t; (Foo a, Bar b) Two() => default; }",
         &[
             // A type of the tree is not the library's of its name.
             ("Named", "t.Result.Run();", BAR),
@@ -156,6 +157,12 @@ fn a_name_means_the_nearest_declaration() {
             ("Around", "{ var x = new List<Bar>(); } x.Next().Run();", FOO),
             ("Static", "S.Instance.F.Run();", FOO),
             ("Nested", "S.In.B.Run();", BAR),
+            // A member called what its type is.
+            ("Same", "h.Foo.Run();", FOO),
+            ("Anonymous", "var t = new { E = x, h.Foo }; t.E.Run();", FOO),
+            ("AnonymousOwn", "var t = new { h.Foo }; t.Foo.Run();", FOO),
+            ("Pattern", "if ((object)h is Has { Foo: var z }) z.Run();", FOO),
+            ("Labelled", "var t = (Foo: x, 1); t.Foo.Run();", FOO),
             ("Global", "global::N.S.Instance.F.Run();", FOO),
             ("Tuple", "Two().b.Run();", BAR),
             ("Parts", "var (p, q) = Two(); q.Run();", BAR),
@@ -204,6 +211,23 @@ fn a_value_of_an_outside_type_has_no_method_of_the_tree() {
     assert_eq!(of("I"), ["X.Tap medium"]);
     for m in ["J", "K", "L"] {
         assert_eq!(of(m), ["Mine.Only medium"], "{m}");
+    }
+}
+
+#[test]
+fn an_extension_of_a_sequence_takes_every_collection() {
+    let es = edges(
+        "namespace N;
+         public static class X { public static void Each<T>(this IEnumerable<T> xs, int n) {} }
+         public class Queue<T> { }
+         public class A { List<Foo> l;
+           void F(List<Foo> p) { p.Each(1); } void G() { l.Each(1); }
+           void H() { var s = new HashSet<Foo>(); s.Each(1); }
+           void I(Queue<Foo> q) { q.Each(1); } }",
+    );
+    for (m, want) in [("F", true), ("G", true), ("H", true), ("I", false)] {
+        let got = es.contains(&format!("A.{m} -> X.Each medium"));
+        assert_eq!(got, want, "{m}: {es:?}");
     }
 }
 

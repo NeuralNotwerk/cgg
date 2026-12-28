@@ -28,6 +28,8 @@ use crate::cs_types::{CsTypes, Named, type_path};
 const ARG_DEPTH: usize = 4;
 /// Base types visited for one member.
 const MAX_BASES: usize = 64;
+/// Overloads, or extension methods of a name, read for one call.
+const MAX_CANDIDATES: usize = 256;
 
 type Args = Arc<[Ty]>;
 
@@ -51,6 +53,9 @@ enum Ty {
 enum Settled {
     Tree(String, String),
     Outside(String),
+    /// A collection of the base library, as a type with arguments, which
+    /// an extension of `IEnumerable<T>` takes.
+    Sequence(String),
 }
 
 /// Types the calls of [`CsFacts::sites`] that propagation left untyped.
@@ -79,6 +84,7 @@ pub fn settle(facts: &mut [FileFacts]) {
                 Settled::Outside(name) => {
                     f.dep_receivers.insert(ri, name);
                 }
+                Settled::Sequence(name) => r.receiver_hint = name,
             }
         }
     }
@@ -248,7 +254,15 @@ impl<'a> Tree<'a> {
                 continue;
             };
             for (ri, v) in at.iter().rev().zip(on) {
-                let to = self.settled(f, *ri, &ev.values[v as usize]);
+                let (owner, value) = &cs.values[v as usize];
+                let around = self.paths[*fi as usize].get(*owner as usize);
+                let around = around.map_or("", |p| &**p);
+                let to = self.settled(f, *ri, &ev.values[v as usize], |path| {
+                    matches!(value, CsValue::Name(n) if matches!(
+                        self.types.named_in(f.file, around, n),
+                        Named::One { path: p, .. } if p == path
+                    ))
+                });
                 out.extend(to.map(|t| (*ri, t)));
             }
         }
@@ -272,16 +286,24 @@ impl<'a> Tree<'a> {
                     .any(|o| self.types.ancestors(o).contains(&&**path)))
     }
 
-    fn settled(&self, f: &FileFacts, ri: usize, ty: &Ty) -> Option<Settled> {
+    /// What the call `ri` gets. `is_type`: whether its receiver is the name
+    /// of the type at a path.
+    fn settled(
+        &self,
+        f: &FileFacts,
+        ri: usize,
+        ty: &Ty,
+        is_type: impl Fn(&str) -> bool,
+    ) -> Option<Settled> {
         let r = &f.references[ri];
         let hint = r.receiver_hint.trim_end_matches('?');
         let hint = hint.split('<').next().unwrap_or(hint);
-        let last = hint.rsplit('.').next().unwrap_or(hint);
         match ty {
             Ty::Tree(path, guess, _) => {
                 let name = path.rsplit('.').next().unwrap_or(path);
                 // The type is written, and read where it is.
-                if last == name && !r.weak_receiver_type
+                if hint == name && !r.weak_receiver_type
+                    || (*guess || hint.ends_with(name)) && is_type(path)
                     || matches!(hint, "super" | "this")
                 {
                     return None;
@@ -291,6 +313,15 @@ impl<'a> Tree<'a> {
                 }
                 let sure = if *guess { "?" } else { "" };
                 Some(Settled::Tree(name.to_string(), format!("{path}{sure}")))
+            }
+            Ty::Out(name, args)
+                if !args.is_empty()
+                    && hint == &**name
+                    && r.receiver_hint == hint
+                    && self.extending.contains(r.name.as_str())
+                    && std_types::CS_ELEMENTS.iter().any(|(n, ..)| *n == hint) =>
+            {
+                Some(Settled::Sequence(format!("{hint}<>")))
             }
             Ty::Out(..) | Ty::Array(_) | Ty::Tuple(_) => {
                 let known = r.typed_receiver
@@ -502,6 +533,14 @@ impl<'a> Eval<'_, 'a> {
                 (a, b) if a == b => a,
                 _ => Ty::Unknown,
             },
+            CsValue::Tuple(parts) => {
+                let parts = parts.iter().map(|(n, v)| (n.clone(), self.at(*v)));
+                let ty = Ty::Tuple(Arc::new(parts.collect()));
+                match depth(&ty) > ARG_DEPTH {
+                    true => Ty::Unknown,
+                    false => ty,
+                }
+            }
             CsValue::Part(on, i) => match self.at(*on) {
                 Ty::Tuple(parts) => {
                     let part = parts.get(*i as usize);
@@ -708,7 +747,9 @@ impl<'a> Eval<'_, 'a> {
                 let ours = |at: &At| tree.decl(*at).params.len() == args.len();
                 let known = info.decls.iter().any(ours);
                 closed &= known;
-                for at in info.members.get(name).into_iter().flatten() {
+                let named = info.members.get(name).map_or(&[][..], Vec::as_slice);
+                closed &= named.len() <= MAX_CANDIDATES;
+                for at in named.iter().take(MAX_CANDIDATES + 1) {
                     let m = tree.member(*at);
                     if (!known || ours(&(at.0, m.owner))) && wanted(m) {
                         hits.push((*at, args.clone()));
@@ -883,6 +924,9 @@ impl<'a> Eval<'_, 'a> {
         let extensions = self.tree.extensions.get(name);
         let mut with_this = vec![on.clone()];
         with_this.extend(args.iter().cloned());
+        if extensions.is_some_and(|e| e.len() > MAX_CANDIDATES) {
+            return Target::Unknown;
+        }
         let mut hits = Vec::new();
         for at in extensions.into_iter().flatten() {
             let m = self.tree.member(*at);
@@ -949,6 +993,9 @@ impl<'a> Eval<'_, 'a> {
         type_args: &[Ty],
         args: &[Ty],
     ) -> Target {
+        if hits.len() > MAX_CANDIDATES {
+            return Target::Unknown;
+        }
         let mut out = Vec::new();
         for (at, class) in hits {
             let m = self.tree.member(at);

@@ -350,10 +350,8 @@ impl GoMethodSets {
                         || n.strip_prefix("Set").is_some_and(|x| paired(x, "Get"))
                 };
                 for (n, ids) in &all {
-                    let called = !h.any
-                        && !accessor(n)
-                        && !(alone && h.data)
-                        && shared.as_ref().is_none_or(|s| s.contains(n));
+                    let stored = h.any || (alone && h.data) || accessor(n);
+                    let called = !stored && shared.as_ref().is_none_or(|s| s.contains(n));
                     for &id in ids {
                         if called || self.stdlib_contract(graph, id).is_some() {
                             out.entry(id).or_insert_with(|| by.to_string());

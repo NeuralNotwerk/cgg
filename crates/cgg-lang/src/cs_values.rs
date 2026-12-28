@@ -58,10 +58,8 @@ fn keep_used(out: &mut CsFacts, names: &[(u32, std::ops::Range<usize>)], src: &[
             CsValue::Name(text.split_whitespace().collect::<String>());
     }
     let mut at = vec![CS_NONE; used.len()];
-    let mut n = 0;
-    for (i, _) in used.iter().enumerate().filter(|(_, u)| **u) {
-        at[i] = n;
-        n += 1;
+    for (n, i) in (0..used.len()).filter(|i| used[*i]).enumerate() {
+        at[i] = n as u32;
     }
     let moved = |v: &mut u32| {
         if *v != CS_NONE {
@@ -107,6 +105,7 @@ fn operands(v: &mut CsValue, mut f: impl FnMut(&mut u32)) {
             on.iter_mut().for_each(&mut f);
             args.iter_mut().for_each(f);
         }
+        CsValue::Tuple(parts) => parts.iter_mut().for_each(|(_, v)| f(v)),
         CsValue::Call(a, lambdas) => {
             f(a);
             lambdas.iter_mut().for_each(|(_, v)| f(v));
@@ -619,8 +618,28 @@ impl<'a> Walker<'a> {
             match c.kind() {
                 "tuple_pattern" => self.deconstruct(c, v),
                 "parenthesized_variable_designation" => self.designate(c, CS_NONE),
-                "positional_pattern_clause" | "property_pattern_clause" => {
-                    self.children(c)
+                "positional_pattern_clause" => self.children(c),
+                "property_pattern_clause" => {
+                    for p in named(c).into_iter().filter(|p| p.kind() == "subpattern") {
+                        let parts = named(p);
+                        let v = match parts.first() {
+                            Some(m) if m.kind() == "identifier" => {
+                                let name = self.text(*m).to_string();
+                                self.off(v, |v| CsValue::Member(v, name))
+                            }
+                            _ => CS_NONE,
+                        };
+                        for p in parts.into_iter().skip(1) {
+                            match p.kind() {
+                                "declaration_pattern"
+                                | "var_pattern"
+                                | "recursive_pattern" => self.designate(p, v),
+                                _ => {
+                                    self.visit(p);
+                                }
+                            }
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -835,10 +854,41 @@ impl<'a> Walker<'a> {
                 }
                 CS_NONE
             }
+            "tuple_expression" => {
+                let mut parts = Vec::new();
+                for a in named(n) {
+                    let label = field(a, "name").map_or("", |l| self.text(l));
+                    let value = named(a).into_iter().last();
+                    let v = value.map_or(CS_NONE, |v| self.visit(v));
+                    parts.push((label.to_string(), v));
+                }
+                self.add(CsValue::Tuple(parts))
+            }
+            "anonymous_object_creation_expression" => {
+                let mut parts = Vec::new();
+                let mut label = None;
+                for c in named(n) {
+                    if c.next_sibling().is_some_and(|s| s.kind() == "=") {
+                        label = Some(self.text(c));
+                        continue;
+                    }
+                    let own = match c.kind() {
+                        "identifier" => self.text(c),
+                        _ => field(c, "name").map_or("", |l| self.text(l)),
+                    };
+                    let name = label.take().unwrap_or(own).to_string();
+                    parts.push((name, self.visit(c)));
+                }
+                self.add(CsValue::Tuple(parts))
+            }
             "is_pattern_expression" => {
                 let v = on("expression").map_or(CS_NONE, |c| self.visit(c));
                 match on("pattern") {
-                    Some(p) if p.kind() == "var_pattern" => self.designate(p, v),
+                    Some(p)
+                        if matches!(p.kind(), "var_pattern" | "recursive_pattern") =>
+                    {
+                        self.designate(p, v)
+                    }
                     Some(p) => {
                         self.visit(p);
                     }
