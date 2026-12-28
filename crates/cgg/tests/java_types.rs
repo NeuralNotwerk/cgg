@@ -467,6 +467,61 @@ public class U {
     );
 }
 
+/// An operator's result, a caught error and a type of the JDK pick the
+/// overload that takes them.
+#[test]
+fn operators_and_errors_pick_an_overload() {
+    check(
+        &[
+            (
+                "p/L.java",
+                "package p;
+import org.ext.Marker;
+public class L {
+  static L of() { return null; }
+  L log(String m, Object... o) { return this; }
+  L log(Marker t, String m) { return this; }
+  L log(Throwable t, String m) { return this; }
+  L is(boolean c, String m) { return this; }
+  L is(int c, String m) { return this; }
+  L is(long c, String m) { return this; }
+}",
+            ),
+            (
+                "p/U.java",
+                "package p;
+import java.io.*;
+public class U {
+  int n; long l;
+  void a(Object o) { try { } catch (IOException e) { L.of().log(e, \"x\"); } }
+  void b() { L.of().log(\"x\" + n, \"y\"); }
+  void c() { L.of().is(n > 0, \"y\"); }
+  void d() { L.of().is(n + 1, \"y\"); }
+  void e() { L.of().is(n * l, \"y\"); }
+  void f(Unk u) { L.of().is(u.v() + 1, \"y\"); }
+  void g() { (\"a\" + n).log(\"x\"); }
+}",
+            ),
+        ],
+        &[
+            "p.U.a > p.L.log:7",
+            "p.U.a > p.L.of:4",
+            "p.U.b > p.L.log:5",
+            "p.U.b > p.L.of:4",
+            "p.U.c > p.L.is:8",
+            "p.U.c > p.L.of:4",
+            "p.U.d > p.L.is:9",
+            "p.U.d > p.L.of:4",
+            "p.U.e > p.L.is:10",
+            "p.U.e > p.L.of:4",
+            "p.U.f > p.L.is:10 ?",
+            "p.U.f > p.L.is:8 ?",
+            "p.U.f > p.L.is:9 ?",
+            "p.U.f > p.L.of:4",
+        ],
+    );
+}
+
 /// Two source roots each hold `q.Copy`: a file of the same root names its
 /// own, one of a third root the nearest, which may be the wrong one.
 #[test]
@@ -537,4 +592,113 @@ public class U {
         ],
         &["p.U.a > p.A.w:4", "p.U.a > p.A.fin:3"],
     );
+}
+
+/// A field of an outside type may hold the class of the tree that
+/// implements it: the search by name stays, at `medium`.
+#[test]
+fn an_outside_type_the_tree_implements_keeps_its_guess() {
+    check(
+        &[
+            (
+                "p/Impl.java",
+                "package p;
+import org.ext.Port;
+public class Impl implements Port { public int ping() { return 1; } public int own() { return 1; } }",
+            ),
+            (
+                "p/U.java",
+                "package p;
+import org.ext.Port; import org.ext.Node;
+class U {
+  void a(Port n) { n.self().ping(); }
+  void b(Node n) { Port p = n.port(); n.port().ping(); }
+  Port f; Node g;
+  void c() { this.f.ping(); }
+  void d() { this.g.ping(); }
+}",
+            ),
+        ],
+        &["p.U.c > p.Impl.ping:3 ?"],
+    );
+}
+
+/// The forms a local's type comes from, each in a scope of its own.
+#[test]
+fn locals_and_patterns_are_read_where_they_are_in_scope() {
+    check(
+        &[
+            (
+                "p/A.java",
+                "package p;
+public class A { void fin() {} B b() { return null; } static A[] all; A[][] grid; }",
+            ),
+            (
+                "p/B.java",
+                "package p;
+public class B { void fin() {} A a() { return null; } }",
+            ),
+            (
+                "p/U.java",
+                "package p;
+public class U {
+  A x;
+  void a(B x) { x.a().fin(); }
+  void b() { { B x = null; x.a().fin(); } x.b().fin(); }
+  void c() { A.all[0].fin(); }
+  void d() { for (var r : x.grid) for (var c : r) c.fin(); }
+  void e(boolean q, A m, A n) { (q ? m : n).fin(); }
+  void f(Object o) { if (o instanceof A y) { y.b().fin(); } }
+  void g(Object o) { switch (o) { case B z -> z.a().fin(); default -> {} } }
+}",
+            ),
+        ],
+        &[
+            "p.U.a > p.A.fin:2",
+            "p.U.a > p.B.a:2",
+            "p.U.b > p.A.b:2",
+            "p.U.b > p.A.fin:2",
+            "p.U.b > p.B.a:2",
+            "p.U.b > p.B.fin:2",
+            "p.U.c > p.A.fin:2",
+            "p.U.d > p.A.fin:2",
+            "p.U.e > p.A.fin:2",
+            "p.U.f > p.A.b:2",
+            "p.U.f > p.B.fin:2",
+            "p.U.g > p.A.fin:2",
+            "p.U.g > p.B.a:2",
+        ],
+    );
+}
+
+/// `--externals` names the type and the method, not the receiver's text.
+#[test]
+fn externals_name_the_type_of_a_receiver_that_is_an_expression() {
+    let (_t, d) = run(
+        &[(
+            "p/U.java",
+            "package p;
+import java.util.*;
+class U {
+  Optional<String> first(String s) { return null; }
+  void a() { first(
+      \"x\").isPresent(); }
+  void b(Map.Entry<String, String> e) { e.getKey(); }
+}",
+        )],
+        &[
+            "--externals=all",
+            "--externals-format",
+            "json",
+            "--no-graph",
+        ],
+    );
+    let mut got: Vec<&str> = Vec::new();
+    for l in d["libraries"].as_array().unwrap() {
+        for s in l["sites"].as_array().unwrap() {
+            got.push(s["symbol"].as_str().unwrap());
+        }
+    }
+    got.sort_unstable();
+    assert_eq!(got, ["Map.Entry.getKey", "Optional.isPresent"]);
 }

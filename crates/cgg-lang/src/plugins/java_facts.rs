@@ -788,9 +788,18 @@ impl<'a> Reader<'a> {
                 self.push(node, JavaExpr::Either(a, b))
             }
             "binary_expression" => {
-                self.binary(node);
-                // Of these only a string has methods.
-                self.value(node, "String")
+                let of = self.binary(node);
+                let op = field("operator").map_or("", |o| self.text(o));
+                match (op, of) {
+                    ("==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||", _) => {
+                        self.value(node, "boolean")
+                    }
+                    ("+", _) if self.joins(node) => self.value(node, "String"),
+                    ("+" | "-" | "*" | "/" | "%", Some((a, b))) => {
+                        self.push(node, JavaExpr::Sum(a, b))
+                    }
+                    _ => self.push(node, JavaExpr::Unknown),
+                }
             }
             "instanceof_expression" => {
                 if let Some(l) = field("left") {
@@ -870,17 +879,46 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The operands of `a + b + c + …`, which nests to the left.
-    fn binary(&mut self, node: Node) {
-        for f in ["left", "right"] {
+    /// Reads the operands of `a + b + c + …`, which nests to the left;
+    /// the two of a plain `a + b` are given back.
+    fn binary(&mut self, node: Node) -> Option<(u32, u32)> {
+        let mut read = [None; 2];
+        for (f, to) in ["left", "right"].into_iter().zip(&mut read) {
             match node.child_by_field_name(f) {
-                Some(k) if k.kind() == "binary_expression" => self.binary(k),
-                Some(k) if is_expression(k.kind()) => {
-                    self.expr(k);
+                Some(k) if k.kind() == "binary_expression" => {
+                    self.binary(k);
+                }
+                Some(k)
+                    if is_expression(k.kind())
+                        || k.kind().ends_with("_literal")
+                            && k.kind() != "string_literal" =>
+                {
+                    *to = Some(self.expr(k));
                 }
                 _ => {}
             }
         }
+        read[0].zip(read[1])
+    }
+
+    /// Whether one of the values `a + b + …` adds is a string as written.
+    fn joins(&self, node: Node) -> bool {
+        let string = |n: Node| matches!(n.kind(), "string_literal" | "text_block");
+        let mut at = node;
+        while at.kind() == "binary_expression" {
+            let plus = at.child_by_field_name("operator");
+            if plus.is_none_or(|o| self.text(o) != "+") {
+                return false;
+            }
+            if at.child_by_field_name("right").is_some_and(string) {
+                return true;
+            }
+            match at.child_by_field_name("left") {
+                Some(l) => at = l,
+                None => return false,
+            }
+        }
+        string(at)
     }
 
     fn call(&mut self, node: Node) -> u32 {
@@ -898,7 +936,16 @@ impl<'a> Reader<'a> {
         let on = match (object, named_child(node, &["super"])) {
             // `T.super.m()`.
             (Some(o), Some(s)) if s.id() != o.id() => self.push(s, JavaExpr::Unknown),
-            (Some(o), _) => self.expr(o),
+            (Some(o), _) => match (self.expr(o), operand(o)) {
+                // Of these only a string has methods.
+                (_, Some(v))
+                    if o.kind() == "parenthesized_expression"
+                        && v.kind() == "binary_expression" =>
+                {
+                    self.value(o, "String")
+                }
+                (e, _) => e,
+            },
             (None, _) => NONE,
         };
         let (args, count) = self.args(e, node.child_by_field_name("arguments"));

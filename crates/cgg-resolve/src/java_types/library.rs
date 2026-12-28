@@ -725,3 +725,23 @@ fn boxed<'a>(path: &str) -> Ty<'a> {
         _ => outside("java.lang.Integer"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kinds_go_by_the_whole_path() {
+        assert!(is_iterable("java.util.List"));
+        assert!(!is_iterable("p.List"));
+        assert!(!is_iterable("java.util.Map"));
+        assert_eq!(container("java.util.Map"), Some("java.util.Map"));
+        assert_eq!(container("java.util.Optional"), None);
+    }
+
+    #[test]
+    fn constants_are_of_the_wrappers_type() {
+        assert_eq!(constant("java.lang.Math", "PI"), Some(outside("double")));
+        assert_eq!(constant("p.Math", "PI"), None);
+    }
+}

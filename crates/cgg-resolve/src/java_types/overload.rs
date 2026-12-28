@@ -147,6 +147,40 @@ fn primitives(param: &str, arg: &str) -> Fit {
     if wider { Fit::Wider } else { Fit::No }
 }
 
+/// The type of `a + b`: a string with one, or the wider number.
+pub(super) fn sum<'a>(a: &Ty<'a>, b: &Ty<'a>) -> Ty<'a> {
+    let string = |t: &Ty| matches!(t, Ty::Outside(p, _) if p == "java.lang.String");
+    if string(a) || string(b) {
+        return outside("java.lang.String");
+    }
+    let number = |t: &Ty| match t {
+        Ty::Outside(p, _) => match unboxed(p).unwrap_or(p) {
+            "char" => Some(2),
+            p => NUMBERS.iter().position(|n| *n == p).map(|n| n.max(2)),
+        },
+        _ => None,
+    };
+    match (number(a), number(b)) {
+        (Some(a), Some(b)) => outside(NUMBERS[a.max(b)]),
+        _ => Ty::Unknown,
+    }
+}
+
+/// Whether the outside type `a` is a `p` as every program has it: an error
+/// a `Throwable`; no type of the JDK one of a library.
+fn is_known(p: &str, a: &str) -> Option<Fit> {
+    let jdk = |t: &str| t.starts_with("java.") || t.starts_with("javax.");
+    let raised = a.ends_with("Exception");
+    match p {
+        "java.lang.Throwable" if jdk(a) && (raised || a.ends_with("Error")) => {
+            Some(Fit::Wider)
+        }
+        "java.lang.Exception" if jdk(a) && raised => Some(Fit::Wider),
+        _ if a.starts_with("java.") && !jdk(p) => Some(Fit::No),
+        _ => None,
+    }
+}
+
 impl<'a> World<'a> {
     fn fit(&self, param: &Ty<'a>, arg: &Ty<'a>, depth: u32) -> Fit {
         if depth > 8 {
@@ -269,7 +303,9 @@ impl<'a> World<'a> {
                 false => Fit::No,
             },
             (false, false) if is_final(p) => Fit::No,
-            (false, false) => containers(p, a).unwrap_or_else(|| stream(p, a)),
+            (false, false) => is_known(p, a)
+                .or_else(|| containers(p, a))
+                .unwrap_or_else(|| stream(p, a)),
         }
     }
 }
@@ -398,5 +434,45 @@ pub(super) fn number<'a>(name: &str) -> Ty<'a> {
         outside("double")
     } else {
         outside("int")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_wrapper_unboxes() {
+        assert_eq!(unboxed("java.lang.Integer"), Some("int"));
+        assert_eq!(unboxed("java.lang.Number"), None);
+        assert_eq!(unboxed("p.Integer"), None);
+    }
+
+    #[test]
+    fn sums_are_strings_or_the_wider_number() {
+        let (string, int, char) =
+            (outside("java.lang.String"), outside("int"), outside("char"));
+        assert_eq!(sum(&string, &Ty::Unknown), string);
+        assert_eq!(sum(&char, &char), int);
+        assert_eq!(sum(&int, &outside("java.lang.Long")), outside("long"));
+        assert_eq!(sum(&int, &Ty::Unknown), Ty::Unknown);
+    }
+
+    #[test]
+    fn a_jdk_type_is_none_of_a_library() {
+        assert_eq!(
+            is_known("org.x.Marker", "java.io.IOException"),
+            Some(Fit::No)
+        );
+        let throwable = is_known("java.lang.Throwable", "java.io.IOException");
+        assert_eq!(throwable, Some(Fit::Wider));
+        assert_eq!(is_known("java.lang.Throwable", "org.x.XException"), None);
+        assert_eq!(is_known("java.io.IOException", "java.net.X"), None);
+    }
+
+    #[test]
+    fn a_package_is_no_exact_type() {
+        assert!(exact("java.util.List"));
+        assert!(!exact("java.util"));
     }
 }

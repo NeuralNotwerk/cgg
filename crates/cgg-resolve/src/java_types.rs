@@ -1156,6 +1156,10 @@ impl<'w, 'a> Eval<'w, 'a> {
                 let (a, b) = (self.eval(a), self.eval(b));
                 self.either(a, b)
             }
+            JavaExpr::Sum(a, b) => {
+                let (a, b) = (self.eval(a), self.eval(b));
+                overload::sum(&a, &b)
+            }
             JavaExpr::Lambda(_) | JavaExpr::MethodRef(..) | JavaExpr::Unknown => {
                 Ty::Unknown
             }

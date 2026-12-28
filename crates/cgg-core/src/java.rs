@@ -52,6 +52,8 @@ pub enum JavaExpr {
     ClassOf(u32),
     /// `c ? a : b`.
     Either(u32, u32),
+    /// `a + b`, `a * b`.
+    Sum(u32, u32),
     /// An entry of [`JavaFacts::lambdas`].
     Lambda(u32),
     /// `on::name`; `T::new` with the empty name.
