@@ -98,9 +98,7 @@ pub const PY_MEANS_MODULES: &[&str] = &[
 pub const PY_ATTRIBUTE_WRAPPERS: &[&str] = &["sqlalchemy.orm.Mapped"];
 
 /// Bases that lend a class no method a program calls by name.
-pub const PY_INERT_BASES: &[&str] = &[
-    "ABC", "Enum", "Generic", "Protocol", "object",
-];
+pub const PY_INERT_BASES: &[&str] = &["ABC", "Enum", "Generic", "object"];
 
 /// What the methods of the built-in types give: `(types, method, what)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,9 +198,11 @@ pub const PY_COPIES: &[&str] = &["copy.copy", "copy.deepcopy", "dataclasses.repl
 /// Modules that keep, load, wrap or call the program's own objects: what
 /// they return may be one of them.
 pub const PY_HOLDER_MODULES: &[&str] = &[
+    "_pytest",
     "argparse",
     "asyncio",
     "cachetools",
+    "celery",
     "click",
     "cloudpickle",
     "collections",
@@ -215,15 +215,19 @@ pub const PY_HOLDER_MODULES: &[&str] = &[
     "dependency_injector",
     "dill",
     "diskcache",
+    "factory",
     "functools",
     "gc",
+    "graphene",
     "heapq",
     "hydra",
+    "hypothesis",
     "importlib",
     "injector",
     "inspect",
     "itertools",
     "joblib",
+    "jsonpickle",
     "logging",
     "mock",
     "multiprocessing",
@@ -232,13 +236,17 @@ pub const PY_HOLDER_MODULES: &[&str] = &[
     "pickle",
     "pkgutil",
     "pluggy",
+    "promise",
+    "pydantic_ai",
     "pytest",
+    "pytest_mock",
     "queue",
     "ray",
     "runpy",
     "sched",
     "shelve",
     "sys",
+    "temporalio",
     "threading",
     "typer",
     "types",
@@ -246,4 +254,31 @@ pub const PY_HOLDER_MODULES: &[&str] = &[
     "typing_extensions",
     "unittest",
     "weakref",
+];
+
+/// Attributes of a library's object that a program puts its own behind
+/// (`info.context`, `request.state`).
+pub const PY_SLOTS: &[&str] = &[
+    "app", "bot", "client", "context", "ctx", "data", "deps", "extra", "func",
+    "handler", "instance", "item", "model", "obj", "object", "owner", "param",
+    "payload", "plugin", "result", "root", "sender", "state", "target", "user",
+    "value", "view",
+];
+
+/// Methods of a library's object that hand out what the program put in it.
+pub const PY_HANDS_OUT: &[&str] = &[
+    "get",
+    "get_instance",
+    "get_nowait",
+    "get_or_set",
+    "load",
+    "loads",
+    "lookup",
+    "peek",
+    "pop",
+    "recv",
+    "receive",
+    "resolve",
+    "result",
+    "unwrap",
 ];

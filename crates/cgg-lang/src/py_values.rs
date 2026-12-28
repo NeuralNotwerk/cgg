@@ -398,8 +398,8 @@ impl<'t> Walker<'t> {
                             node: n,
                             at: At { scope, block },
                         });
-                    } else if f.kind() == "identifier"
-                        && matches!(self.text(f), "isinstance" | "issubclass")
+                    }
+                    if tells_a_class(self.text(f))
                         && let Some(of) = n
                             .child_by_field_name("arguments")
                             .and_then(|a| a.named_child(0))
@@ -1078,7 +1078,7 @@ impl<'t> Walker<'t> {
                 scope = s.parent;
                 continue;
             }
-            if s.narrowed.contains(name) {
+            if self.is_tested(name, at.scope) {
                 return PY_NONE;
             }
             let bindings = &s.bound[name];
@@ -1309,10 +1309,13 @@ impl<'t> Walker<'t> {
         if n.end_byte() - n.start_byte() > MAX_NARROWED {
             return false;
         }
-        let mut scope = at.scope;
+        self.is_tested(self.text(n), at.scope)
+    }
+
+    fn is_tested(&self, text: &str, mut scope: u32) -> bool {
         while scope != PY_NONE {
             let s = &self.scopes[scope as usize];
-            if !s.narrowed.is_empty() && s.narrowed.contains(self.text(n)) {
+            if !s.narrowed.is_empty() && s.narrowed.contains(text) {
                 return true;
             }
             scope = s.parent;
@@ -1594,6 +1597,14 @@ impl TypeParser<'_> {
             }
         }
     }
+}
+
+/// Whether a call of `name` may tell what class its first argument is of:
+/// `isinstance`, `hasattr`, `inspect.isclass`, a `TypeGuard` named so.
+fn tells_a_class(name: &str) -> bool {
+    let name = name.rsplit('.').next().unwrap_or(name);
+    matches!(name, "callable" | "hasattr" | "type")
+        || name.trim_start_matches('_').starts_with("is")
 }
 
 #[cfg(test)]

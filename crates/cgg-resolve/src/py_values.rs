@@ -35,8 +35,6 @@ const MAX_HOPS: u8 = 6;
 const ARG_DEPTH: usize = 4;
 /// Classes one inherits from.
 const MAX_BASES: usize = 64;
-/// Classes that declare a method, checked against one another.
-const MAX_OWNERS: usize = 256;
 
 /// A class, by its module and its place in [`PyValues::classes`].
 type Class = (u32, u32);
@@ -184,6 +182,8 @@ enum Base {
     Class(Class),
     Outside(Arc<str>),
     Std(Ty),
+    /// A `Protocol`: a class with its methods need not name it.
+    Shape,
     Unknown,
 }
 
@@ -199,6 +199,14 @@ struct World<'a> {
     declaring: HashMap<&'a str, Vec<Class>>,
     /// Names of functions outside every class.
     functions: HashSet<&'a str>,
+    /// What each class inherits from, in the order its members are looked
+    /// up.
+    lines: HashMap<Class, Arc<[Base]>>,
+    /// The classes derived from each.
+    below: HashMap<Class, Vec<Class>>,
+    /// What a class and those derived from it have in their lines that is
+    /// no class of the tree.
+    lent: HashMap<Class, Vec<Base>>,
 }
 
 fn components(p: &Path) -> Vec<String> {
@@ -223,7 +231,8 @@ pub fn settle(facts: &mut [FileFacts]) {
         return;
     }
     let settled: Vec<Vec<(usize, Settled)>> = {
-        let world = World::build(facts);
+        let mut world = World::build(facts);
+        world.inherit();
         let at: HashMap<_, _> = world
             .modules
             .iter()
@@ -263,6 +272,9 @@ impl<'a> World<'a> {
             assigned: HashSet::new(),
             declaring: HashMap::new(),
             functions: HashSet::new(),
+            lines: HashMap::new(),
+            below: HashMap::new(),
+            lent: HashMap::new(),
         };
         for f in facts.iter().filter(|f| f.language == "python") {
             let mut path = components(Path::new(&*f.path_in_tree()));
@@ -312,6 +324,35 @@ impl<'a> World<'a> {
             });
         }
         out
+    }
+
+    fn inherit(&mut self) {
+        let lines: Vec<HashMap<Class, Arc<[Base]>>> = (0..self.modules.len() as u32)
+            .into_par_iter()
+            .map(|m| {
+                let mut eval = Eval::new(self, m);
+                let classes = self.modules[m as usize].methods.len() as u32;
+                (0..classes).map(|c| ((m, c), eval.line((m, c)))).collect()
+            })
+            .collect();
+        for of in &lines {
+            for (c, line) in of {
+                for b in line.iter() {
+                    let Base::Class(b) = b else { continue };
+                    if b != c {
+                        self.below.entry(*b).or_default().push(*c);
+                    }
+                    let outer = line.iter().filter(|b| !matches!(b, Base::Class(_)));
+                    let lent = self.lent.entry(*b).or_default();
+                    for o in outer {
+                        if !lent.contains(o) {
+                            lent.push(o.clone());
+                        }
+                    }
+                }
+            }
+        }
+        self.lines = lines.into_iter().flatten().collect();
     }
 
     /// The modules `spec` may name from `importer`, the nearest where the
@@ -386,6 +427,7 @@ struct Eval<'w, 'a> {
     memo: HashMap<(u32, u32), Val>,
     names: HashMap<(u32, String), Option<Val>>,
     lines: HashMap<Class, Arc<[Base]>>,
+    had: HashMap<(Class, &'w str), bool>,
     hops: Cell<u8>,
 }
 
@@ -397,6 +439,7 @@ impl<'w, 'a> Eval<'w, 'a> {
             memo: HashMap::new(),
             names: HashMap::new(),
             lines: HashMap::new(),
+            had: HashMap::new(),
             hops: Cell::new(0),
         }
     }
@@ -455,7 +498,7 @@ impl<'w, 'a> Eval<'w, 'a> {
     }
 
     /// What a call of `name` on `on` gets.
-    fn settled(&mut self, on: &Val, name: &str) -> Option<Settled> {
+    fn settled(&mut self, on: &Val, name: &'w str) -> Option<Settled> {
         match &on.ty {
             Ty::Instance(c) | Ty::Type(c) => {
                 let (member, doubt) = self.member(*c, name, true);
@@ -496,7 +539,7 @@ impl<'w, 'a> Eval<'w, 'a> {
                         open: false,
                     } if on.sure
                         && matches!(on.ty, Ty::Instance(_))
-                        && !self.declared_below(*c, name) =>
+                        && !self.had_below(*c, name) =>
                     {
                         let line = self.line(*c);
                         let lent = line.iter().find_map(|b| match b {
@@ -544,27 +587,37 @@ impl<'w, 'a> Eval<'w, 'a> {
         }
     }
 
-    /// Whether a class of the tree that declares `name` has a base that
+    /// Whether a class of the tree that has `name` also has a base that
     /// `counts`: something outside may hand out one of its objects.
-    fn exposed(&mut self, name: &str, counts: impl Fn(&Base) -> bool) -> bool {
-        let world = self.world;
-        let owners = world.declaring.get(name).map_or(&[][..], Vec::as_slice);
-        owners.len() > MAX_OWNERS
-            || owners.iter().any(|c| {
-                let line = self.line(*c);
-                line.iter()
-                    .any(|b| !matches!(b, Base::Class(_)) && counts(b))
-            })
+    fn exposed(&self, name: &str, counts: impl Fn(&Base) -> bool) -> bool {
+        let owners = self.world.declaring.get(name);
+        let mut lent = owners
+            .into_iter()
+            .flatten()
+            .filter_map(|c| self.world.lent.get(c))
+            .flatten();
+        lent.any(|b| *b != Base::Shape && counts(b))
     }
 
-    /// Whether a class derived from `of` declares `name`.
-    fn declared_below(&mut self, of: Class, name: &str) -> bool {
+    /// Whether a class derived from `of` has `name`.
+    fn had_below(&mut self, of: Class, name: &'w str) -> bool {
         let world = self.world;
-        let owners = world.declaring.get(name).map_or(&[][..], Vec::as_slice);
-        owners.len() > MAX_OWNERS
-            || owners
+        let below = world.below.get(&of).map_or(&[][..], Vec::as_slice);
+        if below.is_empty() {
+            return false;
+        }
+        *self.had.entry((of, name)).or_insert_with(|| {
+            let declares = |b: &Base| match b {
+                Base::Class((m, c)) => {
+                    world.modules[*m as usize].methods[*c as usize].contains_key(name)
+                }
+                _ => false,
+            };
+            below
                 .iter()
-                .any(|c| self.line(*c).iter().any(|b| *b == Base::Class(of)))
+                .filter_map(|c| world.lines.get(c))
+                .any(|line| line.iter().any(declares))
+        })
     }
 
     // ---- names ----
@@ -811,7 +864,7 @@ impl<'w, 'a> Eval<'w, 'a> {
     /// A class and what it inherits from, in the order its members are
     /// looked up.
     fn line(&mut self, of: Class) -> Arc<[Base]> {
-        if let Some(l) = self.lines.get(&of) {
+        if let Some(l) = self.world.lines.get(&of).or_else(|| self.lines.get(&of)) {
             return l.clone();
         }
         // Not through itself.
@@ -830,6 +883,10 @@ impl<'w, 'a> Eval<'w, 'a> {
                     b.iter().any(|b| !matches!(b, PyBound::Import(..)))
                 })
             {
+                continue;
+            }
+            if matches!(b, PyType::Named(name, _) if last(name) == "Protocol") {
+                out.push(Base::Shape);
                 continue;
             }
             match self.written(of.0, b) {
@@ -871,7 +928,7 @@ impl<'w, 'a> Eval<'w, 'a> {
                     continue;
                 }
                 Base::Std(_) => continue,
-                Base::Unknown => {
+                Base::Unknown | Base::Shape => {
                     open = true;
                     continue;
                 }
@@ -1217,8 +1274,14 @@ impl<'w, 'a> Eval<'w, 'a> {
             Ty::OutsideName(path) => {
                 sure(Ty::OutsideName(joined(path, name).into()))
             }
-            Ty::Outside(o) if !self.world.assigned.contains(name) => Val {
-                ty: Ty::OutsideMember(o.clone()),
+            Ty::Outside(o)
+                if !self.world.assigned.contains(name)
+                    && !std_types::PY_SLOTS.contains(&name) =>
+            Val {
+                ty: match std_types::PY_HANDS_OUT.contains(&name) {
+                    true => Ty::Unknown,
+                    false => Ty::OutsideMember(o.clone()),
+                },
                 sure: on.sure,
             },
             Ty::Std(..) => Val {
@@ -1264,7 +1327,10 @@ impl<'w, 'a> Eval<'w, 'a> {
                 let name = last(path);
                 let class = name.starts_with(|c: char| c.is_ascii_uppercase())
                     && !cgg_core::stdlib::PROXY_CONSTRUCTORS.contains(&name);
-                if !class && !nothing_ours {
+                // `requests.get` is a function, `cache.get` a method.
+                let stored = path.matches('.').count() > 1
+                    && std_types::PY_HANDS_OUT.contains(&name);
+                if !class && (!nothing_ours || stored) {
                     return UNKNOWN;
                 }
                 sure(Ty::Outside(Arc::new(Outside {
