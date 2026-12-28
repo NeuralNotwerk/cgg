@@ -177,7 +177,10 @@ fn an_internal_definition_is_reached_through_a_pointer() {
                 "round.cpp",
                 "#include \"i.h\"\nstruct Round : Shape { void draw() override {} };\n",
             ),
-            ("go.cpp", "#include \"i.h\"\nvoid go(std::unique_ptr<Shape> p) { auto q = p.get(); q->draw(); }\n"),
+            (
+                "go.cpp",
+                "#include \"i.h\"\nvoid go(Unread p) { auto q = p.get(); q->draw(); }\n"
+            ),
         ])
         .iter()
         .filter(|e| e.contains("Round::draw"))
@@ -215,7 +218,7 @@ fn a_member_no_base_declares_stays_in_its_file() {
         ),
     ]);
     let take: Vec<_> = got.iter().filter(|e| e.contains("::take@")).collect();
-    assert_eq!(take, ["go:2 -> Path::take@b.cc medium"]);
+    assert_eq!(take, ["go:2 -> Path::take@b.cc high"]);
 }
 
 /// A prototype in a header is the function another file defines, whatever

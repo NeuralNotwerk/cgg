@@ -811,3 +811,143 @@ fn a_constant_constructs_without_the_copy_constructor() {
         ]
     );
 }
+
+/// A base written through a typedef or `using` is the class it stands for: a
+/// bare call searches it before the namespace.
+#[test]
+fn a_base_named_through_an_alias_is_searched() {
+    assert_eq!(
+        edges(&[
+            (
+                "b.h",
+                "void hook();\nnamespace n { struct B { void hook(); }; typedef B TB; using UB = TB; }\ntemplate <class T> struct Tr { using Base = n::B; };\nstruct Own { void hook(); };\n"
+            ),
+            (
+                "a.cpp",
+                r#"
+#include "b.h"
+void hook() {}
+void n::B::hook() {}
+void Own::hook() {}
+struct A : n::TB { void go() { hook(); } };
+struct C : n::UB { void go() { hook(); } };
+namespace n { struct D : TB { void go() { hook(); } }; }
+struct E { void go() { hook(); } };
+typedef Own TB;
+struct F : TB { void go() { hook(); } };
+"#
+            )
+        ]),
+        [
+            "A::go:6 -> n::B::hook high",
+            "C::go:7 -> n::B::hook high",
+            "E::go:9 -> hook high",
+            "F::go:11 -> Own::hook high",
+            "n::D::go:8 -> n::B::hook high",
+        ]
+    );
+}
+
+const STORE: &str = r#"
+#include <memory>
+struct P { void f() {} }; struct Q { void f() {} };
+struct S {
+  P* mk(); P* mk(int); Q* other(); S& self(); std::shared_ptr<P> sp(); std::vector<P> all();
+  static S& inst(); template <class T> T* as(); Q d; P* p;
+};
+"#;
+
+/// A method's result is typed from any receiver whose type is known.
+#[test]
+fn a_method_result_has_its_declared_type() {
+    let got = edges(&[
+        ("s.h", STORE),
+        (
+            "a.cpp",
+            r#"
+#include "s.h"
+void a(S& x) { x.mk()->f(); }
+void b(S* x) { auto p = x->other(); p->f(); }
+void c() { S::inst().self().mk(1)->f(); }
+void d(S x) { x.sp()->f(); x.sp().get()->f(); }
+void e(S x) { auto q = &x.d; q->f(); x.p->f(); }
+void g(S x) { auto y = x.other(); { auto y = x.mk(); y->f(); } }
+struct T { S s; Q d; void h() { auto z = &d; z->f(); s.mk()->f(); } };
+"#,
+        ),
+    ]);
+    let to: Vec<&String> = got.iter().filter(|e| e.contains("::f ")).collect();
+    assert_eq!(
+        to,
+        [
+            "T::h:9 -> P::f high",
+            "T::h:9 -> Q::f high",
+            "a:3 -> P::f high",
+            "b:4 -> Q::f high",
+            "c:5 -> P::f high",
+            "d:6 -> P::f high",
+            "e:7 -> P::f high",
+            "e:7 -> Q::f high",
+            "g:8 -> P::f high",
+        ]
+    );
+}
+
+/// An unknown receiver, a container, and a result the declaration does not
+/// say settle nothing.
+#[test]
+fn a_result_that_is_not_known_is_not_typed() {
+    let got = edges(&[
+        ("s.h", STORE),
+        (
+            "a.cpp",
+            r#"
+#include "s.h"
+void a(Unknown& x) { x.mk()->f(); }
+void b(S x) { x.all().f(); }
+void c(S x) { x.gone()->f(); }
+template <class S> void d(S x) { x.mk()->f(); }
+"#,
+        ),
+    ]);
+    assert!(
+        !got.iter().any(|e| e.contains("::f high")),
+        "a guess is not certain: {got:?}"
+    );
+}
+
+/// `return {…}`, a constant argument and the member objects a constructor
+/// makes before its body construct what they name.
+#[test]
+fn members_returns_and_constants_construct() {
+    assert_eq!(
+        edges(&[(
+            "a.cpp",
+            r#"
+struct M { M() {} M(int a) {} M(const M& o) {} };
+struct H { H(); H(int); H(char* c); M a; M b{3}; M* q; static M s; };
+H::H() {}
+H::H(int x) : a(4) {}
+H::H(char* c) : H() {}
+struct D { D() = default; M m; };
+M r() { return {5}; }
+M* n() { return {}; }
+auto t() -> M { return {}; }
+void l() { auto z = [] { return 1; }; new M(3); }
+struct B { B(int, int) {} };
+struct K : B { using B::B; K(int, char) {} static K mk() { return {1, 2}; } };
+"#
+        )]),
+        [
+            "D::D:7 -> M::M high",
+            "H::H:4 -> M::M high",
+            "H::H:5 -> M::M high",
+            "H::H:6 -> H::H high",
+            "K::mk:13 -> B::B medium candidates",
+            "K::mk:13 -> K::K medium candidates",
+            "l:11 -> M::M high",
+            "r:8 -> M::M high",
+            "t:10 -> M::M high",
+        ]
+    );
+}

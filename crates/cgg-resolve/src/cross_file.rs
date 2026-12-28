@@ -11868,15 +11868,18 @@ fn rust_types_of_dependencies(f: &FileFacts, types: &[String]) -> bool {
     })
 }
 
+/// The outside types a declaration is made of; `None` where it is made of a
+/// type of the tree, or of one not known.
+type MadeOf<'a> = Option<Vec<&'a str>>;
+
 /// What the Rust functions and fields of the run are made of
 /// ([`cgg_core::RustMade`]).
 #[derive(Default)]
 struct RustMadeOf<'a> {
-    /// Methods and fields. `None`: one of those sharing the name is made of
-    /// a type of the tree, or of one not known.
-    members: HashMap<&'a cgg_core::RustDeclared, Option<Vec<&'a str>>>,
+    /// Methods and fields, all of one name together.
+    members: HashMap<&'a cgg_core::RustDeclared, MadeOf<'a>>,
     /// Free functions by simple name, with their qualified names.
-    functions: HashMap<&'a str, Vec<(&'a str, Option<Vec<&'a str>>)>>,
+    functions: HashMap<&'a str, Vec<(&'a str, MadeOf<'a>)>>,
 }
 
 impl<'a> RustMadeOf<'a> {

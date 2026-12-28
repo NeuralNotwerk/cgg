@@ -2505,7 +2505,7 @@ mod tests {
     // impls, so its own in-degree of zero is not evidence of anything —
     // once something shows the method being dispatched to.
     #[test]
-    fn an_implemented_trait_declaration_with_dispatch_evidence_is_capped() {
+    fn an_implemented_trait_declaration_follows_its_implementations() {
         // Holding a trait object is not calling it: no site, no direct
         // call into an impl -> the declaration is genuinely unreferenced.
         let g = trait_surface_graph();
@@ -2540,11 +2540,15 @@ mod tests {
                 .any(|e| e.slug() == "implemented-trait-surface")
         );
 
-        // An ordinary call into an implementation.
+        // A live call into an implementation: the trait needs the item.
         let mut g = trait_surface_graph();
         link(&mut g, 0, 2);
         let r = analyze(&g, &[], &[], &opts_rust_full());
-        assert_eq!(decl_finding(&r).confidence, Confidence::Medium);
+        let reported = |r: &DeadCodeReport| {
+            let mut names = r.findings.iter().map(|f| f.qualified_name.as_str());
+            names.any(|n| n == "crate::Store::put")
+        };
+        assert!(!reported(&r), "{:?}", r.findings);
     }
 
     // WS22: a bodiless declaration whose bodies an enum constant or an

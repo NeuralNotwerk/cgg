@@ -34,6 +34,8 @@ pub struct CppTables {
     bases: HashMap<String, Vec<String>>,
     /// Type alias → the bare names it stands for, every file's kept.
     aliases: HashMap<String, Vec<String>>,
+    /// What an alias that stands for several types stands for.
+    forked: HashSet<String>,
     read: CppBases,
     /// The bare names classes of the run derive from.
     base_names: HashSet<String>,
@@ -65,6 +67,9 @@ struct AliasOf<'a> {
     param: bool,
     dependent: bool,
 }
+
+/// How many classes above one are searched for a member's declaration.
+const MAX_ABOVE: usize = 64;
 
 /// How many aliases of aliases are followed.
 const ALIAS_DEPTH: u8 = 6;
@@ -299,11 +304,6 @@ impl CppBases {
                 }
             }
         }
-        let params: HashSet<&str> = facts
-            .iter()
-            .filter(|f| f.language == "cpp")
-            .flat_map(|f| f.cpp_type_params.iter().map(String::as_str))
-            .collect();
         // The classes of Objective-C++ files are in no table here.
         let objc: HashSet<&str> = facts
             .iter()
@@ -365,12 +365,15 @@ impl CppBases {
                         // A name in capitals may be a macro for a class.
                         let unknown = |name: &str| {
                             t.scopes.contains(name)
-                                || params.contains(name)
                                 || objc.contains(name)
                                 || !name.chars().any(|c| c.is_ascii_lowercase())
                         };
                         let aliased = aliases.target_of(&name);
+                        // `struct S : T`, `: typename Traits::Base`.
+                        let param = written.starts_with("typename::")
+                            || inner.is_some() && !written.contains('<');
                         let outside = path.is_none()
+                            && !param
                             && (!unknown(aliased.unwrap_or(&name))
                                 || t.leaves_tree(written));
                         Base {
@@ -428,6 +431,9 @@ impl CppBases {
         while let Some(c) = open.pop_front() {
             if !seen.insert(c) {
                 continue;
+            }
+            if seen.len() > MAX_ABOVE {
+                return None;
             }
             for b in self.placed.get(c).into_iter().flatten() {
                 match &b.path {
@@ -539,6 +545,8 @@ impl CppTables {
                 }
             }
         }
+        let several = t.aliases.values().filter(|to| to.len() > 1);
+        t.forked = several.flatten().cloned().collect();
         for c in &t.classes {
             let bare = c.rsplit("::").next().unwrap_or(c);
             t.by_name
@@ -747,7 +755,11 @@ impl CppScope<'_> {
             .get(cpp_class_name(owner))
             .is_some_and(|named| named.len() > 1);
         // `struct A : T::Base`, where `T` has an alias `Base` of another.
-        let alias = || self.tables.aliases.contains_key(cpp_class_name(owner));
+        // `struct A : n::TB`, an alias other scopes have for other classes.
+        let alias = || {
+            let bare = cpp_class_name(owner);
+            self.tables.aliases.contains_key(bare) || self.tables.forked.contains(bare)
+        };
         (several || alias()) && {
             let owner = named_scopes(owner);
             self.tables.classes.contains(&owner) && self.tables.read.misses(class, &owner)

@@ -86,11 +86,9 @@ impl<'a> MemberObjects<'a> {
                 continue;
             }
             let within = format!("{owner}::{}", d.simple_name);
+            let listed: HashMap<&str, &Construction> = listed.iter().copied().collect();
             for (_, name, own) in members {
-                let init = listed
-                    .iter()
-                    .find(|(n, _)| n == name)
-                    .map(|(_, made)| *made);
+                let init = listed.get(name).copied();
                 let mut made = init.unwrap_or(own).clone();
                 made.type_name = own.type_name.clone();
                 if init.is_none() {
