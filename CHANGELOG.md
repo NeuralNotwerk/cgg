@@ -137,7 +137,29 @@ Compatibility).
 
 ### Performance
 
-PERFORMANCE_TBD
+500 corpus repositories, 0.23.1 against 0.23.2, take 938.6 s and 882.5 s
+(-6.0%). The 0.23.1 times were taken in an earlier run, so that difference is
+no more than the machine's load. Twenty repositories, most of them the ones
+whose wall time grew most, were timed again with both builds side by side: they
+take 1.5% more CPU time together, from -6.2% to +12.8% each. The one at +12.8%
+(Druid) gains 15,959 edges.
+
+| Over 500 repositories | 0.23.1 | 0.23.2 |
+| --- | --- | --- |
+| Callables | 5,982,097 | 5,982,100 |
+| Edges | 15,051,140 | 15,032,154 |
+| Unresolved call sites | 6,431,959 | 5,811,643 |
+| Dead-code findings | 1,466,288 | 1,430,536 |
+
+166 repositories change: 88 have more edges and 63 fewer. Unresolved call sites
+fall by a tenth, mostly in Java: once the type of a chained receiver is known
+to be a library's, the call counts as external. The largest losses are Java
+calls that had an edge to every overload or namesake (CodeQL's Java stubs
+-26,502, Shattered Pixel Dungeon -15,461, gson -9,600).
+
+One repository (Rocket.Chat.ReactNative) had been recorded for 0.23.1 from an
+incomplete checkout; its 0.23.1 counts were taken again. Windows was not
+compared for this release.
 
 ### Compatibility
 
@@ -154,6 +176,10 @@ PERFORMANCE_TBD
   `medium` ones guessed by name. A C# call on an interface-typed value now
   goes to the interface's method and not to every implementation;
   `--dynamic-dispatch` links the two.
+- `--dead-code` can list more in a C# tree whose entry points now reach a
+  quarter of its callables: below that share, findings reachable only from dead
+  code are withheld. One corpus tree goes from 1,994 to 3,000 findings that way,
+  though fewer of its callables count as dead.
 - `--dead-code` on a Go tree moves many `medium` findings to `low`
   (`--dead-code-confidence low` shows them).
 
