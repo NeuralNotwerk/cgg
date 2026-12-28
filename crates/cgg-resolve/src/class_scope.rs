@@ -967,7 +967,7 @@ impl Ctx<'_> {
     /// modules of the tree. Empty when some step is unread or they
     /// disagree.
     fn js_exported(&self, files: &[usize], path: &[&str]) -> Vec<String> {
-        let found = self.js_exports(files, path, &|file, path| {
+        let found = self.js_exports(files, path, &mut Vec::new(), &|file, path| {
             self.declared(&format!("{file}#{path}"))
         });
         let mut out: Vec<String> =
@@ -977,11 +977,13 @@ impl Ctx<'_> {
     }
 
     /// What `holds` takes, by file and path in it, of what the modules
-    /// `files` export as `path`.
+    /// `files` export as `path`; `unread` gets the modules on the way that
+    /// were not found.
     fn js_exports(
         &self,
         files: &[usize],
         path: &[&str],
+        unread: &mut Vec<String>,
         holds: &dyn Fn(usize, &str) -> bool,
     ) -> Vec<(usize, String)> {
         type Step = (usize, Vec<String>);
@@ -1003,6 +1005,9 @@ impl Ctx<'_> {
                 };
                 let mut to = |spec: &str, path: Vec<String>| {
                     let named = self.modules.files(&names.language, &names.path, spec);
+                    if named.is_empty() {
+                        unread.push(spec.to_string());
+                    }
                     next.extend(named.into_iter().map(|f| (f, path.clone())));
                 };
                 let chain = |head: &str| {
@@ -1706,12 +1711,14 @@ impl BaseLinks {
     }
 
     /// The one place `holds` takes of what the modules `files` export as
-    /// `path`, `export`s followed.
+    /// `path`, `export`s followed; `unread` gets the modules on the way that
+    /// were not found.
     pub(crate) fn exported(
         &self,
         language: &str,
         files: &[usize],
         path: &[&str],
+        unread: &mut Vec<String>,
         holds: &dyn Fn(usize, &str) -> bool,
     ) -> Option<(usize, String)> {
         let table = self.langs.get(language)?;
@@ -1721,7 +1728,7 @@ impl BaseLinks {
             files: &self.files,
             prev: &table.bases,
         };
-        let mut found = ctx.js_exports(files, path, holds);
+        let mut found = ctx.js_exports(files, path, unread, holds);
         (found.len() == 1).then(|| found.swap_remove(0))
     }
 
@@ -1748,7 +1755,8 @@ impl BaseLinks {
         let holds = |file: usize, path: &str| {
             table.declared.contains(format!("{file}#{path}").as_str())
         };
-        let (file, path) = self.exported(language, &[file], &[name], &holds)?;
+        let (file, path) =
+            self.exported(language, &[file], &[name], &mut Vec::new(), &holds)?;
         Some(format!("{file}#{path}"))
     }
 

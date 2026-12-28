@@ -221,13 +221,19 @@ fn member(
 /// The names bound to a member of what the module names go to
 /// [`FileFacts::js_reads`] from the same walk, and what the file writes
 /// again to [`FileFacts::js_writes`].
-pub(crate) fn hiding(root: Node, source: &[u8], facts: &mut FileFacts) {
+pub(crate) fn hiding(
+    root: Node,
+    source: &[u8],
+    grammar: &crate::Grammar,
+    facts: &mut FileFacts,
+) {
     let heads = module_heads(facts);
     let own: HashSet<&str> = own_heads(facts)
         .map(|p| p.split('.').next().unwrap_or(p))
         .collect();
     let mut h = Hiding {
         source,
+        grammar,
         out: Vec::new(),
         heads: &heads,
         own: &own,
@@ -311,6 +317,7 @@ fn span(n: Node) -> Span {
 
 struct Hiding<'s> {
     source: &'s [u8],
+    grammar: &'s crate::Grammar,
     out: Vec<TsHiding>,
     heads: &'s HashSet<String>,
     /// The heads that are the file's own objects and namespaces.
@@ -327,7 +334,7 @@ struct Hiding<'s> {
 impl<'s> Hiding<'s> {
     /// The path a value reads: names, or a `require('…')` and names.
     fn read_path(&self, v: Node) -> Option<Vec<String>> {
-        match v.kind() {
+        match self.grammar.kind(v) {
             "identifier" => {
                 let head = text(v, self.source);
                 self.heads.contains(head).then(|| vec![head.to_string()])
@@ -338,10 +345,11 @@ impl<'s> Hiding<'s> {
                 .filter(|t| t.starts_with("require"))
                 .map(|t| vec![t.to_string()]),
             "member_expression" => {
-                let mut path = self.read_path(v.child_by_field_name("object")?)?;
-                let key = v
-                    .child_by_field_name("property")
-                    .filter(|k| k.kind() == "property_identifier")?;
+                let mut path = self.read_path(self.grammar.field(v, "object")?)?;
+                let key = self
+                    .grammar
+                    .field(v, "property")
+                    .filter(|k| self.grammar.kind(*k) == "property_identifier")?;
                 path.push(text(key, self.source).to_string());
                 Some(path)
             }
@@ -352,12 +360,12 @@ impl<'s> Hiding<'s> {
     /// Records the names a declarator binds to members of `value`.
     fn read(&mut self, d: Node, scope: Option<Span>) {
         let (Some(name), Some(value)) = (
-            d.child_by_field_name("name"),
-            d.child_by_field_name("value"),
+            self.grammar.field(d, "name"),
+            self.grammar.field(d, "value"),
         ) else {
             return;
         };
-        if !matches!(name.kind(), "identifier" | "object_pattern")
+        if !matches!(self.grammar.kind(name), "identifier" | "object_pattern")
             || scope.is_none() && self.in_namespace
         {
             return;
@@ -365,7 +373,9 @@ impl<'s> Hiding<'s> {
         let Some(path) = self.read_path(super::js_objects::unwrap(value)) else {
             return;
         };
-        if path.len() == 1 && (name.kind() == "identifier" || path[0].contains('(')) {
+        if path.len() == 1
+            && (self.grammar.kind(name) == "identifier" || path[0].contains('('))
+        {
             // A copy of a name; what a `require` binds is an import.
             return;
         }
@@ -380,7 +390,7 @@ impl<'s> Hiding<'s> {
         scope: Option<Span>,
         depth: u8,
     ) {
-        match p.kind() {
+        match self.grammar.kind(p) {
             "identifier" | "shorthand_property_identifier_pattern" => {
                 self.reads.push(JsRead {
                     name: text(p, self.source).to_string(),
@@ -393,12 +403,13 @@ impl<'s> Hiding<'s> {
                 let mut c = p.walk();
                 for x in p.named_children(&mut c) {
                     // `{ a = b }` may be `b`: not read.
-                    let (key, to) = match x.kind() {
+                    let (key, to) = match self.grammar.kind(x) {
                         "shorthand_property_identifier_pattern" => (Some(x), Some(x)),
                         "pair_pattern" => (
-                            x.child_by_field_name("key")
-                                .filter(|k| k.kind() == "property_identifier"),
-                            x.child_by_field_name("value"),
+                            self.grammar.field(x, "key").filter(|k| {
+                                self.grammar.kind(*k) == "property_identifier"
+                            }),
+                            self.grammar.field(x, "value"),
                         ),
                         _ => (None, None),
                     };
@@ -418,7 +429,7 @@ impl<'s> Hiding<'s> {
     fn write(&mut self, path: &'s str, at: Node, value: Option<Node>) {
         let value = value.map(super::js_objects::unwrap);
         if value.is_some_and(|v| {
-            matches!(v.kind(), "null" | "undefined" | "false")
+            matches!(self.grammar.kind(v), "null" | "undefined" | "false")
                 || text(v, self.source) == "void 0"
         }) {
             return;
@@ -426,7 +437,7 @@ impl<'s> Hiding<'s> {
         let value = value
             .filter(|v| {
                 matches!(
-                    v.kind(),
+                    self.grammar.kind(*v),
                     "identifier" | "member_expression" | "call_expression"
                 ) && v.byte_range().len() <= MAX_WRITTEN_VALUE
             })
@@ -437,7 +448,7 @@ impl<'s> Hiding<'s> {
     /// An assignment to a name, or to a member of what the file imports. Its
     /// own objects' members are `js_objects`' to doubt.
     fn assignment(&mut self, left: Node, value: Option<Node>) {
-        match left.kind() {
+        match self.grammar.kind(left) {
             "identifier" => {
                 self.write(text(left, self.source), left, value);
             }
@@ -455,7 +466,7 @@ impl<'s> Hiding<'s> {
 
     /// Adds each name an assignment's left side writes.
     fn written(&mut self, left: Node) {
-        match left.kind() {
+        match self.grammar.kind(left) {
             "identifier" | "shorthand_property_identifier_pattern" => {
                 self.assigned.insert(text(left, self.source));
             }
@@ -489,24 +500,24 @@ impl<'s> Hiding<'s> {
 
     /// Adds each name a pattern binds, over each of `spans`.
     fn pattern(&mut self, p: Node, spans: &[Span]) {
-        match p.kind() {
+        match self.grammar.kind(p) {
             "identifier" | "shorthand_property_identifier_pattern" => {
                 for &s in spans {
                     self.add(p, s, false);
                 }
             }
             "pair_pattern" => {
-                if let Some(v) = p.child_by_field_name("value") {
+                if let Some(v) = self.grammar.field(p, "value") {
                     self.pattern(v, spans);
                 }
             }
             "assignment_pattern" | "object_assignment_pattern" => {
-                if let Some(l) = p.child_by_field_name("left") {
+                if let Some(l) = self.grammar.field(p, "left") {
                     self.pattern(l, spans);
                 }
             }
             "required_parameter" | "optional_parameter" => {
-                if let Some(x) = p.child_by_field_name("pattern") {
+                if let Some(x) = self.grammar.field(p, "pattern") {
                     self.pattern(x, spans);
                 }
             }
@@ -524,10 +535,10 @@ impl<'s> Hiding<'s> {
     /// the decorators written on them, which the class around evaluates.
     fn parameters(&mut self, f: Node) {
         let end = f.end_byte() as u32;
-        if let Some(p) = f.child_by_field_name("parameter") {
+        if let Some(p) = self.grammar.field(f, "parameter") {
             self.pattern(p, &[(p.start_byte() as u32, end)]);
         }
-        let Some(list) = f.child_by_field_name("parameters") else {
+        let Some(list) = self.grammar.field(f, "parameters") else {
             return;
         };
         let mut from = list.start_byte() as u32;
@@ -537,7 +548,7 @@ impl<'s> Hiding<'s> {
         for p in &params {
             let mut k = p.walk();
             for d in p.named_children(&mut k) {
-                if d.kind() == "decorator" {
+                if self.grammar.kind(d) == "decorator" {
                     spans.push((from, d.start_byte() as u32));
                     from = d.end_byte() as u32;
                 }
@@ -552,13 +563,13 @@ impl<'s> Hiding<'s> {
     /// A function or class expression's own name, in scope inside it. One
     /// bound to the same name (`f = function f() {}`) is that binding.
     fn own_name(&mut self, n: Node, names_type: bool) {
-        let Some(name) = n.child_by_field_name("name") else {
+        let Some(name) = self.grammar.field(n, "name") else {
             return;
         };
         let bound = n
             .parent()
-            .filter(|p| p.kind() == "variable_declarator")
-            .and_then(|p| p.child_by_field_name("name"))
+            .filter(|p| self.grammar.kind(*p) == "variable_declarator")
+            .and_then(|p| self.grammar.field(p, "name"))
             .is_some_and(|b| text(b, self.source) == text(name, self.source));
         if !bound {
             self.add(name, span(n), names_type);
@@ -570,10 +581,10 @@ impl<'s> Hiding<'s> {
     /// are members.
     fn walk(&mut self, n: Node, function: Option<Span>, block: Option<Span>) {
         let (mut function, mut block) = (function, block);
-        match n.kind() {
+        match self.grammar.kind(n) {
             "internal_module" | "module" => {
                 // Its body is a `statement_block` that declares members.
-                if let Some(body) = n.child_by_field_name("body") {
+                if let Some(body) = self.grammar.field(n, "body") {
                     let outer = std::mem::replace(&mut self.in_namespace, true);
                     self.children(body, None, None);
                     self.in_namespace = outer;
@@ -581,7 +592,7 @@ impl<'s> Hiding<'s> {
                 return;
             }
             "function_declaration" | "generator_function_declaration" => {
-                if let Some(name) = n.child_by_field_name("name") {
+                if let Some(name) = self.grammar.field(n, "name") {
                     if let Some(b) = block {
                         self.add(name, b, false);
                     }
@@ -600,7 +611,7 @@ impl<'s> Hiding<'s> {
                 (function, block) = (Some(span(n)), Some(span(n)));
             }
             "class_declaration" | "abstract_class_declaration" | "enum_declaration" => {
-                if let (Some(b), Some(name)) = (block, n.child_by_field_name("name")) {
+                if let (Some(b), Some(name)) = (block, self.grammar.field(n, "name")) {
                     self.add(name, b, true);
                 }
             }
@@ -612,20 +623,20 @@ impl<'s> Hiding<'s> {
             "for_in_statement" => {
                 block = Some(span(n));
                 if let (Some(kind), Some(left)) =
-                    (n.child_by_field_name("kind"), n.child_by_field_name("left"))
+                    (self.grammar.field(n, "kind"), self.grammar.field(n, "left"))
                 {
-                    let var = kind.kind() == "var";
+                    let var = self.grammar.kind(kind) == "var";
                     let at = if var { function } else { block };
                     self.pattern(left, at.as_slice());
                 }
             }
             "catch_clause" => {
-                if let Some(p) = n.child_by_field_name("parameter") {
+                if let Some(p) = self.grammar.field(n, "parameter") {
                     self.pattern(p, &[span(n)]);
                 }
             }
             "lexical_declaration" | "variable_declaration" => {
-                let at = if n.kind() == "variable_declaration" {
+                let at = if self.grammar.kind(n) == "variable_declaration" {
                     function
                 } else {
                     block
@@ -633,22 +644,22 @@ impl<'s> Hiding<'s> {
                 let mut c = n.walk();
                 for d in n.named_children(&mut c) {
                     if let (Some(name), Some(v)) = (
-                        d.child_by_field_name("name"),
-                        d.child_by_field_name("value"),
-                    ) && name.kind() == "identifier"
+                        self.grammar.field(d, "name"),
+                        self.grammar.field(d, "value"),
+                    ) && self.grammar.kind(name) == "identifier"
                     {
                         self.write(text(name, self.source), d, Some(v));
                     }
                     // `const { A } = require('./a')` binds the module's
                     // own: an import record says so.
-                    let value = d.child_by_field_name("value");
-                    let Some(name) = d.child_by_field_name("name") else {
+                    let value = self.grammar.field(d, "value");
+                    let Some(name) = self.grammar.field(d, "name") else {
                         continue;
                     };
                     if let Some(v) = value.filter(|v| self.loads_module(*v)) {
                         // `const { users } = require('./a').api` is that
                         // member; `const { A } = …` may be a class.
-                        if v.kind() == "member_expression" {
+                        if self.grammar.kind(v) == "member_expression" {
                             if !self.binds_capital(name) {
                                 self.pattern(name, at.as_slice());
                             }
@@ -657,8 +668,8 @@ impl<'s> Hiding<'s> {
                         continue;
                     }
                     // `const C = class { … }` names a class.
-                    if name.kind() == "identifier"
-                        && value.is_some_and(|v| v.kind() == "class")
+                    if self.grammar.kind(name) == "identifier"
+                        && value.is_some_and(|v| self.grammar.kind(v) == "class")
                     {
                         for &s in at.as_slice() {
                             self.add(name, s, true);
@@ -667,10 +678,11 @@ impl<'s> Hiding<'s> {
                         self.pattern(name, at.as_slice());
                         self.read(d, at);
                     }
-                    if n.kind() == "variable_declaration"
-                        && let Some(name) = d
-                            .child_by_field_name("name")
-                            .filter(|n| n.kind() == "identifier")
+                    if self.grammar.kind(n) == "variable_declaration"
+                        && let Some(name) = self
+                            .grammar
+                            .field(d, "name")
+                            .filter(|n| self.grammar.kind(*n) == "identifier")
                             .map(|n| text(n, self.source))
                         && !self.vars.insert((name, at))
                     {
@@ -679,9 +691,9 @@ impl<'s> Hiding<'s> {
                 }
             }
             "assignment_expression" | "augmented_assignment_expression" => {
-                if let Some(l) = n.child_by_field_name("left") {
+                if let Some(l) = self.grammar.field(n, "left") {
                     self.written(l);
-                    self.assignment(l, n.child_by_field_name("right"));
+                    self.assignment(l, self.grammar.field(n, "right"));
                 }
             }
             _ => {}
@@ -700,15 +712,17 @@ impl<'s> Hiding<'s> {
     fn loads_module(&self, v: Node) -> bool {
         let mut v = v;
         // `await import('m')`, `require('m').A`, `(await import('m')).A`.
-        while let Some(inner) = match v.kind() {
+        while let Some(inner) = match self.grammar.kind(v) {
             "await_expression" | "parenthesized_expression" => v.named_child(0),
-            "member_expression" => v.child_by_field_name("object"),
+            "member_expression" => self.grammar.field(v, "object"),
             _ => None,
         } {
             v = inner;
         }
-        v.kind() == "call_expression"
-            && v.child_by_field_name("function")
+        self.grammar.kind(v) == "call_expression"
+            && self
+                .grammar
+                .field(v, "function")
                 .is_some_and(|f| matches!(text(f, self.source), "require" | "import"))
     }
 

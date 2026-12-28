@@ -1008,16 +1008,39 @@ impl<'t, 'a> View<'t, 'a> {
         if let Some((_, t)) = ts.aliases.iter().find(|(n, _)| n == name) {
             return alias(file, t, args);
         }
-        if let Some(key) = self.placed(file, name) {
-            let args = self.defaults(&key, args, depth);
-            return Ty::Class(key, Some(args.into()));
-        }
-        let head = name.split('.').next().unwrap_or(name);
         let own = |n: &str| {
             ts.type_names
                 .binary_search_by(|o| o.as_str().cmp(n))
                 .is_ok()
         };
+        let head = name.split('.').next().unwrap_or(name);
+        // An alias another file of the tree declares. Before the classes, as
+        // a namespace of its name counts as one.
+        let known = self
+            .tree
+            .aliases
+            .get(name.rsplit('.').next().unwrap_or(name));
+        let known = known.map_or(&[][..], Vec::as_slice);
+        let mut unread = false;
+        if !known.is_empty() && own(head) && self.tree.outside(file, head) != Some(true) {
+            let of = |file: usize, n: &str| {
+                !n.contains('.') && known.iter().any(|(f, _)| *f as usize == file)
+            };
+            match self.exported(file, name, &of) {
+                Found::At(at, _) => {
+                    let mut here = known.iter().filter(|(f, _)| *f == at);
+                    if let (Some((_, t)), None) = (here.next(), here.next()) {
+                        return alias(at, t, args);
+                    }
+                }
+                Found::Nowhere => {}
+                Found::Unread => unread = true,
+            }
+        }
+        if let Some(key) = self.placed(file, name) {
+            let args = self.defaults(&key, args, depth);
+            return Ty::Class(key, Some(args.into()));
+        }
         if own(head) {
             if self.tree.outside(file, head) == Some(true) {
                 // What an alias outside the tree makes of a type of the tree
@@ -1028,34 +1051,12 @@ impl<'t, 'a> View<'t, 'a> {
                     false => Ty::Unknown,
                 };
             }
-            // An alias another file of the tree declares.
-            let known = self
-                .tree
-                .aliases
-                .get(name.rsplit('.').next().unwrap_or(name));
-            let known = known.map_or(&[][..], Vec::as_slice);
-            if !known.is_empty() {
-                let of = |file: usize, n: &str| {
-                    let n = n.rsplit('.').next() == Some(n);
-                    n && known.iter().any(|(f, _)| *f as usize == file)
-                };
-                match self.exported(file, name, &of) {
-                    Found::At(at, _) => {
-                        let mut here = known.iter().filter(|(f, _)| *f == at);
-                        if let (Some((_, t)), None) = (here.next(), here.next()) {
-                            return alias(at, t, args);
-                        }
-                    }
-                    Found::Nowhere => {}
-                    Found::Unread => {
-                        if let [(at, t)] = known
-                            && *at != file
-                            && self.tree.outside(file, name) == Some(false)
-                        {
-                            return alias(*at, t, args);
-                        }
-                    }
-                }
+            if unread
+                && let [(at, t)] = known
+                && *at != file
+                && self.tree.outside(file, name) == Some(false)
+            {
+                return alias(*at, t, args);
             }
             return match name.contains('.') {
                 true => Ty::Tag(name),
@@ -1140,8 +1141,13 @@ impl<'t, 'a> View<'t, 'a> {
                 path.remove(0);
             }
         }
-        match links.exported(LANG, &files, &path, holds) {
+        let mut unread: Vec<String> = Vec::new();
+        match links.exported(LANG, &files, &path, &mut unread, holds) {
             Some((file, name)) => Found::At(file as u32, name),
+            // A package of the tree, whose entry file is not known here.
+            None if unread.iter().any(|s| self.tree.vocab.js_workspace(s)) => {
+                Found::Unread
+            }
             None => Found::Nowhere,
         }
     }
@@ -1273,7 +1279,7 @@ impl<'t, 'a> View<'t, 'a> {
                     let of = self.tree.named.get(name).into_iter().flatten();
                     of.into_iter().any(|(f, _)| *f as usize == file)
                 };
-                match links.exported(LANG, &from, &[name], &holds) {
+                match links.exported(LANG, &from, &[name], &mut Vec::new(), &holds) {
                     Some((file, name)) => self.named_there(file as u32, &name),
                     None => links
                         .class_exported(LANG, *file as usize, name)
@@ -1322,7 +1328,7 @@ enum Found {
     /// The module was found, and exports nothing of the name that is asked
     /// for.
     Nowhere,
-    /// The module was not found.
+    /// The module, or one of the tree it hands on, was not found.
     Unread,
 }
 

@@ -94,8 +94,8 @@ fn declared<'a>(decl: Node, source: &'a [u8], out: &mut BTreeSet<&'a str>) {
 }
 
 impl<'a> Scope<'a> {
-    pub(super) fn note(&mut self, n: Node, source: &'a [u8]) {
-        match n.kind() {
+    pub(super) fn note(&mut self, n: Node, kind: &str, source: &'a [u8]) {
+        match kind {
             "variable_declarator"
             | "function_declaration"
             | "generator_function_declaration"

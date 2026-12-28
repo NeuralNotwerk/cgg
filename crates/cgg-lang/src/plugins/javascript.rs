@@ -65,7 +65,13 @@ impl LanguagePlugin for JavaScriptPlugin {
         facts.packages = manifest.names;
         let own_package = manifest.own;
         let exported_as = manifest.exported_as;
-        let mut w = JsWalker::new(value_position_ctx(ctx, source), source, &mut facts);
+        let grammar = crate::Grammar::new(&tree.language());
+        let mut w = JsWalker::new(
+            value_position_ctx(ctx, source),
+            source,
+            &grammar,
+            &mut facts,
+        );
         w.walk(tree.root_node());
         let assigned = std::mem::take(&mut w.assigned_requires);
         let mut built = std::mem::take(&mut w.built_fields);
@@ -78,14 +84,14 @@ impl LanguagePlugin for JavaScriptPlugin {
         // A script calls the namespaces of the TypeScript modules it
         // imports. A minified file gets no scope evidence, as elsewhere.
         if crate::longest_line_bytes(source) <= crate::MINIFIED_LINE_BYTES {
-            super::ts_namespaces::hiding(tree.root_node(), source, &mut out);
+            super::ts_namespaces::hiding(tree.root_node(), source, &grammar, &mut out);
             super::vuex::collect(tree.root_node(), source, &mut out);
             built.extend(super::js_fields::built_by_functions(
                 tree.root_node(),
                 source,
             ));
             settle_built_fields(&mut out, built);
-            note_stored(&mut out, tree.root_node(), source);
+            note_stored(&mut out, tree.root_node(), source, &grammar);
         }
         if ctx.deadcode_signals {
             out.unreachable =
@@ -409,6 +415,7 @@ fn bare_call_marker(value: Node, source: &[u8]) -> Option<String> {
 
 pub(crate) struct JsWalker<'a> {
     source: &'a [u8],
+    grammar: &'a crate::Grammar,
     /// Per-run extraction switches; see `crate::ExtractCtx`.
     ctx: crate::ExtractCtx<'a>,
     pub facts: &'a mut FileFacts,
@@ -546,10 +553,12 @@ impl<'a> JsWalker<'a> {
     pub(crate) fn new(
         ctx: crate::ExtractCtx<'a>,
         source: &'a [u8],
+        grammar: &'a crate::Grammar,
         facts: &'a mut FileFacts,
     ) -> Self {
         Self {
             source,
+            grammar,
             ctx,
             facts,
             scope: Vec::new(),
@@ -591,11 +600,12 @@ impl<'a> JsWalker<'a> {
             return None;
         }
         call.parent()
-            .filter(|p| p.kind() == "arguments")?
+            .filter(|p| self.grammar.kind(*p) == "arguments")?
             .parent()
             .filter(|c| {
-                c.child_by_field_name("function")
-                    .is_some_and(|f| f.kind() == "member_expression")
+                self.grammar
+                    .field(*c, "function")
+                    .is_some_and(|f| self.grammar.kind(f) == "member_expression")
             })
     }
 
@@ -610,7 +620,7 @@ impl<'a> JsWalker<'a> {
             callee
         };
         if let Some(outer) = self.h3_registration(&callee, call)
-            && let Some(f) = outer.child_by_field_name("function")
+            && let Some(f) = self.grammar.field(outer, "function")
         {
             return self.text(f).split_whitespace().collect();
         }
@@ -638,10 +648,10 @@ impl<'a> JsWalker<'a> {
     fn note_held_classes(&mut self, node: Node) {
         let mut c = node.walk();
         for d in node.named_children(&mut c) {
-            if let Some(name) = d.child_by_field_name("name")
-                && name.kind() == "identifier"
-                && let Some(class) = d.child_by_field_name("value")
-                && class.kind() == "class"
+            if let Some(name) = self.grammar.field(d, "name")
+                && self.grammar.kind(name) == "identifier"
+                && let Some(class) = self.grammar.field(d, "value")
+                && self.grammar.kind(class) == "class"
             {
                 let source = self.source;
                 if *self.minified.get_or_insert_with(|| {
@@ -663,18 +673,18 @@ impl<'a> JsWalker<'a> {
         let mut c = class.walk();
         let Some(heritage) = class
             .named_children(&mut c)
-            .find(|n| n.kind() == "class_heritage")
+            .find(|n| self.grammar.kind(*n) == "class_heritage")
         else {
             return;
         };
         let mut stack = vec![heritage];
         let mut open = false;
         while let Some(n) = stack.pop() {
-            if n.kind() == "call_expression" {
+            if self.grammar.kind(n) == "call_expression" {
                 open = true;
                 break;
             }
-            if n.kind() == "implements_clause" {
+            if self.grammar.kind(n) == "implements_clause" {
                 continue;
             }
             let mut k = n.walk();
@@ -698,32 +708,36 @@ impl<'a> JsWalker<'a> {
         let mut c = class.walk();
         let Some(heritage) = class
             .named_children(&mut c)
-            .find(|n| n.kind() == "class_heritage")
+            .find(|n| self.grammar.kind(*n) == "class_heritage")
         else {
             return Vec::new();
         };
         let mut hc = heritage.walk();
         let written = heritage.named_children(&mut hc).next();
         // TypeScript wraps the base in an `extends_clause`.
-        let base = written.and_then(|b| b.child_by_field_name("value").or(Some(b)));
+        let base = written.and_then(|b| self.grammar.field(b, "value").or(Some(b)));
         let mut calls: Vec<Node> = base
-            .filter(|b| b.kind() == "call_expression")
+            .filter(|b| self.grammar.kind(*b) == "call_expression")
             .into_iter()
             .collect();
         let mut out = Vec::new();
         while let Some(call) = calls.pop() {
-            if let Some(f) = call.child_by_field_name("function") {
-                let name = f.child_by_field_name("property").unwrap_or(f);
-                if matches!(name.kind(), "identifier" | "property_identifier") {
+            if let Some(f) = self.grammar.field(call, "function") {
+                let name = self.grammar.field(f, "property").unwrap_or(f);
+                if matches!(
+                    self.grammar.kind(name),
+                    "identifier" | "property_identifier"
+                ) {
                     out.push(format!("{}{}", super::MIXIN_CALL, self.text(name)));
                 }
             }
-            let callee = call.child_by_field_name("function").map(|f| {
-                f.child_by_field_name("object")
-                    .filter(|_| f.kind() == "member_expression")
+            let callee = self.grammar.field(call, "function").map(|f| {
+                self.grammar
+                    .field(f, "object")
+                    .filter(|_| self.grammar.kind(f) == "member_expression")
                     .unwrap_or(f)
             });
-            let args = call.child_by_field_name("arguments");
+            let args = self.grammar.field(call, "arguments");
             let mut ac = call.walk();
             let handed: Vec<Node> = args
                 .into_iter()
@@ -733,12 +747,12 @@ impl<'a> JsWalker<'a> {
                 callee
                     .into_iter()
                     .chain(handed.iter().copied())
-                    .filter(|n| n.kind() == "call_expression"),
+                    .filter(|n| self.grammar.kind(*n) == "call_expression"),
             );
             for a in handed {
                 let name = self.text(a);
                 let last = name.rsplit('.').next().unwrap_or(name);
-                if matches!(a.kind(), "identifier" | "member_expression")
+                if matches!(self.grammar.kind(a), "identifier" | "member_expression")
                     && cgg_core::looks_like_type_name(last)
                 {
                     out.push(format!("{}{name}", super::MIXED_BASE));
@@ -757,7 +771,7 @@ impl<'a> JsWalker<'a> {
     /// union of several types, a function or a literal type is not
     /// recorded; one of `T[]` is an `Array`.
     fn record_this_fields(&mut self, class: Node, first_def: usize) {
-        let Some(body) = class.child_by_field_name("body") else {
+        let Some(body) = self.grammar.field(class, "body") else {
             return;
         };
         let owner = self.scope.join(".");
@@ -805,11 +819,12 @@ impl<'a> JsWalker<'a> {
             .collect();
         let mut c = body.walk();
         for m in body.named_children(&mut c) {
-            match m.kind() {
+            match self.grammar.kind(m) {
                 "public_field_definition" | "field_definition" => {
-                    let Some(name) = m
-                        .child_by_field_name("name")
-                        .or_else(|| m.child_by_field_name("property"))
+                    let Some(name) = self
+                        .grammar
+                        .field(m, "name")
+                        .or_else(|| self.grammar.field(m, "property"))
                     else {
                         continue;
                     };
@@ -817,76 +832,90 @@ impl<'a> JsWalker<'a> {
                     values.remove(self.text(name));
                     // `a;` and `a = null;` leave the type to what a method
                     // builds.
-                    if m.child_by_field_name("type").is_some()
-                        || m.child_by_field_name("value")
+                    if self.grammar.field(m, "type").is_some()
+                        || self
+                            .grammar
+                            .field(m, "value")
                             .is_some_and(|v| !self.is_nothing(v))
                     {
                         built.remove(self.text(name));
                     }
-                    if let Some(q) = m.child_by_field_name("type").and_then(|a| {
+                    if let Some(q) = self.grammar.field(m, "type").and_then(|a| {
                         let raw = self.text(a).trim_start_matches(':').trim();
                         qualified_type(raw).map(str::to_string)
                     }) {
                         values.insert(self.text(name).to_string(), q);
                     }
                     // `ReturnType<typeof f>` and its kin (`ts_computed_type`).
-                    let computed = m.child_by_field_name("type").and_then(|a| {
+                    let computed = self.grammar.field(m, "type").and_then(|a| {
                         let raw =
                             std::str::from_utf8(&self.source[a.byte_range()]).ok()?;
                         ts_computed_type(raw.trim_start_matches(':').trim())
                     });
                     let declared = computed.or_else(|| {
-                        m.child_by_field_name("type")
+                        self.grammar
+                            .field(m, "type")
                             .and_then(|a| type_of(a, self.source))
                     });
                     // `cache = new Cache()`.
-                    let built = m
-                        .child_by_field_name("value")
-                        .filter(|v| v.kind() == "new_expression")
-                        .and_then(|v| v.child_by_field_name("constructor"))
+                    let built = self
+                        .grammar
+                        .field(m, "value")
+                        .filter(|v| self.grammar.kind(*v) == "new_expression")
+                        .and_then(|v| self.grammar.field(v, "constructor"))
                         .filter(|k| {
-                            matches!(k.kind(), "identifier" | "member_expression")
+                            matches!(
+                                self.grammar.kind(*k),
+                                "identifier" | "member_expression"
+                            )
                         })
                         .map(|k| self.text(k).to_string());
                     // Angular `http = inject(HttpClient)`.
-                    let injected = m
-                        .child_by_field_name("value")
-                        .filter(|v| v.kind() == "call_expression")
+                    let injected = self
+                        .grammar
+                        .field(m, "value")
+                        .filter(|v| self.grammar.kind(*v) == "call_expression")
                         .filter(|v| {
-                            v.child_by_field_name("function")
+                            self.grammar
+                                .field(*v, "function")
                                 .is_some_and(|f| self.text(f) == "inject")
                         })
-                        .and_then(|v| v.child_by_field_name("arguments"))
+                        .and_then(|v| self.grammar.field(v, "arguments"))
                         .and_then(|a| a.named_child(0))
-                        .filter(|k| k.kind() == "identifier")
+                        .filter(|k| self.grammar.kind(*k) == "identifier")
                         .map(|k| self.text(k).to_string());
                     if let Some(t) = declared.or(built).or(injected) {
                         fields.push((self.text(name).to_string(), t));
                     }
                 }
                 "method_definition"
-                    if m.child_by_field_name("name")
+                    if self
+                        .grammar
+                        .field(m, "name")
                         .is_some_and(|n| self.text(n) == "constructor") =>
                 {
-                    let Some(params) = m.child_by_field_name("parameters") else {
+                    let Some(params) = self.grammar.field(m, "parameters") else {
                         continue;
                     };
                     let mut pc = params.walk();
                     for p in params.named_children(&mut pc) {
                         let mut kc = p.walk();
                         let property = p.children(&mut kc).any(|k| {
-                            matches!(k.kind(), "accessibility_modifier" | "readonly")
+                            matches!(
+                                self.grammar.kind(k),
+                                "accessibility_modifier" | "readonly"
+                            )
                         });
                         if !property {
                             continue;
                         }
                         let (Some(name), Some(ann)) = (
-                            p.child_by_field_name("pattern"),
-                            p.child_by_field_name("type"),
+                            self.grammar.field(p, "pattern"),
+                            self.grammar.field(p, "type"),
                         ) else {
                             continue;
                         };
-                        if name.kind() == "identifier"
+                        if self.grammar.kind(name) == "identifier"
                             && let Some(t) = type_of(ann, self.source)
                         {
                             fields.push((self.text(name).to_string(), t));
@@ -961,7 +990,8 @@ impl<'a> JsWalker<'a> {
 
     /// `null` or `undefined`.
     fn is_nothing(&self, v: Node) -> bool {
-        matches!(v.kind(), "null" | "undefined") || self.text(v) == "undefined"
+        matches!(self.grammar.kind(v), "null" | "undefined")
+            || self.text(v) == "undefined"
     }
 
     fn qn(&self, simple: &str) -> String {
@@ -976,10 +1006,11 @@ impl<'a> JsWalker<'a> {
         if self.facts.language != "typescript" {
             return self.walk_node(node);
         }
-        self.record_typed_object(node);
+        let kind = self.grammar.kind(node);
+        self.record_typed_object(node, kind);
         // A `return` belongs to the innermost function.
         if !matches!(
-            node.kind(),
+            kind,
             "arrow_function"
                 | "function_expression"
                 | "function_declaration"
@@ -989,8 +1020,9 @@ impl<'a> JsWalker<'a> {
         ) {
             return self.walk_node(node);
         }
-        let own = node
-            .child_by_field_name("return_type")
+        let own = self
+            .grammar
+            .field(node, "return_type")
             .and_then(|t| t.named_child(0))
             .and_then(|t| self.nominal_type(t));
         let outer = std::mem::replace(&mut self.returns, own);
@@ -999,8 +1031,9 @@ impl<'a> JsWalker<'a> {
     }
 
     fn walk_node(&mut self, node: Node) {
-        self.names.note(node, self.source);
-        if node.kind() == "program" && node.parent().is_none() {
+        let kind = self.grammar.kind(node);
+        self.names.note(node, kind, self.source);
+        if kind == "program" && node.parent().is_none() {
             self.registrar_aliases =
                 super::registrar::file_aliases(&self.ctx, node, self.source);
             if self.facts.language == "typescript" {
@@ -1022,7 +1055,7 @@ impl<'a> JsWalker<'a> {
         if self.ctx.reference_sites {
             self.capture_value_positions(node);
         }
-        match node.kind() {
+        match kind {
             "function_declaration" | "generator_function_declaration" => {
                 self.record_harness_config(node);
                 self.record_function(node);
@@ -1032,8 +1065,9 @@ impl<'a> JsWalker<'a> {
             // `abstract class` is its own node kind in TypeScript; it is a
             // class, and its members are owned by it.
             "class_declaration" | "class" | "abstract_class_declaration" => {
-                let mut name = node
-                    .child_by_field_name("name")
+                let mut name = self
+                    .grammar
+                    .field(node, "name")
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
                 self.bases.push(super::attrs::base_types(node, self.source));
@@ -1059,7 +1093,7 @@ impl<'a> JsWalker<'a> {
                     self.record_this_fields(node, first_def);
                     self.scope.pop();
                 } else {
-                    if let Some(body) = node.child_by_field_name("body") {
+                    if let Some(body) = self.grammar.field(node, "body") {
                         let bases = self.bases.last().cloned().unwrap_or_default();
                         super::record_anonymous_body(self.facts, body, bases);
                     }
@@ -1104,8 +1138,9 @@ impl<'a> JsWalker<'a> {
             // call typed `I` binds to `I.m` — the declaration the
             // implementations below it are dispatched from.
             "interface_declaration" => {
-                let name = node
-                    .child_by_field_name("name")
+                let name = self
+                    .grammar
+                    .field(node, "name")
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
                 if name.is_empty() {
@@ -1123,8 +1158,10 @@ impl<'a> JsWalker<'a> {
             // signature inside an object type (`type T = { m(): void }`),
             // which belongs to no class.
             "method_signature" | "abstract_method_signature" => {
-                let owned = node.kind() == "abstract_method_signature"
-                    || node.parent().is_some_and(|p| p.kind() == "interface_body");
+                let owned = kind == "abstract_method_signature"
+                    || node
+                        .parent()
+                        .is_some_and(|p| self.grammar.kind(p) == "interface_body");
                 if owned && !self.scope.is_empty() {
                     self.record_signature(node);
                 }
@@ -1140,15 +1177,16 @@ impl<'a> JsWalker<'a> {
                 return;
             }
             "assignment_expression" | "augmented_assignment_expression" => {
-                if let Some(left) = node.child_by_field_name("left") {
+                if let Some(left) = self.grammar.field(node, "left") {
                     self.note_assigned_names(left);
-                    if left.kind() == "member_expression"
-                        && let Some(obj) = left
-                            .child_by_field_name("object")
-                            .filter(|o| o.kind() == "identifier")
-                        && node.child_by_field_name("right").is_some_and(|r| {
+                    if self.grammar.kind(left) == "member_expression"
+                        && let Some(obj) = self
+                            .grammar
+                            .field(left, "object")
+                            .filter(|o| self.grammar.kind(*o) == "identifier")
+                        && self.grammar.field(node, "right").is_some_and(|r| {
                             matches!(
-                                r.kind(),
+                                self.grammar.kind(r),
                                 "function_expression" | "function" | "arrow_function"
                             )
                         })
@@ -1156,10 +1194,11 @@ impl<'a> JsWalker<'a> {
                         self.expando_names.insert(self.text(obj).to_string());
                     }
                 }
-                if let Some(left) = node
-                    .child_by_field_name("left")
-                    .filter(|l| l.kind() == "identifier")
-                    .filter(|_| node.kind() == "assignment_expression")
+                if let Some(left) = self
+                    .grammar
+                    .field(node, "left")
+                    .filter(|l| self.grammar.kind(*l) == "identifier")
+                    .filter(|_| kind == "assignment_expression")
                 {
                     let name = self.text(left).to_string();
                     if self.constructed_mutable.contains(&name) {
@@ -1176,7 +1215,7 @@ impl<'a> JsWalker<'a> {
                 // `export * as oak from "…/oak/mod.ts"` / `export { x } from
                 // "m"` re-export a module, and are the only place some
                 // modules name a dependency (Deno's `deps.ts` convention).
-                if node.child_by_field_name("source").is_some() {
+                if self.grammar.field(node, "source").is_some() {
                     self.record_import(node);
                     self.record_reexport(node);
                 } else {
@@ -1215,13 +1254,13 @@ impl<'a> JsWalker<'a> {
                 return;
             }
             "return_statement" | "pair" | "array" => {
-                if node.kind() == "pair" {
+                if kind == "pair" {
                     self.record_harness_config(node);
                 }
                 // return function name() {...} OR { key: function name() {...} }
                 // OR ['$http', function Ctrl($http) {...}] (AngularJS DI)
                 self.extract_named_fn_child(node);
-                if node.kind() == "pair" {
+                if kind == "pair" {
                     self.try_record_object_fn(node);
                 }
                 self.walk_children(node);
@@ -1248,11 +1287,11 @@ impl<'a> JsWalker<'a> {
         }
         // (key, value) pairs this node binds.
         let mut bound: Vec<(String, Node)> = Vec::new();
-        match node.kind() {
+        match self.grammar.kind(node) {
             "pair" => {
                 if let (Some(k), Some(v)) = (
-                    node.child_by_field_name("key"),
-                    node.child_by_field_name("value"),
+                    self.grammar.field(node, "key"),
+                    self.grammar.field(node, "value"),
                 ) {
                     let key = super::registrar::unquote(self.text(k));
                     bound.push((key, v));
@@ -1262,28 +1301,28 @@ impl<'a> JsWalker<'a> {
                 let mut c = node.walk();
                 for d in node.named_children(&mut c) {
                     if let (Some(n), Some(v)) = (
-                        d.child_by_field_name("name"),
-                        d.child_by_field_name("value"),
+                        self.grammar.field(d, "name"),
+                        self.grammar.field(d, "value"),
                     ) {
                         bound.push((self.text(n).to_string(), v));
                     }
                 }
             }
             "function_declaration" | "generator_function_declaration" => {
-                if let Some(n) = node.child_by_field_name("name") {
+                if let Some(n) = self.grammar.field(node, "name") {
                     bound.push((self.text(n).to_string(), node));
                 }
             }
             "expression_statement" => {
                 if let Some(a) = node
                     .named_child(0)
-                    .filter(|a| a.kind() == "assignment_expression")
+                    .filter(|a| self.grammar.kind(*a) == "assignment_expression")
                     && let (Some(l), Some(v)) = (
-                        a.child_by_field_name("left"),
-                        a.child_by_field_name("right"),
+                        self.grammar.field(a, "left"),
+                        self.grammar.field(a, "right"),
                     )
-                    && l.kind() == "member_expression"
-                    && let Some(p) = l.child_by_field_name("property")
+                    && self.grammar.kind(l) == "member_expression"
+                    && let Some(p) = self.grammar.field(l, "property")
                 {
                     bound.push((self.text(p).to_string(), v));
                 }
@@ -1293,15 +1332,15 @@ impl<'a> JsWalker<'a> {
         for (key, value) in bound {
             let line = (value.start_position().row as u32) + 1;
             match key.as_str() {
-                "globalSetup" | "globalTeardown" if node.kind() == "pair" => {
-                    let strings: Vec<Node> = if value.kind() == "array" {
+                "globalSetup" | "globalTeardown" if self.grammar.kind(node) == "pair" => {
+                    let strings: Vec<Node> = if self.grammar.kind(value) == "array" {
                         let mut c = value.walk();
                         value.named_children(&mut c).collect()
                     } else {
                         vec![value]
                     };
                     for s in strings {
-                        if s.kind() != "string" {
+                        if self.grammar.kind(s) != "string" {
                             continue;
                         }
                         let raw = super::registrar::unquote(self.text(s));
@@ -1322,14 +1361,15 @@ impl<'a> JsWalker<'a> {
                         });
                     }
                 }
-                "mochaHooks" if value.kind() == "object" => {
+                "mochaHooks" if self.grammar.kind(value) == "object" => {
                     let mut c = value.walk();
                     for m in value.named_children(&mut c) {
-                        let name = match m.kind() {
-                            "method_definition" => m.child_by_field_name("name"),
-                            "pair" => m
-                                .child_by_field_name("value")
-                                .filter(|v| v.kind() == "identifier"),
+                        let name = match self.grammar.kind(m) {
+                            "method_definition" => self.grammar.field(m, "name"),
+                            "pair" => self
+                                .grammar
+                                .field(m, "value")
+                                .filter(|v| self.grammar.kind(*v) == "identifier"),
                             "shorthand_property_identifier" => Some(m),
                             _ => None,
                         };
@@ -1345,9 +1385,9 @@ impl<'a> JsWalker<'a> {
                     }
                 }
                 "mochaGlobalSetup" | "mochaGlobalTeardown"
-                    if node.kind() != "pair"
+                    if self.grammar.kind(node) != "pair"
                         && matches!(
-                            value.kind(),
+                            self.grammar.kind(value),
                             "function_declaration"
                                 | "generator_function_declaration"
                                 | "arrow_function"
@@ -1382,33 +1422,35 @@ impl<'a> JsWalker<'a> {
         let mut c = node.walk();
         let declarators: Vec<Node> = node
             .named_children(&mut c)
-            .filter(|d| d.kind() == "variable_declarator")
+            .filter(|d| self.grammar.kind(*d) == "variable_declarator")
             .collect();
         for d in declarators {
-            let Some(name) = d
-                .child_by_field_name("name")
-                .filter(|n| n.kind() == "identifier")
+            let Some(name) = self
+                .grammar
+                .field(d, "name")
+                .filter(|n| self.grammar.kind(*n) == "identifier")
             else {
                 continue;
             };
             let var_name = self.text(name).to_string();
-            let annotated = d
-                .child_by_field_name("type")
+            let annotated = self
+                .grammar
+                .field(d, "type")
                 .and_then(|t| t.named_child(0))
                 .map(|t| self.text(t).trim().to_string());
             // An array or string literal builds the builtin type, whose
             // methods (`xs.push`) are no in-tree class's.
             let constructed = || {
-                let v = d.child_by_field_name("value")?;
-                match v.kind() {
+                let v = self.grammar.field(d, "value")?;
+                match self.grammar.kind(v) {
                     "array" => return Some("Array".to_string()),
                     "string" | "template_string" => return Some("String".to_string()),
                     _ => {}
                 }
                 let ctor = Some(v)
-                    .filter(|v| v.kind() == "new_expression")
-                    .and_then(|v| v.child_by_field_name("constructor"))?;
-                match ctor.kind() {
+                    .filter(|v| self.grammar.kind(*v) == "new_expression")
+                    .and_then(|v| self.grammar.field(v, "constructor"))?;
+                match self.grammar.kind(ctor) {
                     "identifier" => Some(self.text(ctor).to_string()),
                     // `new ns.Svc()` in a function: the class `ns` names,
                     // which the resolver reads only through a module import
@@ -1416,12 +1458,12 @@ impl<'a> JsWalker<'a> {
                     // module pass reads those across files.)
                     "member_expression"
                         if module_level_scope(node).is_none()
-                            && ctor
-                                .child_by_field_name("object")
-                                .is_some_and(|o| o.kind() == "identifier")
-                            && ctor
-                                .child_by_field_name("property")
-                                .is_some_and(|p| p.kind() == "property_identifier") =>
+                            && self.grammar.field(ctor, "object").is_some_and(|o| {
+                                self.grammar.kind(o) == "identifier"
+                            })
+                            && self.grammar.field(ctor, "property").is_some_and(
+                                |p| self.grammar.kind(p) == "property_identifier",
+                            ) =>
                     {
                         Some(self.text(ctor).to_string())
                     }
@@ -1440,8 +1482,9 @@ impl<'a> JsWalker<'a> {
                 },
                 None => match constructed() {
                     Some(t) => (t, true),
-                    None => match d
-                        .child_by_field_name("value")
+                    None => match self
+                        .grammar
+                        .field(d, "value")
                         .filter(|_| in_function && self.facts.language == "typescript")
                         .and_then(|v| bare_call_marker(v, self.source))
                     {
@@ -1491,7 +1534,7 @@ impl<'a> JsWalker<'a> {
     /// identifiers of a destructuring pattern (`[a, b] = …`, `({ a } =
     /// …)`). A member (`o.x = …`) writes no binding.
     fn note_assigned_names(&mut self, left: Node) {
-        match left.kind() {
+        match self.grammar.kind(left) {
             "identifier" | "shorthand_property_identifier_pattern" => {
                 self.assigned_names.insert(self.text(left).to_string());
             }
@@ -1506,9 +1549,10 @@ impl<'a> JsWalker<'a> {
                 let parts: Vec<Node> = left.named_children(&mut c).collect();
                 for p in parts {
                     // `{ key: value }`: the key is a property name.
-                    if left.kind() == "pair_pattern"
-                        && left
-                            .child_by_field_name("key")
+                    if self.grammar.kind(left) == "pair_pattern"
+                        && self
+                            .grammar
+                            .field(left, "key")
                             .is_some_and(|k| k.id() == p.id())
                     {
                         continue;
@@ -1569,20 +1613,20 @@ impl<'a> JsWalker<'a> {
     /// positions below never descend into them: each element is recorded
     /// once, on the container's own turn.
     fn capture_value_positions(&mut self, node: Node) {
-        let parent_kind = || node.parent().map(|p| p.kind()).unwrap_or("");
-        match node.kind() {
+        let parent_kind = || node.parent().map(|p| self.grammar.kind(p)).unwrap_or("");
+        match self.grammar.kind(node) {
             "arguments" => {
-                let Some(call) = node
-                    .parent()
-                    .filter(|p| matches!(p.kind(), "call_expression" | "new_expression"))
-                else {
+                let Some(call) = node.parent().filter(|p| {
+                    matches!(self.grammar.kind(*p), "call_expression" | "new_expression")
+                }) else {
                     return;
                 };
                 // A registrar verb's arguments were captured by
                 // `registrar::capture` on the call's own turn.
-                let callee = call
-                    .child_by_field_name("function")
-                    .or_else(|| call.child_by_field_name("constructor"))
+                let callee = self
+                    .grammar
+                    .field(call, "function")
+                    .or_else(|| self.grammar.field(call, "constructor"))
                     .map(|f| self.text(f).to_string())
                     .unwrap_or_default();
                 // A curried test modifier's table (`it.each([{ send: f }])`)
@@ -1590,8 +1634,10 @@ impl<'a> JsWalker<'a> {
                 let modifier = cgg_core::frameworks::rules::HARNESS_CHAINED_ONLY
                     .contains(&super::registrar::last_segment(&callee))
                     && call.parent().is_some_and(|p| {
-                        p.kind() == "call_expression"
-                            && p.child_by_field_name("function")
+                        self.grammar.kind(p) == "call_expression"
+                            && self
+                                .grammar
+                                .field(p, "function")
                                 .is_some_and(|f| f.id() == call.id())
                     });
                 if (!modifier
@@ -1618,7 +1664,7 @@ impl<'a> JsWalker<'a> {
                 }
             }
             "pair" if parent_kind() == "object" => {
-                if let Some(v) = node.child_by_field_name("value") {
+                if let Some(v) = self.grammar.field(node, "value") {
                     self.value_ref_in(v, 0);
                 }
             }
@@ -1631,15 +1677,16 @@ impl<'a> JsWalker<'a> {
                 }
             }
             "arrow_function" => {
-                if let Some(b) = node
-                    .child_by_field_name("body")
-                    .filter(|b| b.kind() != "statement_block")
+                if let Some(b) = self
+                    .grammar
+                    .field(node, "body")
+                    .filter(|b| self.grammar.kind(*b) != "statement_block")
                 {
                     self.value_ref_in(b, 0);
                 }
             }
             "assignment_expression" => {
-                if let Some(v) = node.child_by_field_name("right") {
+                if let Some(v) = self.grammar.field(node, "right") {
                     self.value_ref_in(v, 0);
                 }
             }
@@ -1647,7 +1694,7 @@ impl<'a> JsWalker<'a> {
             | "field_definition"
             | "public_field_definition"
             | "export_statement" => {
-                if let Some(v) = node.child_by_field_name("value") {
+                if let Some(v) = self.grammar.field(node, "value") {
                     self.value_ref_in(v, 0);
                 }
             }
@@ -1657,7 +1704,7 @@ impl<'a> JsWalker<'a> {
                 if node
                     .parent()
                     .and_then(|t| t.parent())
-                    .is_some_and(|p| p.kind() == "call_expression") =>
+                    .is_some_and(|p| self.grammar.kind(p) == "call_expression") =>
             {
                 if let Some(v) = node.named_child(0) {
                     self.value_ref_in(v, 0);
@@ -1680,19 +1727,19 @@ impl<'a> JsWalker<'a> {
         if depth > 4 {
             return;
         }
-        match v.kind() {
+        match self.grammar.kind(v) {
             "identifier" => self.push_value_ref(v, String::new()),
             "member_expression" => {
                 let (Some(obj), Some(prop)) = (
-                    v.child_by_field_name("object"),
-                    v.child_by_field_name("property"),
+                    self.grammar.field(v, "object"),
+                    self.grammar.field(v, "property"),
                 ) else {
                     return;
                 };
                 if self.own_value_read(v, prop) {
                     return;
                 }
-                let recv = match obj.kind() {
+                let recv = match self.grammar.kind(obj) {
                     "this" => "this".to_string(),
                     "identifier" => {
                         let head = self.text(obj);
@@ -1713,16 +1760,17 @@ impl<'a> JsWalker<'a> {
             // `f.bind(x)` / `this.m.bind(this)`: the bound function is
             // the one the adapter is called on.
             "call_expression" => {
-                let Some(target) = v
-                    .child_by_field_name("function")
-                    .filter(|f| f.kind() == "member_expression")
+                let Some(target) = self
+                    .grammar
+                    .field(v, "function")
+                    .filter(|f| self.grammar.kind(*f) == "member_expression")
                     .filter(|f| {
-                        f.child_by_field_name("property").is_some_and(|p| {
+                        self.grammar.field(*f, "property").is_some_and(|p| {
                             cgg_core::stdlib::JS_FUNCTION_VALUE_ADAPTERS
                                 .contains(&self.text(p))
                         })
                     })
-                    .and_then(|f| f.child_by_field_name("object"))
+                    .and_then(|f| self.grammar.field(f, "object"))
                 else {
                     return;
                 };
@@ -1738,7 +1786,7 @@ impl<'a> JsWalker<'a> {
             }
             "ternary_expression" => {
                 for field in ["consequence", "alternative"] {
-                    if let Some(b) = v.child_by_field_name(field) {
+                    if let Some(b) = self.grammar.field(v, field) {
                         self.value_ref_in(b, depth + 1);
                     }
                 }
@@ -1750,7 +1798,7 @@ impl<'a> JsWalker<'a> {
             // of the call, in the enclosing scope): on the name's own
             // token it would be the function referring to itself.
             "function_expression" | "function" | "generator_function" => {
-                if let Some(n) = v.child_by_field_name("name") {
+                if let Some(n) = self.grammar.field(v, "name") {
                     let name = self.text(n).to_string();
                     if !name.is_empty() {
                         self.facts.references.push(RefRecord {
@@ -1764,14 +1812,15 @@ impl<'a> JsWalker<'a> {
                 }
             }
             "binary_expression" => {
-                let logical = v
-                    .child_by_field_name("operator")
+                let logical = self
+                    .grammar
+                    .field(v, "operator")
                     .is_some_and(|o| matches!(self.text(o), "||" | "&&" | "??"));
                 if !logical {
                     return;
                 }
                 for field in ["left", "right"] {
-                    if let Some(b) = v.child_by_field_name(field) {
+                    if let Some(b) = self.grammar.field(v, field) {
                         self.value_ref_in(b, depth + 1);
                     }
                 }
@@ -1842,7 +1891,7 @@ impl<'a> JsWalker<'a> {
     }
 
     fn record_function(&mut self, node: Node) {
-        let Some(name_node) = node.child_by_field_name("name") else {
+        let Some(name_node) = self.grammar.field(node, "name") else {
             return;
         };
         let simple = self.text(name_node).to_string();
@@ -1873,18 +1922,19 @@ impl<'a> JsWalker<'a> {
     /// its variable's or field's (`const j: Job = { … }`), a cast's
     /// (`{ … } as Job`, `satisfies Job`) or, for one that is returned, its
     /// function's.
-    fn record_typed_object(&mut self, node: Node) {
+    fn record_typed_object(&mut self, node: Node, kind: &str) {
         let annotated = |n: Node, field: &str| {
-            n.child_by_field_name(field)
+            self.grammar
+                .field(n, field)
                 .and_then(|t| t.named_child(0))
                 .and_then(|t| self.nominal_type(t))
         };
-        let (object, ty) = match node.kind() {
+        let (object, ty) = match kind {
             "variable_declarator" | "public_field_definition" => {
-                (node.child_by_field_name("value"), annotated(node, "type"))
+                (self.grammar.field(node, "value"), annotated(node, "type"))
             }
             "arrow_function" => (
-                node.child_by_field_name("body"),
+                self.grammar.field(node, "body"),
                 annotated(node, "return_type"),
             ),
             "as_expression" | "satisfies_expression" => (
@@ -1895,19 +1945,21 @@ impl<'a> JsWalker<'a> {
             _ => return,
         };
         let mut object = object;
-        while let Some(o) = object.filter(|o| o.kind() == "parenthesized_expression") {
+        while let Some(o) =
+            object.filter(|o| self.grammar.kind(*o) == "parenthesized_expression")
+        {
             object = o.named_child(0);
         }
         let (Some(o), Some((ty, listed))) = (object, ty) else {
             return;
         };
-        match o.kind() {
+        match self.grammar.kind(o) {
             "object" if !listed => {
                 super::record_anonymous_body(self.facts, o, vec![ty]);
             }
             "array" if listed => {
                 for e in o.named_children(&mut o.walk()) {
-                    if e.kind() == "object" {
+                    if self.grammar.kind(e) == "object" {
                         super::record_anonymous_body(self.facts, e, vec![ty.clone()]);
                     }
                 }
@@ -1920,13 +1972,13 @@ impl<'a> JsWalker<'a> {
     /// element type of an array of one (`Job[]`, `readonly Job[]`,
     /// `Array<Job>`) with `true`.
     fn nominal_type(&self, ty: Node) -> Option<(String, bool)> {
-        match ty.kind() {
+        match self.grammar.kind(ty) {
             "generic_type"
-                if ty.child_by_field_name("name").is_some_and(|n| {
+                if self.grammar.field(ty, "name").is_some_and(|n| {
                     matches!(self.text(n), "Array" | "ReadonlyArray")
                 }) =>
             {
-                let args = ty.child_by_field_name("type_arguments")?;
+                let args = self.grammar.field(ty, "type_arguments")?;
                 let (of, listed) = self.nominal_type(args.named_child(0)?)?;
                 (!listed).then_some((of, true))
             }
@@ -1935,7 +1987,7 @@ impl<'a> JsWalker<'a> {
             }
             "array_type" | "readonly_type" => {
                 let (of, listed) = self.nominal_type(ty.named_child(0)?)?;
-                let array = ty.kind() == "array_type";
+                let array = self.grammar.kind(ty) == "array_type";
                 (array != listed).then_some((of, true))
             }
             _ => None,
@@ -1948,7 +2000,7 @@ impl<'a> JsWalker<'a> {
     /// A return type naming one of the function's own type parameters
     /// (`f<T>(): T`, `Promise<T>`) names no class and is left out.
     fn return_annotation(&self, func: Node) -> String {
-        let Some(ret) = func.child_by_field_name("return_type").map(|t| {
+        let Some(ret) = self.grammar.field(func, "return_type").map(|t| {
             self.text(t)
                 .trim()
                 .trim_start_matches(':')
@@ -1957,12 +2009,13 @@ impl<'a> JsWalker<'a> {
         }) else {
             return String::new();
         };
-        let params: Vec<&str> = func
-            .child_by_field_name("type_parameters")
+        let params: Vec<&str> = self
+            .grammar
+            .field(func, "type_parameters")
             .map(|tp| {
                 let mut c = tp.walk();
                 tp.named_children(&mut c)
-                    .filter_map(|p| p.child_by_field_name("name"))
+                    .filter_map(|p| self.grammar.field(p, "name"))
                     .map(|n| self.text(n))
                     .collect()
             })
@@ -1974,7 +2027,7 @@ impl<'a> JsWalker<'a> {
     }
 
     fn record_method(&mut self, node: Node) {
-        let Some(name_node) = node.child_by_field_name("name") else {
+        let Some(name_node) = self.grammar.field(node, "name") else {
             return;
         };
         let named = self.object_functions.get(&(node.start_byte() as u32));
@@ -1989,9 +2042,13 @@ impl<'a> JsWalker<'a> {
         // Detect variant from node structure.
         let is_static = node
             .children(&mut node.walk())
-            .any(|c| c.kind() == "static");
-        let is_getter = node.children(&mut node.walk()).any(|c| c.kind() == "get");
-        let is_setter = node.children(&mut node.walk()).any(|c| c.kind() == "set");
+            .any(|c| self.grammar.kind(c) == "static");
+        let is_getter = node
+            .children(&mut node.walk())
+            .any(|c| self.grammar.kind(c) == "get");
+        let is_setter = node
+            .children(&mut node.walk())
+            .any(|c| self.grammar.kind(c) == "set");
         let variant = if simple == "constructor" {
             DefVariant::Constructor
         } else if is_getter || is_setter {
@@ -2007,7 +2064,9 @@ impl<'a> JsWalker<'a> {
         let qn = if let Some(path) = named {
             path.clone()
         } else if self.scope.len() == self.ns_depth
-            && node.parent().is_some_and(|p| p.kind() == "object")
+            && node
+                .parent()
+                .is_some_and(|p| self.grammar.kind(p) == "object")
         {
             simple.clone()
         } else {
@@ -2048,7 +2107,10 @@ impl<'a> JsWalker<'a> {
     fn record_object_member(&mut self, method: Node, start: usize, name: &str) {
         // As many objects as `computed: { total: { get() {} } }` needs.
         const LEVELS: usize = 3;
-        let Some(mut obj) = method.parent().filter(|p| p.kind() == "object") else {
+        let Some(mut obj) = method
+            .parent()
+            .filter(|p| self.grammar.kind(*p) == "object")
+        else {
             return;
         };
         let mut levels: Vec<(String, Vec<String>)> = Vec::new();
@@ -2056,9 +2118,9 @@ impl<'a> JsWalker<'a> {
             let mut keys = Vec::new();
             let mut c = obj.walk();
             for m in obj.named_children(&mut c) {
-                let key = match m.kind() {
-                    "pair" => m.child_by_field_name("key"),
-                    "method_definition" => m.child_by_field_name("name"),
+                let key = match self.grammar.kind(m) {
+                    "pair" => self.grammar.field(m, "key"),
+                    "method_definition" => self.grammar.field(m, "name"),
                     "shorthand_property_identifier" => Some(m),
                     _ => None,
                 };
@@ -2070,7 +2132,7 @@ impl<'a> JsWalker<'a> {
             let mut up = obj.parent();
             while let Some(p) = up.filter(|p| {
                 matches!(
-                    p.kind(),
+                    self.grammar.kind(*p),
                     "parenthesized_expression" | "as_expression" | "satisfies_expression"
                 )
             }) {
@@ -2078,25 +2140,26 @@ impl<'a> JsWalker<'a> {
                 up = p.parent();
             }
             let held = |field: &str| {
-                up.and_then(|p| p.child_by_field_name(field))
+                up.and_then(|p| self.grammar.field(p, field))
                     .is_some_and(|v| v.id() == value.id())
             };
-            match up.map(|p| p.kind()) {
+            match up.map(|p| self.grammar.kind(p)) {
                 Some("pair") if held("value") => {
                     let pair = up.expect("matched above");
-                    let key = pair
-                        .child_by_field_name("key")
+                    let key = self
+                        .grammar
+                        .field(pair, "key")
                         .map(|k| super::registrar::unquote(self.text(k)))
                         .unwrap_or_default();
                     levels.push((key, keys));
-                    match pair.parent().filter(|p| p.kind() == "object") {
+                    match pair.parent().filter(|p| self.grammar.kind(*p) == "object") {
                         Some(o) => obj = o,
                         None => break,
                     }
                 }
                 Some("variable_declarator") if held("value") => {
                     let var = up
-                        .and_then(|p| p.child_by_field_name("name"))
+                        .and_then(|p| self.grammar.field(p, "name"))
                         .map(|n| self.text(n).to_string())
                         .unwrap_or_default();
                     levels.push((format!("={var}"), keys));
@@ -2207,21 +2270,22 @@ impl<'a> JsWalker<'a> {
     /// not the property, so that a pass minting a handler for the same body
     /// finds it.
     fn try_record_object_fn(&mut self, pair: Node) {
-        let Some(value) = pair.child_by_field_name("value") else {
+        let Some(value) = self.grammar.field(pair, "value") else {
             return;
         };
         let start = value.start_byte() as u32;
         let Some(path) = self.object_functions.get(&start).cloned() else {
             return;
         };
-        if !super::js_objects::is_function(value.kind())
-            || (value.kind() != "generator_function"
-                && value.child_by_field_name("name").is_some())
+        if !super::js_objects::is_function(self.grammar.kind(value))
+            || (self.grammar.kind(value) != "generator_function"
+                && self.grammar.field(value, "name").is_some())
         {
             return;
         }
-        let simple = pair
-            .child_by_field_name("key")
+        let simple = self
+            .grammar
+            .field(pair, "key")
             .map(|k| super::registrar::unquote(self.text(k)))
             .unwrap_or_default();
         self.record_object_member(pair, value.start_byte(), &simple);
@@ -2250,28 +2314,29 @@ impl<'a> JsWalker<'a> {
     /// a callable.
     fn try_record_field_fn(&mut self, node: Node) {
         // A namespace around an unnamed class is no owner.
-        if node.parent().map(|p| p.kind()) != Some("class_body")
+        if node.parent().map(|p| self.grammar.kind(p)) != Some("class_body")
             || self.scope.len() == self.ns_depth
         {
             return;
         }
-        let Some(name_node) = node
-            .child_by_field_name("name")
-            .or_else(|| node.child_by_field_name("property"))
+        let Some(name_node) = self
+            .grammar
+            .field(node, "name")
+            .or_else(|| self.grammar.field(node, "property"))
             .filter(|n| {
                 matches!(
-                    n.kind(),
+                    self.grammar.kind(*n),
                     "property_identifier" | "private_property_identifier"
                 )
             })
         else {
             return;
         };
-        let Some(value) = node.child_by_field_name("value") else {
+        let Some(value) = self.grammar.field(node, "value") else {
             return;
         };
         if !matches!(
-            value.kind(),
+            self.grammar.kind(value),
             "arrow_function" | "function_expression" | "function" | "generator_function"
         ) {
             return;
@@ -2282,7 +2347,7 @@ impl<'a> JsWalker<'a> {
         }
         let is_static = node
             .children(&mut node.walk())
-            .any(|c| c.kind() == "static");
+            .any(|c| self.grammar.kind(c) == "static");
         let qn = self.qn(&simple);
         let (sl, el) = line_range(node);
         let preceding = super::attrs::collect_with_preceding_start(node, self.source);
@@ -2312,7 +2377,7 @@ impl<'a> JsWalker<'a> {
     /// method. Tagged `abstract` so duck-typed fan-out prefers the
     /// implementations, as it does a Python `@abstractmethod`.
     fn record_signature(&mut self, node: Node) {
-        let Some(name_node) = node.child_by_field_name("name") else {
+        let Some(name_node) = self.grammar.field(node, "name") else {
             return;
         };
         let simple = self.text(name_node).to_string();
@@ -2327,7 +2392,7 @@ impl<'a> JsWalker<'a> {
         // A member of a `declare global`/`declare module`/`declare
         // namespace` block describes a type implemented outside the tree.
         if std::iter::successors(node.parent(), |n| n.parent())
-            .any(|n| n.kind() == "ambient_declaration")
+            .any(|n| self.grammar.kind(n) == "ambient_declaration")
         {
             attributes.push(cgg_core::AMBIENT_DECLARATION.to_string());
         }
@@ -2342,7 +2407,7 @@ impl<'a> JsWalker<'a> {
             signature_hint: super::extract_signature(self.text(node)),
             visibility: String::new(),
             // Interface members are public; an abstract method says.
-            vis: if node.kind() == "method_signature" {
+            vis: if self.grammar.kind(node) == "method_signature" {
                 cgg_core::Vis::Public
             } else {
                 class_member_vis(node)
@@ -2361,28 +2426,28 @@ impl<'a> JsWalker<'a> {
         // `req.get = req.header = function header() {}` (chained)
         let child = node.child(0);
         let Some(child) = child else { return };
-        if child.kind() != "assignment_expression" {
+        if self.grammar.kind(child) != "assignment_expression" {
             return;
         }
         self.extract_assignment_fn(child);
     }
 
     fn extract_assignment_fn(&mut self, node: Node) {
-        let Some(left) = node.child_by_field_name("left") else {
+        let Some(left) = self.grammar.field(node, "left") else {
             return;
         };
-        let Some(right) = node.child_by_field_name("right") else {
+        let Some(right) = self.grammar.field(node, "right") else {
             return;
         };
 
         // If RHS is another assignment, recurse (chained: a = b = function(){})
-        if right.kind() == "assignment_expression" {
+        if self.grammar.kind(right) == "assignment_expression" {
             self.extract_assignment_fn(right);
         }
 
         // Check if RHS is a function
         if !matches!(
-            right.kind(),
+            self.grammar.kind(right),
             "arrow_function"
                 | "function_expression"
                 | "function"
@@ -2391,10 +2456,10 @@ impl<'a> JsWalker<'a> {
             return;
         }
         // For chained assignments, the function is in the inner one
-        let func_node = if right.kind() == "assignment_expression" {
-            right.child_by_field_name("right").filter(|r| {
+        let func_node = if self.grammar.kind(right) == "assignment_expression" {
+            self.grammar.field(right, "right").filter(|r| {
                 matches!(
-                    r.kind(),
+                    self.grammar.kind(*r),
                     "arrow_function" | "function_expression" | "function"
                 )
             })
@@ -2403,11 +2468,12 @@ impl<'a> JsWalker<'a> {
         };
         let Some(_) = func_node else { return };
 
-        if left.kind() != "member_expression" {
+        if self.grammar.kind(left) != "member_expression" {
             return;
         }
-        let prop = left
-            .child_by_field_name("property")
+        let prop = self
+            .grammar
+            .field(left, "property")
             .map(|n| self.text(n).to_string())
             .unwrap_or_default();
         if prop.is_empty() {
@@ -2437,20 +2503,20 @@ impl<'a> JsWalker<'a> {
         // `const foo = (x) => ...` or `const foo = function() {}`
         let mut c = node.walk();
         for child in node.children(&mut c) {
-            if child.kind() != "variable_declarator" {
+            if self.grammar.kind(child) != "variable_declarator" {
                 continue;
             }
-            let Some(name_node) = child.child_by_field_name("name") else {
+            let Some(name_node) = self.grammar.field(child, "name") else {
                 continue;
             };
-            if name_node.kind() != "identifier" {
+            if self.grammar.kind(name_node) != "identifier" {
                 continue;
             }
-            let Some(value) = child.child_by_field_name("value") else {
+            let Some(value) = self.grammar.field(child, "value") else {
                 continue;
             };
             if !matches!(
-                value.kind(),
+                self.grammar.kind(value),
                 "arrow_function" | "function_expression" | "generator_function"
             ) {
                 continue;
@@ -2485,29 +2551,31 @@ impl<'a> JsWalker<'a> {
         let Some(expr) = node.named_child(0) else {
             return;
         };
-        if expr.kind() != "assignment_expression" {
+        if self.grammar.kind(expr) != "assignment_expression" {
             return;
         }
         let (Some(left), Some(right)) = (
-            expr.child_by_field_name("left"),
-            expr.child_by_field_name("right"),
+            self.grammar.field(expr, "left"),
+            self.grammar.field(expr, "right"),
         ) else {
             return;
         };
-        if left.kind() != "identifier" || right.kind() != "call_expression" {
-            return;
-        }
-        if right.child_by_field_name("function").map(|f| self.text(f)) != Some("require")
+        if self.grammar.kind(left) != "identifier"
+            || self.grammar.kind(right) != "call_expression"
         {
             return;
         }
-        let Some(args) = right.child_by_field_name("arguments") else {
+        if self.grammar.field(right, "function").map(|f| self.text(f)) != Some("require")
+        {
+            return;
+        }
+        let Some(args) = self.grammar.field(right, "arguments") else {
             return;
         };
         let mut c = args.walk();
         let path = args
             .children(&mut c)
-            .find(|a| a.kind() == "string")
+            .find(|a| self.grammar.kind(*a) == "string")
             .map(|a| {
                 self.text(a)
                     .trim_matches(|c| c == '\'' || c == '"')
@@ -2533,28 +2601,30 @@ impl<'a> JsWalker<'a> {
         // Inside a function the binding is a local: `const`/`let` in scope
         // in its block, `var` in its function. At the top of the module it
         // is the whole file's.
-        let scope = if node.kind() == "lexical_declaration" {
+        let scope = if self.grammar.kind(node) == "lexical_declaration" {
             super::import_scope(node, &["statement_block", "class_static_block"])
         } else {
             super::import_scope(node, JS_FUNCTION_KINDS)
         };
         let mut c = node.walk();
         for child in node.children(&mut c) {
-            if child.kind() != "variable_declarator" {
+            if self.grammar.kind(child) != "variable_declarator" {
                 continue;
             }
-            let Some(value) = child.child_by_field_name("value") else {
+            let Some(value) = self.grammar.field(child, "value") else {
                 continue;
             };
             // `const { save } = await import('./mod')` binds the same names.
-            let loaded = match value.kind() {
+            let loaded = match self.grammar.kind(value) {
                 "await_expression" => value.named_child(0),
                 _ => Some(value),
             };
-            let Some(call) = loaded.filter(|v| v.kind() == "call_expression") else {
+            let Some(call) =
+                loaded.filter(|v| self.grammar.kind(*v) == "call_expression")
+            else {
                 continue;
             };
-            let func = call.child_by_field_name("function");
+            let func = self.grammar.field(call, "function");
             let loader = if call == value { "require" } else { "import" };
             if func.map(|f| self.text(f)) != Some(loader) {
                 // `const app = require('fastify')()`: the module is loaded
@@ -2563,12 +2633,12 @@ impl<'a> JsWalker<'a> {
                 continue;
             }
             // Extract the path from arguments
-            let args = call.child_by_field_name("arguments");
+            let args = self.grammar.field(call, "arguments");
             let path = args.and_then(|a| {
                 let count = a.child_count();
                 for i in 0..count {
                     let arg = a.child(i as u32).unwrap();
-                    if arg.kind() == "string" {
+                    if self.grammar.kind(arg) == "string" {
                         return Some(
                             self.text(arg)
                                 .trim_matches(|c| c == '\'' || c == '"')
@@ -2583,10 +2653,10 @@ impl<'a> JsWalker<'a> {
                 continue;
             }
 
-            let Some(name_node) = child.child_by_field_name("name") else {
+            let Some(name_node) = self.grammar.field(child, "name") else {
                 continue;
             };
-            match name_node.kind() {
+            match self.grammar.kind(name_node) {
                 "identifier" => {
                     // `const foo = require('./mod')` -> namespace import
                     let alias = self.text(name_node).to_string();
@@ -2604,20 +2674,20 @@ impl<'a> JsWalker<'a> {
                     let mut names = Vec::new();
                     let mut ic = name_node.walk();
                     for prop in name_node.children(&mut ic) {
-                        match prop.kind() {
+                        match self.grammar.kind(prop) {
                             "shorthand_property_identifier_pattern" => {
                                 names.push(self.text(prop).to_string());
                             }
                             "pair_pattern" => {
-                                let Some(v) = prop.child_by_field_name("value") else {
+                                let Some(v) = self.grammar.field(prop, "value") else {
                                     continue;
                                 };
                                 let local = self.text(v);
                                 // `{ save: store }`: as an ES import
                                 // writes it.
-                                let key = prop.child_by_field_name("key").filter(|k| {
-                                    k.kind() == "property_identifier"
-                                        && v.kind() == "identifier"
+                                let key = self.grammar.field(prop, "key").filter(|k| {
+                                    self.grammar.kind(*k) == "property_identifier"
+                                        && self.grammar.kind(v) == "identifier"
                                 });
                                 names.push(match key {
                                     Some(k) => format!("{} as {local}", self.text(k)),
@@ -2648,16 +2718,18 @@ impl<'a> JsWalker<'a> {
     /// side-effect import: it proves what the file uses and binds no name.
     /// Not a module of the tree's own, whose edges a name must carry.
     fn record_called_require(&mut self, func: Option<Node>, node: Node) {
-        let Some(call) = func.filter(|f| f.kind() == "call_expression") else {
+        let Some(call) = func.filter(|f| self.grammar.kind(*f) == "call_expression")
+        else {
             return;
         };
-        if call.child_by_field_name("function").map(|f| self.text(f)) != Some("require") {
+        if self.grammar.field(call, "function").map(|f| self.text(f)) != Some("require") {
             return;
         }
-        let Some(arg) = call
-            .child_by_field_name("arguments")
+        let Some(arg) = self
+            .grammar
+            .field(call, "arguments")
             .and_then(|a| a.named_child(0))
-            .filter(|a| a.kind() == "string")
+            .filter(|a| self.grammar.kind(*a) == "string")
         else {
             return;
         };
@@ -2680,15 +2752,16 @@ impl<'a> JsWalker<'a> {
         // specifier both sit inside the clause, not on the statement.
         if let Some(clause) = node
             .children(&mut node.walk())
-            .find(|n| n.kind() == "import_require_clause")
+            .find(|n| self.grammar.kind(*n) == "import_require_clause")
         {
             let alias = clause
                 .children(&mut clause.walk())
-                .find(|n| n.kind() == "identifier")
+                .find(|n| self.grammar.kind(*n) == "identifier")
                 .map(|n| self.text(n).to_string())
                 .unwrap_or_default();
-            let path = clause
-                .child_by_field_name("source")
+            let path = self
+                .grammar
+                .field(clause, "source")
                 .map(|n| self.unquote(n))
                 .unwrap_or_default();
             if !alias.is_empty() && !path.is_empty() {
@@ -2703,12 +2776,12 @@ impl<'a> JsWalker<'a> {
             }
             return;
         }
-        let source_node = node.child_by_field_name("source").or_else(|| {
+        let source_node = self.grammar.field(node, "source").or_else(|| {
             // Fallback: find the string child directly.
             let count = node.child_count();
             for i in 0..count {
                 let child = node.child(i as u32).unwrap();
-                if child.kind() == "string" {
+                if self.grammar.kind(child) == "string" {
                     return Some(child);
                 }
             }
@@ -2726,7 +2799,7 @@ impl<'a> JsWalker<'a> {
         // Collect imported names from import_clause.
         let clause = node
             .children(&mut node.walk())
-            .find(|n| n.kind() == "import_clause");
+            .find(|n| self.grammar.kind(*n) == "import_clause");
         let Some(clause) = clause else {
             // Side-effect import: `import './polyfill'`
             self.facts.imports.push(ImportRecord {
@@ -2743,7 +2816,7 @@ impl<'a> JsWalker<'a> {
         let mut names: Vec<(String, String)> = Vec::new(); // (local, original)
         let mut c = clause.walk();
         for child in clause.children(&mut c) {
-            match child.kind() {
+            match self.grammar.kind(child) {
                 "identifier" => {
                     // default import: `import foo from '...'`
                     let name = self.text(child).to_string();
@@ -2751,12 +2824,13 @@ impl<'a> JsWalker<'a> {
                 }
                 "namespace_import" => {
                     // `import * as ns from '...'`
-                    let alias = child
-                        .child_by_field_name("name")
+                    let alias = self
+                        .grammar
+                        .field(child, "name")
                         .or_else(|| {
                             child
                                 .children(&mut child.walk())
-                                .find(|n| n.kind() == "identifier")
+                                .find(|n| self.grammar.kind(*n) == "identifier")
                         })
                         .map(|n| self.text(n).to_string())
                         .unwrap_or_default();
@@ -2774,15 +2848,17 @@ impl<'a> JsWalker<'a> {
                 "named_imports" => {
                     let mut ic = child.walk();
                     for spec in child.children(&mut ic) {
-                        if spec.kind() != "import_specifier" {
+                        if self.grammar.kind(spec) != "import_specifier" {
                             continue;
                         }
-                        let orig = spec
-                            .child_by_field_name("name")
+                        let orig = self
+                            .grammar
+                            .field(spec, "name")
                             .map(|n| self.text(n).to_string())
                             .unwrap_or_default();
-                        let local = spec
-                            .child_by_field_name("alias")
+                        let local = self
+                            .grammar
+                            .field(spec, "alias")
                             .map(|n| self.text(n).to_string())
                             .unwrap_or_else(|| orig.clone());
                         if !orig.is_empty() {
@@ -2832,8 +2908,9 @@ impl<'a> JsWalker<'a> {
     /// follow a call through a barrel file to the module that defines
     /// it. `alias` is `*`, `* as ns`, or the specifier list.
     fn record_reexport(&mut self, node: Node) {
-        let Some(path) = node
-            .child_by_field_name("source")
+        let Some(path) = self
+            .grammar
+            .field(node, "source")
             .map(|n| self.unquote(n))
             .filter(|p| !p.is_empty())
         else {
@@ -2843,7 +2920,7 @@ impl<'a> JsWalker<'a> {
         let mut star = false;
         let mut c = node.walk();
         for child in node.children(&mut c) {
-            match child.kind() {
+            match self.grammar.kind(child) {
                 "*" => star = true,
                 "namespace_export" => {
                     let name = child
@@ -2876,11 +2953,12 @@ impl<'a> JsWalker<'a> {
         let mut c = clause.walk();
         let kids: Vec<Node> = clause.children(&mut c).collect();
         for (i, spec) in kids.iter().enumerate() {
-            if spec.kind() != "export_specifier" {
+            if self.grammar.kind(*spec) != "export_specifier" {
                 continue;
             }
-            let name = spec
-                .child_by_field_name("name")
+            let name = self
+                .grammar
+                .field(*spec, "name")
                 .map(|n| self.unquote(n))
                 .unwrap_or_default();
             if name.is_empty() {
@@ -2889,13 +2967,14 @@ impl<'a> JsWalker<'a> {
             // A reserved word as the exported name (`export { del as
             // delete }`) ends the specifier at `del`; the grammar reads `as
             // delete` as an ERROR (or bare tokens) after it.
-            let alias = spec
-                .child_by_field_name("alias")
+            let alias = self
+                .grammar
+                .field(*spec, "alias")
                 .map(|n| self.unquote(n))
                 .filter(|a| !a.is_empty())
                 .or_else(|| {
                     let next = kids.get(i + 1)?;
-                    let rest = match next.kind() {
+                    let rest = match self.grammar.kind(*next) {
                         // `ERROR "as delete"`.
                         "ERROR" => self
                             .text(*next)
@@ -2930,20 +3009,26 @@ impl<'a> JsWalker<'a> {
         let mut c = node.walk();
         let children: Vec<Node> = node.children(&mut c).collect();
         let mut alias = String::new();
-        if let Some(clause) = children.iter().find(|n| n.kind() == "export_clause") {
+        if let Some(clause) = children
+            .iter()
+            .find(|n| self.grammar.kind(**n) == "export_clause")
+        {
             alias = self.export_specifiers(*clause);
-        } else if children.iter().any(|n| n.kind() == "default") {
-            let name = node
-                .child_by_field_name("declaration")
-                .and_then(|d| d.child_by_field_name("name"))
+        } else if children.iter().any(|n| self.grammar.kind(*n) == "default") {
+            let name = self
+                .grammar
+                .field(node, "declaration")
+                .and_then(|d| self.grammar.field(d, "name"))
                 .or_else(|| {
-                    node.child_by_field_name("value")
-                        .filter(|v| v.kind() == "identifier")
+                    self.grammar
+                        .field(node, "value")
+                        .filter(|v| self.grammar.kind(*v) == "identifier")
                 })
                 .map(|n| self.text(n).to_string())
                 .or_else(|| {
                     // `export default new Api()`.
-                    node.child_by_field_name("value")
+                    self.grammar
+                        .field(node, "value")
                         .and_then(|v| self.constructed_class(v))
                 })
                 // A value cgg cannot name (`export default createX()`,
@@ -2951,11 +3036,13 @@ impl<'a> JsWalker<'a> {
                 // not take a miss through it as proof of absence.
                 .unwrap_or_else(|| UNKNOWN_EXPORT.to_string());
             alias = format!("{name} as default");
-        } else if let Some(eq) = children.iter().position(|n| n.kind() == "=") {
+        } else if let Some(eq) =
+            children.iter().position(|n| self.grammar.kind(*n) == "=")
+        {
             // TypeScript `export = value`: CommonJS `module.exports`.
             let value = children[eq + 1..].iter().find(|n| n.is_named());
             match value {
-                Some(v) if v.kind() == "identifier" => {
+                Some(v) if self.grammar.kind(*v) == "identifier" => {
                     alias = format!("{} as default", self.text(*v));
                 }
                 Some(v) => {
@@ -2998,26 +3085,27 @@ impl<'a> JsWalker<'a> {
         let Some(expr) = node.named_child(0) else {
             return;
         };
-        if expr.kind() != "assignment_expression" {
+        if self.grammar.kind(expr) != "assignment_expression" {
             return;
         }
         let (Some(left), Some(right)) = (
-            expr.child_by_field_name("left"),
-            expr.child_by_field_name("right"),
+            self.grammar.field(expr, "left"),
+            self.grammar.field(expr, "right"),
         ) else {
             return;
         };
-        if left.kind() != "member_expression" {
+        if self.grammar.kind(left) != "member_expression" {
             return;
         }
-        let object = left.child_by_field_name("object");
-        let property = left
-            .child_by_field_name("property")
+        let object = self.grammar.field(left, "object");
+        let property = self
+            .grammar
+            .field(left, "property")
             .map(|p| self.text(p).to_string())
             .unwrap_or_default();
         if self.is_module_exports(left) {
             // `module.exports = …`: the module's default value.
-            match right.kind() {
+            match self.grammar.kind(right) {
                 "identifier" => {
                     let name = self.text(right).to_string();
                     self.push_local_export(node, format!("{name} as default"));
@@ -3029,7 +3117,7 @@ impl<'a> JsWalker<'a> {
                     self.push_local_export(node, "exports as default".to_string());
                 }
                 "class" => {
-                    if let Some(n) = right.child_by_field_name("name") {
+                    if let Some(n) = self.grammar.field(right, "name") {
                         let name = self.text(n).to_string();
                         self.push_local_export(node, format!("{name} as default"));
                     }
@@ -3045,7 +3133,7 @@ impl<'a> JsWalker<'a> {
                     let mut items: Vec<String> = Vec::new();
                     let mut c = right.walk();
                     for prop in right.children(&mut c) {
-                        match prop.kind() {
+                        match self.grammar.kind(prop) {
                             // `{ ...require('./a') }`: every export of
                             // `./a`; any other spread is unreadable.
                             "spread_element" => {
@@ -3065,18 +3153,19 @@ impl<'a> JsWalker<'a> {
                                 items.push(self.text(prop).to_string());
                             }
                             "pair" => {
-                                let key = prop
-                                    .child_by_field_name("key")
+                                let key = self
+                                    .grammar
+                                    .field(prop, "key")
                                     .map(|k| self.unquote(k))
                                     .unwrap_or_default();
-                                let Some(value) = prop.child_by_field_name("value")
+                                let Some(value) = self.grammar.field(prop, "value")
                                 else {
                                     continue;
                                 };
                                 if key.is_empty() {
                                     continue;
                                 }
-                                if value.kind() == "identifier" {
+                                if self.grammar.kind(value) == "identifier" {
                                     let v = self.text(value).to_string();
                                     if v == key {
                                         items.push(v);
@@ -3114,13 +3203,13 @@ impl<'a> JsWalker<'a> {
         }
         // `exports.k = …` / `module.exports.k = …`.
         let on_exports = object.is_some_and(|o| {
-            (o.kind() == "identifier" && self.text(o) == "exports")
+            (self.grammar.kind(o) == "identifier" && self.text(o) == "exports")
                 || self.is_module_exports(o)
         });
         if !on_exports || property.is_empty() {
             return;
         }
-        if right.kind() == "identifier" {
+        if self.grammar.kind(right) == "identifier" {
             let v = self.text(right).to_string();
             if v != property {
                 self.push_local_export(node, format!("{v} as {property}"));
@@ -3133,32 +3222,38 @@ impl<'a> JsWalker<'a> {
     /// The class a `new Klass(…)` expression constructs, when it is named
     /// by a plain identifier.
     fn constructed_class(&self, n: Node) -> Option<String> {
-        if n.kind() != "new_expression" {
+        if self.grammar.kind(n) != "new_expression" {
             return None;
         }
-        let ctor = n.child_by_field_name("constructor")?;
-        (ctor.kind() == "identifier").then(|| self.text(ctor).to_string())
+        let ctor = self.grammar.field(n, "constructor")?;
+        (self.grammar.kind(ctor) == "identifier").then(|| self.text(ctor).to_string())
     }
 
     /// `module.exports` as an expression.
     fn is_module_exports(&self, n: Node) -> bool {
-        n.kind() == "member_expression"
-            && n.child_by_field_name("object")
+        self.grammar.kind(n) == "member_expression"
+            && self
+                .grammar
+                .field(n, "object")
                 .is_some_and(|o| self.text(o) == "module")
-            && n.child_by_field_name("property")
+            && self
+                .grammar
+                .field(n, "property")
                 .is_some_and(|p| self.text(p) == "exports")
     }
 
     /// The specifier of a `require('…')` call.
     fn required_path(&self, n: Node) -> Option<String> {
-        if n.kind() != "call_expression"
-            || n.child_by_field_name("function").map(|f| self.text(f)) != Some("require")
+        if self.grammar.kind(n) != "call_expression"
+            || self.grammar.field(n, "function").map(|f| self.text(f)) != Some("require")
         {
             return None;
         }
-        let args = n.child_by_field_name("arguments")?;
+        let args = self.grammar.field(n, "arguments")?;
         let mut c = args.walk();
-        let s = args.children(&mut c).find(|a| a.kind() == "string")?;
+        let s = args
+            .children(&mut c)
+            .find(|a| self.grammar.kind(*a) == "string")?;
         Some(self.unquote(s)).filter(|p| !p.is_empty())
     }
 
@@ -3178,11 +3273,14 @@ impl<'a> JsWalker<'a> {
         let count = node.child_count();
         for i in 0..count as u32 {
             let Some(child) = node.child(i) else { continue };
-            if child.kind() != "function_expression" && child.kind() != "function" {
+            if self.grammar.kind(child) != "function_expression"
+                && self.grammar.kind(child) != "function"
+            {
                 continue;
             }
-            let name = child
-                .child_by_field_name("name")
+            let name = self
+                .grammar
+                .field(child, "name")
                 .map(|n| self.text(n).to_string())
                 .unwrap_or_default();
             if name.is_empty() {
@@ -3212,17 +3310,20 @@ impl<'a> JsWalker<'a> {
     fn extract_named_fn_args(&mut self, node: Node) {
         // defineGetter(obj, 'name', function name() {...})
         // or any call with a named function_expression argument
-        let args = node.child_by_field_name("arguments");
+        let args = self.grammar.field(node, "arguments");
         let Some(args) = args else { return };
         let count = args.child_count();
         for i in 0..count as u32 {
             let Some(arg) = args.child(i) else { continue };
-            if arg.kind() != "function_expression" && arg.kind() != "function" {
+            if self.grammar.kind(arg) != "function_expression"
+                && self.grammar.kind(arg) != "function"
+            {
                 continue;
             }
             // Check if the function has a name
-            let name = arg
-                .child_by_field_name("name")
+            let name = self
+                .grammar
+                .field(arg, "name")
                 .map(|n| self.text(n).to_string())
                 .unwrap_or_default();
             if name.is_empty() {
@@ -3254,7 +3355,7 @@ impl<'a> JsWalker<'a> {
     /// lowercase name (`<div>`) is a DOM element, and a namespaced one
     /// (`<svg:rect>`) is markup: neither names a function.
     fn record_jsx_element(&mut self, node: Node) {
-        let Some(name_node) = node.child_by_field_name("name") else {
+        let Some(name_node) = self.grammar.field(node, "name") else {
             return;
         };
         let written = self.text(name_node).trim().to_string();
@@ -3290,18 +3391,21 @@ impl<'a> JsWalker<'a> {
         let mut c = program.walk();
         let stmts: Vec<Node> = program
             .named_children(&mut c)
-            .filter(|n| n.kind() != "comment")
+            .filter(|n| self.grammar.kind(*n) != "comment")
             .collect();
         let [stmt] = stmts.as_slice() else {
             return;
         };
         let Some(paren) = stmt.named_child(0).filter(|n| {
-            stmt.kind() == "expression_statement"
-                && n.kind() == "parenthesized_expression"
+            self.grammar.kind(*stmt) == "expression_statement"
+                && self.grammar.kind(*n) == "parenthesized_expression"
         }) else {
             return;
         };
-        let Some(obj) = paren.named_child(0).filter(|n| n.kind() == "object") else {
+        let Some(obj) = paren
+            .named_child(0)
+            .filter(|n| self.grammar.kind(*n) == "object")
+        else {
             return;
         };
         if super::aura_self::is_helper(&self.facts.path) {
@@ -3309,19 +3413,19 @@ impl<'a> JsWalker<'a> {
         }
         let mut oc = obj.walk();
         for pair in obj.named_children(&mut oc) {
-            let (key, func) = match pair.kind() {
+            let (key, func) = match self.grammar.kind(pair) {
                 "pair" => (
-                    pair.child_by_field_name("key"),
-                    pair.child_by_field_name("value"),
+                    self.grammar.field(pair, "key"),
+                    self.grammar.field(pair, "value"),
                 ),
-                "method_definition" => (pair.child_by_field_name("name"), Some(pair)),
+                "method_definition" => (self.grammar.field(pair, "name"), Some(pair)),
                 _ => continue,
             };
             let (Some(key), Some(func)) = (key, func) else {
                 continue;
             };
             if !matches!(
-                func.kind(),
+                self.grammar.kind(func),
                 "function_expression"
                     | "function"
                     | "arrow_function"
@@ -3355,18 +3459,19 @@ impl<'a> JsWalker<'a> {
         // under `constructor`. `new Worker('./w.js')` is the only
         // reference to a worker module anywhere, so missing the second
         // form leaves that whole file with no caller.
-        let Some(func) = node
-            .child_by_field_name("function")
-            .or_else(|| node.child_by_field_name("constructor"))
+        let Some(func) = self
+            .grammar
+            .field(node, "function")
+            .or_else(|| self.grammar.field(node, "constructor"))
         else {
             return;
         };
         let mut typed_receiver = false;
         let mut shaped: Option<String> = None;
-        let (name, recv) = match func.kind() {
+        let (name, recv) = match self.grammar.kind(func) {
             "identifier" => (self.text(func).to_string(), String::new()),
             "member_expression" => {
-                let obj_node = func.child_by_field_name("object");
+                let obj_node = self.grammar.field(func, "object");
                 let obj = obj_node
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
@@ -3387,23 +3492,24 @@ impl<'a> JsWalker<'a> {
                         None => {}
                     }
                 }
-                let prop = func
-                    .child_by_field_name("property")
+                let prop = self
+                    .grammar
+                    .field(func, "property")
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
                 (prop, obj)
             }
             // `api['load']()` is `api.load()`.
             "subscript_expression" => {
-                let key = func.child_by_field_name("index").map(|k| self.text(k));
+                let key = self.grammar.field(func, "index").map(|k| self.text(k));
                 let key = key.and_then(|k| {
                     let k = k.trim_matches(['"', '\'']);
                     let ident = k.starts_with(|c: char| !c.is_ascii_digit())
                         && k.chars().all(|c| c.is_alphanumeric() || "_$".contains(c));
-                    (ident && func.child_by_field_name("index")?.kind() == "string")
+                    (ident && self.grammar.field(func, "index")?.kind() == "string")
                         .then(|| k.to_string())
                 });
-                let (Some(key), Some(object)) = (key, func.child_by_field_name("object"))
+                let (Some(key), Some(object)) = (key, self.grammar.field(func, "object"))
                 else {
                     return;
                 };
@@ -3442,18 +3548,20 @@ impl<'a> JsWalker<'a> {
         // passed, `None` with a spread, whose count the source does not
         // show.
         let arity = (self.facts.language == "typescript")
-            .then(|| match node.child_by_field_name("arguments") {
+            .then(|| match self.grammar.field(node, "arguments") {
                 Some(args) => {
                     let mut c = args.walk();
                     let kids: Vec<Node> = args
                         .named_children(&mut c)
-                        .filter(|n| !n.kind().contains("comment"))
+                        .filter(|n| !self.grammar.kind(*n).contains("comment"))
                         .collect();
-                    (!kids.iter().any(|k| k.kind() == "spread_element"))
-                        .then_some(kids.len() as u32)
+                    (!kids
+                        .iter()
+                        .any(|k| self.grammar.kind(*k) == "spread_element"))
+                    .then_some(kids.len() as u32)
                 }
                 // `new Foo` without a list passes nothing.
-                None => (node.kind() == "new_expression").then_some(0),
+                None => (self.grammar.kind(node) == "new_expression").then_some(0),
             })
             .flatten();
         self.facts.references.push(RefRecord {
@@ -3491,7 +3599,7 @@ impl<'a> JsWalker<'a> {
     /// an anonymous one, which `extract_inline_handler` mints as
     /// `handler_at_<line>`. Only a literal command name is read.
     fn record_cypress_command(&mut self, call: Node) {
-        let Some(args) = call.child_by_field_name("arguments") else {
+        let Some(args) = self.grammar.field(call, "arguments") else {
             return;
         };
         let mut c = args.walk();
@@ -3507,10 +3615,10 @@ impl<'a> JsWalker<'a> {
         let Some(handler) = named.iter().skip(1).last().copied() else {
             return;
         };
-        let detail = match handler.kind() {
+        let detail = match self.grammar.kind(handler) {
             "identifier" => format!("handler={}", self.text(handler)),
             "function_expression" | "function" | "generator_function" => {
-                match handler.child_by_field_name("name") {
+                match self.grammar.field(handler, "name") {
                     Some(n) => format!("handler={}", self.text(n)),
                     None => format!("closure={}", handler.start_byte()),
                 }
@@ -3519,7 +3627,7 @@ impl<'a> JsWalker<'a> {
             _ => return,
         };
         let verb = self
-            .text(call.child_by_field_name("function").unwrap_or(call))
+            .text(self.grammar.field(call, "function").unwrap_or(call))
             .rsplit('.')
             .next()
             .unwrap_or("")
@@ -3534,17 +3642,18 @@ impl<'a> JsWalker<'a> {
     }
 
     fn extract_inline_handler(&mut self, node: Node) {
-        let Some(func) = node
-            .child_by_field_name("function")
-            .or_else(|| node.child_by_field_name("constructor"))
+        let Some(func) = self
+            .grammar
+            .field(node, "function")
+            .or_else(|| self.grammar.field(node, "constructor"))
         else {
             return;
         };
         // A curried registration (`app.get("/x")(async (req) => …)`): the
         // outer call hands over the closures, under the inner call's verb
         // and route.
-        let curried = (func.kind() == "call_expression")
-            .then(|| func.child_by_field_name("function"))
+        let curried = (self.grammar.kind(func) == "call_expression")
+            .then(|| self.grammar.field(func, "function"))
             .flatten();
         let context =
             self.registrar_context(self.text(curried.unwrap_or(func)).to_string(), node);
@@ -3631,7 +3740,7 @@ impl<'a> JsWalker<'a> {
             } else {
                 call_route.clone()
             };
-            if closure.kind() == "method_definition" {
+            if self.grammar.kind(closure) == "method_definition" {
                 self.minted_methods.insert(closure.start_byte() as u32);
             }
             let line = (closure.start_position().row as u32) + 1;
@@ -3641,10 +3750,10 @@ impl<'a> JsWalker<'a> {
             // `extract_named_fn_child`): the registration names it, and a
             // `handler_at_<line>` copy would only duplicate it.
             let own_name = matches!(
-                closure.kind(),
+                self.grammar.kind(closure),
                 "function_expression" | "function" | "generator_function"
             )
-            .then(|| closure.child_by_field_name("name"))
+            .then(|| self.grammar.field(closure, "name"))
             .flatten()
             .map(|n| self.text(n).to_string())
             .filter(|n| !n.is_empty());
@@ -3825,8 +3934,13 @@ pub(super) fn constructed_fields(
 }
 
 /// Fills [`cgg_core::JsFacts::stored_params`] and its kin.
-pub(crate) fn note_stored(facts: &mut FileFacts, root: Node, source: &[u8]) {
-    let (stored, handed) = super::js_fields::stored(root, source);
+pub(crate) fn note_stored(
+    facts: &mut FileFacts,
+    root: Node,
+    source: &[u8],
+    grammar: &crate::Grammar,
+) {
+    let (stored, handed) = super::js_fields::stored(root, source, grammar);
     if !stored.is_empty() || !handed.is_empty() {
         let js = facts.js.get_or_insert_default();
         (js.stored_params, js.handed) = (stored, handed);

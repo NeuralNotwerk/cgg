@@ -153,6 +153,17 @@ pub fn collect(
         return Vec::new();
     }
     let mut out = Vec::new();
+    // The kinds `alias_parts` and `own_members` read.
+    let declares = crate::KindTable::new(&tree.language(), |k| {
+        matches!(
+            k,
+            "variable_declarator"
+                | "initialized_variable_definition"
+                | "short_var_declaration"
+                | "var_spec"
+                | "property_declaration"
+        )
+    });
     let mut cursor = tree.walk();
     let mut done = false;
     while !done {
@@ -167,6 +178,9 @@ pub fn collect(
                     break;
                 }
             }
+        }
+        if !declares.has(n) {
+            continue;
         }
         for (key, local) in own_members(lang, n) {
             let text = |n: Node| std::str::from_utf8(&src[n.byte_range()]).ok();

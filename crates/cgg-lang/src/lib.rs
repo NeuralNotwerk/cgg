@@ -1157,6 +1157,60 @@ impl KindTable {
     }
 }
 
+/// The kind and field names of a grammar, for a walk that asks them of every
+/// node: [`KindTable`] for any kind, and each field name's search of the
+/// grammar's made once.
+pub(crate) struct Grammar {
+    kinds: Vec<&'static str>,
+    /// The fields by [`Grammar::slot`] of their names.
+    fields: Vec<Vec<(&'static str, u16)>>,
+}
+
+impl Grammar {
+    const SLOTS: usize = 128;
+
+    pub(crate) fn new(language: &tree_sitter::Language) -> Self {
+        let kinds = (0..language.node_kind_count())
+            .map(|id| language.node_kind_for_id(id as u16).unwrap_or(""))
+            .collect();
+        let mut fields = vec![Vec::new(); Self::SLOTS];
+        // Field ids start at 1.
+        for id in 1..=language.field_count() as u16 {
+            if let Some(name) = language.field_name_for_id(id) {
+                fields[Self::slot(name)].push((name, id));
+            }
+        }
+        Grammar { kinds, fields }
+    }
+
+    fn slot(name: &str) -> usize {
+        let b = name.as_bytes();
+        let ends = b.first().zip(b.last());
+        let (first, last) = ends.map_or((0, 0), |(f, l)| (*f as usize, *l as usize));
+        (first * 5 + last * 11 + b.len() * 23) % Self::SLOTS
+    }
+
+    /// `node.kind()`.
+    pub(crate) fn kind(&self, node: tree_sitter::Node<'_>) -> &'static str {
+        match self.kinds.get(node.kind_id() as usize) {
+            Some(k) => k,
+            None => node.kind(),
+        }
+    }
+
+    /// `node.child_by_field_name(name)`.
+    pub(crate) fn field<'t>(
+        &self,
+        node: tree_sitter::Node<'t>,
+        name: &str,
+    ) -> Option<tree_sitter::Node<'t>> {
+        let (_, id) = self.fields[Self::slot(name)]
+            .iter()
+            .find(|(n, _)| *n == name)?;
+        node.child_by_field_id(*id)
+    }
+}
+
 /// Push `node`'s named children onto `stack` so that popping visits them
 /// first to last: the pre-order walk the side-channel collectors make,
 /// without a `Vec` per node. `named_children` resets `cursor` to `node`.

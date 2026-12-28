@@ -83,11 +83,12 @@ pub fn collect(
     // value (`let e = this.e; e = new B()`) is no copy, as a constructed
     // `let` that is assigned again has no type.
     let mut assigned: Vec<(&str, u32)> = Vec::new();
+    let assigns = matches!(lang, "typescript" | "groovy")
+        .then(|| crate::KindTable::new(&grammar, |k| k == "assignment_expression"));
     let mut cursor = tree.walk();
     loop {
         let n = cursor.node();
-        if matches!(lang, "typescript" | "groovy")
-            && n.kind() == "assignment_expression"
+        if assigns.as_ref().is_some_and(|t| t.has(n))
             && let Some(left) = n.child_by_field_name("left")
             && left.kind() == "identifier"
         {

@@ -73,9 +73,11 @@ impl LanguagePlugin for TypeScriptPlugin {
         facts.packages = manifest.names;
         let own_package = manifest.own;
         let exported_as = manifest.exported_as;
+        let grammar = crate::Grammar::new(&tree.language());
         let mut w = JsWalker::new(
             super::javascript::value_position_ctx(ctx, source),
             source,
+            &grammar,
             &mut facts,
         );
         w.walk(tree.root_node());
@@ -89,7 +91,7 @@ impl LanguagePlugin for TypeScriptPlugin {
         super::javascript::mark_default_exports(&mut out, tree.root_node(), source);
         mark_module_augmentations(&mut out, tree.root_node(), source);
         out.ts_scopes = super::ts_namespaces::scopes(tree.root_node(), source);
-        super::ts_namespaces::hiding(tree.root_node(), source, &mut out);
+        super::ts_namespaces::hiding(tree.root_node(), source, &grammar, &mut out);
         super::ts_namespaces::keep_own_value_reads(&mut out);
         super::vuex::collect(tree.root_node(), source, &mut out);
         // A minified file writes no types.
@@ -101,7 +103,7 @@ impl LanguagePlugin for TypeScriptPlugin {
             source,
         ));
         super::javascript::settle_built_fields(&mut out, built);
-        super::javascript::note_stored(&mut out, tree.root_node(), source);
+        super::javascript::note_stored(&mut out, tree.root_node(), source, &grammar);
         // Angular: injector-constructed classes, and the members their
         // templates call.
         super::angular::collect(tree, source, path, ctx.tree_files(), &mut out);
