@@ -8,6 +8,155 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.23.2] - 2026-12-28
+
+Bug fixes for JavaScript, TypeScript, Java, Go and C#. Calls are linked by the
+types the code declares in many more places: elements of collections, generic
+types, chained results, lambda parameters and overloads. Links guessed from a
+name alone go where the types rule them out, and `--dead-code` lists fewer
+functions that are in use. **Default graphs change in these languages** (see
+Compatibility).
+
+### Fixed
+
+- **A bare JavaScript or TypeScript call to a name nothing binds no longer
+  links by name.** In a file with imports or exports, `helper()` where `helper`
+  is neither imported nor declared had a `medium` edge to any function of that
+  name, so mocha's `before(…)` and `context(…)` reached project functions.
+  Such a call now reaches only a global: a top-level function of a script, or
+  a name some file writes to `window`/`global`/`globalThis` or declares in
+  `declare global` or `/* global */`. Projects with auto-imports, files with
+  syntax errors and packages that copy names onto the global object in bulk
+  keep the old reading.
+- **JS/TS accessors that are read or written are no longer reported dead.** A
+  `get size()` or `set size(v)` is withheld when some JS/TS file reads or
+  assigns `.size`, as in C#. An accessor nothing names stays a finding.
+- **A JS/TS base written as a mixin call is read.**
+  `class App extends Boot(Rest)` inherits from `Rest` and from the class `Boot`
+  returns, at `medium`. Calls on `this` reached every method of the name, or
+  only that of an unrelated class in the same file.
+- **A field that a JavaScript constructor function builds is typed.** After
+  `function E() { this.a = new A(); }`, `this.a.run()` in a function on
+  `E.prototype` goes to `A.run` at `high`, not to every `run` at `medium`.
+- **A callback kept by a JS/TS constructor has an edge.** `this.check()` in a
+  class whose constructor stores `check` reaches the functions the tree hands
+  to `new Runner(doCheck)`, at `medium`, and no longer a method `check` of an
+  unrelated class.
+- **The later values of a reassigned JS/TS name are linked.** After
+  `let f = one; if (x) f = two;`, `f()` reaches `one` and `two` at `medium`.
+- **A call through an alias of a namespace member in its own file is linked.**
+  After `const toMd = P.to;`, `toMd()` reaches `P.to`.
+- **Modules loaded inside a JS/TS function.**
+  `const { save } = await import('./m')`, `(await import('./m')).save()` and
+  `all['save']()` on an imported module are linked at `high`. A name loaded in
+  a function hides the file's own function of that name there; before, a
+  destructured `require` in a function could give the wrong one at `high`.
+- **A base imported through a `#` alias is settled.** With
+  `import Base from '#base/thing'` and one file ending in `base/thing`, calls
+  to inherited members are `high`.
+- **An override counts only when its class derives from the caller's.** A call
+  on the calling object also reached overrides in classes whose base merely
+  shares the name, and lost its `high` for it. This applies to every language
+  with class hierarchies; edges moved in JS, TS, Scala, Groovy, Java and Dart.
+- **JavaScript files that load modules in thousands of functions** no longer
+  take gigabytes: 20,000 functions with a `require` each went from 14.8 GB and
+  20 s to 250 MB and 3 s.
+- **Java: a call on a call's result, a field of another object, an element or a
+  conditional has an edge to the declared type's method.** `Svc.of().run()`,
+  `u.fld.run()`, `this.make().run()` and `(q ? m : n).run()` had no edge when
+  another class had a `run`; `arr[0].run()`, `els.get(0).run()` and
+  `m.get("x").run()` had a `medium` edge to each `run` of the tree or none.
+  They are now read from the declarations and `high`: results, fields, arrays,
+  `var`, enhanced `for`, patterns, casts, inherited members, nested types, and
+  type arguments through generic bases and methods. A value whose type the
+  source does not settle (an element of a raw `List`) keeps its `medium`
+  guesses.
+- **Java: lambda parameters have the type the call gives them.**
+  `values.stream().filter(f -> f.name())` reaches the element type's `name`
+  through the common steps of `Stream`, `Optional`, `Iterable`, `Map` and
+  `Collectors`, and through functional interfaces of the tree.
+- **Java: a call with a receiver goes to the overload its arguments fit.**
+  `log.error(e, "…")` had a `medium` edge to every overload that takes two
+  arguments, or a `high` one to the wrong overload. Overloads that cannot take
+  an argument drop out; if several remain because a type is unknown, each is
+  `medium`. Bare calls and calls on `this`, `super` and `new T()` still go by
+  the number of arguments.
+- **Java: a value of an outside type no longer reaches a method of the tree by
+  its name.** `n.parent().zorp()`, with `n` of an imported type, had a `medium`
+  edge to the tree's only `zorp`. A field of an outside type that a class of the
+  tree implements keeps its guess.
+- **Java: `Map.Entry` is the JDK's, not a class `Entry` of the tree.** A call on
+  such a parameter had a `medium` edge to the tree's `Entry`.
+- **`--externals`: hand-offs are read apart from the calls.** What had been
+  settled of a file's calls was applied to its callback arguments by position,
+  so a callback could be missing or named wrongly, in Go as well as in Java.
+- **Java: bodies of enum constants and of anonymous classes inside their own
+  interface.** `--dynamic-dispatch` links `Api.parse` to the body `RED {
+  int parse() {…} }`, and `Filter.check` to `Filter X = new Filter() {…}`;
+  they had no edge. `--dead-code` no longer lists them, nor `next()` in
+  `new Base<>() {…}` where `Base` implements `Iterator`.
+- **Go: a value of a type parameter has the type it was written with.**
+  With `func (c *cache[T]) get() T`, a call on `c.get()` for a
+  `*cache[*Item]` reaches `Item`'s method at `high`; it was a `medium` guess
+  over every method of the name. The same holds for generic fields, embedded
+  generic types, methods that return `cache[T]`, generic functions whose
+  arguments say the type (`first(items).Ping()`), a type parameter bound by
+  one interface of the tree, and the standard library's generic types
+  (`iter.Seq[*Item]`, `atomic.Pointer[Item]`).
+- **Go: methods a dependency may call are `low` dead findings, not
+  `medium`.** `program.Start` in `svc.Run(&program{})` is called through the
+  dependency's interface. Under `--dead-code`, an exported method of a value
+  passed to, assigned to or stored in something of a dependency is now `low`
+  and names the holder, and what it calls is no longer reported. The types one
+  holder is given must share the method; `fmt`, `encoding/json` and the like
+  count only for the methods they look for (`String`, `MarshalJSON`); getters
+  and setters, and plain data given to a store, stay `medium`.
+- **C#: calls on elements, members of generic types and lambda parameters
+  have an edge.** `xs[0].Run()`, `map["a"].Run()`,
+  `foreach (var x in list) x.Run()`, `box.Value.Run()` for a `Box<Foo>`,
+  `(await repo.FindAsync(1)).Run()`, `list.First(…).Run()`,
+  `list.ForEach(x => x.Run())`, tuple parts, `new { … }` members, records'
+  positional members and `var` patterns are read from the declarations, at
+  `high`.
+- **C#: a value of an outside type no longer reaches a method of the tree by
+  its name.** `n.Parent().Zorp()`, with `n` of an imported type, had a
+  `medium` edge to the tree's only `Zorp`. The edge stays where a type of the
+  tree implements or derives an outside type and has the method, or an
+  extension method has the name.
+- **C#: `Gen<int>()` beside a delegate field or local `Gen`** calls the
+  method; it had no edge.
+- **C#: extension methods with an attribute or `ref` before their first
+  parameter** (`[NotNull] this Foo f`) are extension methods, and one of
+  `IEnumerable<T>` is found from a `List<T>` or another collection.
+
+### Changed
+
+- **`--externals` attributes more Java calls**, since the type of a chained or
+  nested receiver is now known, and names them by type and method
+  (`Optional.isPresent`), not by the receiver's text.
+
+### Performance
+
+PERFORMANCE_TBD
+
+### Compatibility
+
+- Default graphs change in JavaScript and TypeScript, and slightly in Scala,
+  Groovy, Java and Dart (`medium` edges to unrelated overrides go). Edges that
+  go were `medium`. No callable is added or removed.
+- `--dead-code` lists fewer JS/TS findings (accessors in use). A function that
+  only a wrong by-name edge kept alive is now listed.
+- The default graph of Java trees changes: `medium` fans become one `high` edge
+  or go away, and calls that had no edge gain one. Node ids do not change.
+  `--dead-code` reports fewer methods in total, and some new ones: overloads
+  and overrides that only a wrong edge by name had kept.
+- The default graph of Go and C# trees changes: more `high` edges, and fewer
+  `medium` ones guessed by name. A C# call on an interface-typed value now
+  goes to the interface's method and not to every implementation;
+  `--dynamic-dispatch` links the two.
+- `--dead-code` on a Go tree moves many `medium` findings to `low`
+  (`--dead-code-confidence low` shows them).
+
 ## [0.23.1] - 2026-12-28
 
 Bug fixes for Assembly, Kivy, QL and the interface languages, and for C, C++ and

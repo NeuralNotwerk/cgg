@@ -5,23 +5,24 @@ Each bullet says only what is left; finished items are deleted, and their
 record is `CHANGELOG.md` and the git history. When an item ships, delete
 its bullet here and describe it in `CHANGELOG.md`.
 
-The last round (0.23.1, 2026-12-28, `integrate/0231`) worked through Assembly,
-Kivy, QL, the interface languages and leftovers in C, C++ and Objective-C++;
-the ones before it took Verilog, HCL, Lean and members that hold functions
-(0.23.0), C and C++ calls into another library, foreign functions and fields
-that hold functions (0.22.13), Fortran, VHDL and Apex (0.22.12), CMake, Nix
-and Starlark (0.22.11), Clojure, Zig and Solidity (0.22.10), Perl, R and Julia
-(0.22.9), Haskell, F# and OCaml (0.22.8), Elixir, Lua and Erlang (0.22.7),
-Bash, SQL and Groovy (0.22.6), Ruby, Objective-C and PowerShell (0.22.5),
-Swift, Dart and Scala (0.22.4), Kotlin, Rust and PHP (0.22.3), C#, Go, C and
-C++ (0.22.2) and Python, JavaScript/TypeScript and Java (0.22.1). They closed
-most, narrowed the rest to what is written below, and added the gaps they
-found on the way. 0.22.0 did the same for every item then listed as P0 or P1.
-Bullets none of them touched rest on the audit of 2026-12-21 against 0.20.2
-(`330d1204`): code at HEAD plus a pinning test or a fixture run for each. "The
-P0 round" in a bullet means the one released in 0.21.0. Within each section
-the older bullets come first, most impactful first; the additions of the 0.22
-rounds follow them.
+The last round (0.23.2, 2026-12-28, `integrate/0232`) worked through
+JavaScript/TypeScript, Java, Go and C#; the ones before it took Assembly,
+Kivy, QL, the interface languages and leftovers in C, C++ and Objective-C++
+(0.23.1), Verilog, HCL, Lean and members that hold functions (0.23.0), C and
+C++ calls into another library, foreign functions and fields that hold
+functions (0.22.13), Fortran, VHDL and Apex (0.22.12), CMake, Nix and Starlark
+(0.22.11), Clojure, Zig and Solidity (0.22.10), Perl, R and Julia (0.22.9),
+Haskell, F# and OCaml (0.22.8), Elixir, Lua and Erlang (0.22.7), Bash, SQL and
+Groovy (0.22.6), Ruby, Objective-C and PowerShell (0.22.5), Swift, Dart and
+Scala (0.22.4), Kotlin, Rust and PHP (0.22.3), C#, Go, C and C++ (0.22.2) and
+Python, JavaScript/TypeScript and Java (0.22.1). They closed most, narrowed
+the rest to what is written below, and added the gaps they found on the way.
+0.22.0 did the same for every item then listed as P0 or P1. Bullets none of
+them touched rest on the audit of 2026-12-21 against 0.20.2 (`330d1204`): code
+at HEAD plus a pinning test or a fixture run for each. "The P0 round" in a
+bullet means the one released in 0.21.0. Within each section the older bullets
+come first, most impactful first; the additions of the 0.22 rounds follow
+them.
 
 Versioning: a new grammar, parse mechanism or language is a minor release
 (`0.x.0`); a fix to an existing parser or resolver is a patch.
@@ -80,7 +81,8 @@ output, P1 or P2. New framework rows, new readers and other features wait.
 | 0.22.13 | C and C++ calls into another library, foreign functions and symbols looked up by name, fields that hold functions in C#, Dart, Swift and Groovy, two missing notes (done) |
 | 0.23.0 | Verilog, HCL, Lean; members that hold functions in C++ and Scala; a C prototype bound to another file's `static` function (done) |
 | 0.23.1 | Assembly and Kivy; QL; the interface languages (Smithy, Protobuf, GraphQL, OpenAPI, AsyncAPI); C, C++ and Objective-C++ leftovers (done) |
-| next | T1 and T2 leftovers of P1: JavaScript/TypeScript, Java, Go, C# |
+| 0.23.2 | JavaScript/TypeScript, Java, Go, C# (done) |
+| next | Overrides of library methods and anonymous objects that read dead, every language; Dart, Groovy and Swift; values of outside types in Python, Swift, Scala and Groovy; elements of typed JS/TS collections |
 | later | Verilog, Lean and Assembly leftovers; the other T3 and T4 languages, two or three at a time |
 
 A shared-code fix that also corrects another language ships with it. An
@@ -95,11 +97,7 @@ found; what is left of the C++ construction item is P1.
 
 #### Core resolution, T1 and T2
 
-- JS/TS: A JS/TS base written as a mixin call is not read; A bare JavaScript
-  call to a name never imported binds at `medium`
-- Java: Untyped Java lambda parameters
-- Go: Go values of a type parameter are untyped
-- C#: C# element reads have no edge
+- JS/TS: Elements of a typed JS/TS collection are untyped
 - C++: C++ method results have no type; C++ constructions still without an
   edge; a base named through a typedef is not searched for a bare call (a
   wrong `high`)
@@ -111,8 +109,8 @@ found; what is left of the C++ construction item is P1.
 
 #### Frameworks and test runners: false dead code and missing entries
 
-- Go: Go methods called through a dependency's interface read dead
-- JS/TS: JS/TS getters read `medium` dead though read
+- All: A method marked as an override of a library's method reads dead;
+  Members of an anonymous object of a tree interface read dead
 - PHP: Rule rows (PHP), rest; PHP overrides of a library's method read dead
 - Swift: Swift raw identifiers
 
@@ -369,6 +367,26 @@ first touch.
   Fiddle and JNA have no edge at all; for the loaded-library ones,
   `foreign_symbols::WORDS` plus a fixture for each may be enough, since
   `externals::library_handles` already traces them.
+- **A method marked as an override of a library's method reads dead.** Java
+  `@Override public I execute()` in a class or `new Retryable<>() {…}` body
+  whose base is outside the tree is a `medium` finding unless
+  `OUTSIDE_CONTRACTS` lists the base. The marker proves an outside type
+  declares the method when no ancestor in the tree does: withhold it, or
+  lower it to `low`. Hundreds of findings in app-thingsboard-concurrent (922
+  of 2,818 carry `@Override`), app-jabref-javafx and app-files-roslyn.
+  Applies to C#, Kotlin, Swift, Scala, Dart and TypeScript `override` too.
+- **Members of an anonymous object of a tree interface read dead** in Kotlin
+  (`run(object : Job { override fun go() {…} })` at the top level, and an
+  enum constant's body), Groovy, Scala, PHP and TypeScript: `--dead-code`
+  lists `go` and what it calls, because no edge joins `Job.go` to it. Java is
+  right.
+- **A file with thousands of same-named overloads or static imports is
+  quadratic to link** in the intra-file and cross-file phases, as it was in
+  0.23.1: 20,000 `import static` lines take 8 s, 5,000 locals declared after
+  their use 5 GB. Only generated files.
+- **A Go field read as an argument is a hand-off under `--externals`.**
+  `strings.ToLower(f.Value)` beside `func Value(s string) string` lists that
+  function as handed to `strings`; `f` is a variable.
 
 ### `cgg::analyze` as a library: externals gaps (2026-12-14, against `f884076b`)
 
@@ -848,19 +866,16 @@ Left for later releases:
   Encore, Moleculer, Vercel/Netlify/SST handler files.
 - **BeeAI, Ax, xmcp, Raycast AI tools.** Add rows; xmcp and Raycast need the
   path matcher for `src/tools/*.ts`; add each to `CHANNEL_SERVERS` mcp.
-- **JS object members read through `await import()` or a computed key.**
-  `(await import('./m')).api.load()` and `m.api['load']()` have no edge. A
-  key that a later spread may overwrite stays `medium`.
+- **JS object members a later spread may overwrite stay `medium`**, and a
+  module read through `import('./m').then((m) => m.top())` is linked by name
+  only (every `top` of the tree, `medium`).
 - **Function values nested in the module's own export are no callables.**
   In `module.exports = { api: { save: () => {…} } }`, `save` gets no node,
   because the same shape holds a framework's options (`methods`,
   `computed`). Shorthand methods there are callables and are found by path.
-- **A call through a namespace alias in its own file has no edge.** With
-  `export const toMarkdown = Parser.to;`, `toMarkdown()` in the same file is
-  unlinked; importers are linked, and `Parser.to` is live.
-- **The later values of a reassigned JS/TS name get no edge.** With
-  `let f = api.load; f = stub; f()`, only `api.load` is linked (at `medium`),
-  not `stub`; the same holds for `api.load = stub; api.load()`.
+- **A JS/TS object member assigned again gets no edge to the new value.**
+  After `api.load = stub`, `api.load()` never reaches `stub`. A reassigned
+  plain name is linked to each value.
 - **JS/TS registrations with an unread route on an oddly named router** are not
   entered, though the router's framework is known: `book.get(PATH, h)` of
   `const book = new Hono()`. Letting a known owner stand in for the route (as
@@ -874,56 +889,62 @@ Left for later releases:
   … } }`, Scala `object Api { val save = () => … }`, Swift `enum Api { static
   let save = { … } }` and a Go struct literal's `Save: func() {…}`: no node, no
   edge from `Api.save()`, and the calls in the body have no caller.
-- **A field a JavaScript constructor function builds is untyped.**
-  `function E() { this.a = new A() }` with
-  `E.prototype.go = function () { this.a.run() }` leaves `this.a.run()` a
-  `medium` fan-out (classes are typed). So does a field built from a class
-  whose methods other files write onto its prototype, or from a bundler's
-  `x.default`: those keep the by-name reading.
-- **`self_call_doubts` reads derived classes by bare name** outside PHP, so an
-  override in an unrelated class with a same-named base can lower a `high`
-  edge and add a wrong `medium` one. Not measured.
+- **Some fields of JavaScript constructor functions stay untyped.** A field
+  built from a class that is itself a constructor function whose methods
+  other files write onto its prototype, or from a bundler's `x.default`,
+  keeps the by-name reading, as do functions added with
+  `Object.assign(E.prototype, {…})`.
 - **A value of an outside type binds an in-tree method by name in other
   languages.** `n.parent().zorp()` with `n` an imported `Node` gets a `medium`
-  edge to the tree's only `zorp`, chained or through a local, in Java,
-  TypeScript, C#, Kotlin, Swift and Python (Go is right). Fixed for Rust in
-  0.22.3. Fixture (Java): `import org.ext.Node; class A { void d(Node n) {
-  n.parent().zorp(); } }` beside `class Using { public int zorp() { return 1;
-  } }`.
-- **JS/TS getters read `medium` dead though read.** A class `get size()`
-  whose only use is `box.size` is reported unreferenced; C# withholds the
-  like by property name since 0.22.2 (`deadcode/properties.rs`). Fixture:
-  `class Box { get size() { return 1 } }` and `console.log(new Box().size)`.
-- **A JS/TS base written as a mixin call is not read.**
-  `class App extends BootMixin(RestApplication)` has no known base, so
-  `app.stop()` has no edge (js-loopback: 3 true `medium` edges, found
-  earlier only through another example's class of the same name, are gone).
-- **A JS/TS default import of a base through a package or path alias stays
-  unknown** (anything but a relative, `/`, `@/` or `~/` path), so the edges
-  through it are `medium`.
+  edge to the tree's only `zorp` in TypeScript, Swift, Python, Scala and
+  Groovy (Go, Rust, Kotlin, Java and C# are right). Fixture (Python): `from
+  ext import Node` and `def d(n: Node): n.parent().zorp()` beside `class
+  Using: def zorp(self): return 1`. Each needs its own typing of call
+  results.
+- **A JS/TS default import of a base through a package or a `tsconfig` path
+  alias stays unknown** (anything but a relative, `/`, `@/`, `~/` or `#`
+  path), so the edges through it are `medium`. Fixture: `paths`
+  `{"@app/*": ["src/*"]}`, `import Base from '@app/base'`.
 - **Vuex names the module path does not reach.** `mapActions` and
   `mapMutations`, `store.registerModule`, computed mutation names
   (`[SET](state) {}`), a store given `import * as actions`, and arrow actions
   written inside `export default { actions: {…} }` (no callables) make no
   edge.
-- **A JavaScript callback stored by the constructor has no edge.**
-  `this.check()` after `new Runner(doCheck)` reaches nothing; Python resolves
-  the same shape.
-- **A bare JavaScript call to a name never imported binds at `medium`** in a
-  file that has some import. Python's no longer does.
+- **A callback stored by a JavaScript constructor function has no edge.**
+  `function R(cb) { this.cb = cb; }`, `R.prototype.go = function () {
+  this.cb(); }` and `new R(done)`: nothing reaches `done`. Classes are
+  linked.
 - **Unused Vue component members read as live.** `.vue` templates are not
   parsed, so `vue-options` roots every `methods`/`computed`/`watch` member
   (`debounce` in app-edrys-oak has no caller). Needs `.vue` parsing to tell
   them apart.
+- **Elements of a typed JS/TS collection are untyped.** With `xs: A[]` and
+  `m: Map<string, A>`, `for (const x of xs) x.run()`, `xs[0].run()` and
+  `m.get('k')!.run()` fan out to every `run` at `medium`.
+- **`this.b()` in a static JS/TS method reaches the instance `b` too.**
+  `class S { static b() {} b() {} static t() { this.b(); } }` gives two
+  `medium` edges.
+- **Methods of a JS/TS class expression are not reached by construction.**
+  `const C = class { go() {} }; new C().go()` has no edge.
+- **A JS/TS type parameter's bound is not read.** In
+  `class H<T extends A> { constructor(private t: T) {} go() { this.t.run(); } }`
+  `this.t.run()` has no edge.
+- **A bare JS/TS call to a name only another scope binds keeps its by-name
+  edge.** With `export function param(ghost) {…}` in the file, `ghost()` in
+  another function still reaches a `ghost` of any file at `medium`: the names a
+  file binds are collected per file, not per scope (`js_scope.rs`). Reading them
+  by scope needs hoisting, blocks and `catch` as well.
+- **`this` calls in a class with thousands of subclasses are slow, in every
+  language.** `self_call_doubts` walks the derived classes again for each call
+  site. 20,000 `this.m()` calls in a class with 5,000 subclasses take 22 to 30 s
+  in 0.23.1, and over 60 s when each subclass overrides the one method. One list
+  per class and method, as `calls_left_below` keeps, would do.
 
 ### Java
 
 - **`guice`, `dagger`, `jackson`, Gradle rows.** Guice
   `configure`/`configureServlets`, dagger `AssistedInject`, jackson `JsonKey`
   and serializers, Gradle `@Option`/`@OptionValues`, `WorkAction`/`ValueSource`.
-- **Untyped Java lambda parameters.** `values.stream().filter(f -> f.name())`
-  types no `f`, so its calls are unresolved (jabref `AMSField.getName`,
-  spring-batch `Foo.getFirst`). Needs the stream element's type.
 - **Detect-only JVM rules.** Give rows to spring-integration, camel
   (`RouteBuilder.configure`), dropwizard, vaadin, kafka-streams, vertx
   (`AbstractVerticle` `start`/`stop`) and struts (Java, Kotlin).
@@ -961,16 +982,24 @@ Left for later releases:
 - **More Java agent SDKs.** Rows for Semantic Kernel Java
   `@DefineKernelFunction`, Spring AI `@AgentCoreInvocation`, A2A Java
   `AgentExecutor`, Solon AI `@ToolMapping`, Agents-Flex and Tools4AI `@ToolDef`.
-- **A Java `Map.Entry` parameter binds an in-tree class `Entry`**, at
-  `medium`: `void a(Map.Entry<K, V> e) { e.value(); }` with a class `e.Entry`.
-  Groovy now places a nested name by its head (`BaseLinks::place`).
-- **Java chained results are not typed**: `Svc.of().run()`, `u.fld.run()` and
-  `this.make().run()` end with no edge when another class has a `run`.
-- **Java calls on a chain, an array or a collection element fan out by name.**
-  `arr[0].fin()`, `els.get(0).fin()`, `m.get("x").fin()` and
-  `mk().w().o().fin()` reach every `fin` at `medium`, and `(q ? m : n).fin()`
-  gives no edge, though the declared types settle all of them. `apex_types` is
-  a model.
+- **Bare Java calls, and calls on `this`, `super` and `new T()`, pick overloads
+  by argument count only.** `at(1)` beside `at(int)` and `at(String)` gives both
+  at `medium`; `x.at(1)` picks one (`java_types/overload.rs`). Let
+  `Eval::needs` take these receivers too, and measure.
+- **Java `Box<?>` and raw `Box` ignore the parameter's bound.** With `class
+  Box<T extends A>`, `box.get().fin()` fans out to every `fin`; the bound says
+  `A`.
+- **Java: a `medium` guess on a field of an outside type the tree implements
+  goes to every method of the name**, not only the implementers'
+  (`World::implemented`).
+- **Java multi-catch parameters are untyped.** `catch (IOException |
+  RuntimeException e)` leaves `log(e, "x")` at `medium` over `log(String, …)`
+  and `log(Throwable, …)`.
+- **Java calls on what a Kotlin, Scala or Groovy method returns go by name.**
+  `s.mk().go()`, `s.getItem().go()` and `els.get(0).go()`, with `KSvc` and
+  `KItem` written in Kotlin and a Java class `Decoy` that also has a `go`,
+  reach `Decoy.go` at `medium` and not `KItem.go`. The same holds for Scala
+  and Groovy classes; a direct call (`s.run()`) is right.
 
 ### Kotlin
 
@@ -1082,12 +1111,11 @@ Left for later releases:
   `cs_types::Type`, in every written type that loses its `<…>` (fields,
   constructions, `out`/`foreach` types) and in the qualified names.
   `FileFacts::generic_types` already says which types have parameters.
-- **C# element reads have no edge.** `Foo[] xs; xs[0].Run()` reaches nothing.
-  Not a regression of the array fix.
-- **A C# generic call beside a delegate field of its name.** `Gen<int>()` with
-  a field `Action<int> Gen` means the outer method `Gen<T>`, and gets no edge:
-  a `RefRecord` does not say that type arguments were written. No corpus file
-  does this.
+- **C# receivers still untyped.** A lambda typed by the delegate it is
+  assigned to (`Action<Foo> h = x => x.Run(); act = x => x.Run();`) or by a
+  constructor's parameter; overloads told apart by argument type
+  (`G(1)` / `G("a")` returning two types); `Enumerable.Range(…).Select(i =>
+  foos[i])`; an extension method of an enum is `medium`.
 
 ### Go
 
@@ -1118,17 +1146,15 @@ Left for later releases:
   telebot, Dapr, Cadence.
 - **Small Go tool APIs.** Add rows for anthropic-sdk-go toolrunner,
   trpc-agent-go, mcp-golang, go-mcp, openai-agents-go and langgraphgo.
-- **Go values of a type parameter are untyped.** With
-  `type cache[T any] struct{ v []T }` and `func (c *cache[T]) get() T`,
-  `func f(c *cache[*Item]) { c.get().Ping() }` still fans out by name:
-  `go_fields` leaves a type parameter unknown and does not substitute the
-  type arguments (`GoType::Inst` drops them).
-- **Go methods called through a dependency's interface read dead.** With
-  `svc.Run(&program{})`, `program.Start` has no caller cgg can see, and
-  what only it reaches is a `medium` dead finding (nsq
-  `apps/nsqlookupd/main.go`; crossplane's kong `Run` methods; `String`,
-  `Write` and `Fd` for the standard library's interfaces). Until 0.22.2 a
-  call of the same name on an untyped receiver often hid this.
+- **Go generics, what is left.** No edge or a guess by name for: a constraint
+  that is a map or slice (`func Keys[M ~map[K]V, K comparable, V any](m M) []V`,
+  then `Keys(m)[0].Run()`), a range over a plain
+  `func(yield func(*Item) bool)`, `sync.OnceValue(f)()`, a conversion to a
+  type parameter (`T(x).M()`), a method on a typed constant.
+- **What a dependency calls is judged by name only.** A method `Write` counts
+  as `io.Writer`'s for a value given to `fmt.Sprintf` whatever its signature
+  (thrift's `Write(oprot)` in app-cozestudio-eino), so some truly dead
+  generated methods are `low`.
 
 ### Rust
 
