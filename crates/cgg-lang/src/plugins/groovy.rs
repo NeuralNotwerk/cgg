@@ -440,11 +440,14 @@ impl<'a> GroovyWalker<'a> {
                 }
                 // A `class_body` met inside a construction is an anonymous
                 // class's; a type declaration's has its own scope.
-                if node.kind() == "closure"
-                    || node
-                        .parent()
-                        .is_some_and(|p| p.kind() == "object_creation_expression")
-                {
+                let created = node
+                    .parent()
+                    .filter(|p| p.kind() == "object_creation_expression");
+                if let Some(ty) = created.and_then(|p| p.child_by_field_name("type")) {
+                    let base = self.text(ty).to_string();
+                    super::record_anonymous_body(self.facts, node, vec![base]);
+                }
+                if node.kind() == "closure" || created.is_some() {
                     let outer = std::mem::replace(&mut self.in_closure, true);
                     self.walk_children(node);
                     self.in_closure = outer;

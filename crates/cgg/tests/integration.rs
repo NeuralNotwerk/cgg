@@ -152,6 +152,7 @@ pub mod native_misc;
 pub mod nix_sets;
 pub mod objc_messages;
 pub mod ocaml_calls;
+pub mod outside_overrides;
 pub mod perl_calls;
 pub mod php_dispatch;
 pub mod php_scope;

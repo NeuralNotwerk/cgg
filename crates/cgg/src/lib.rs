@@ -3821,6 +3821,9 @@ fn add_dispatch_fanout(graph: &mut Graph, all_facts: &[FileFacts], dead_mode: bo
     for e in cgg_resolve::dispatch::inheritance_fanout(graph, all_facts) {
         graph.add_edge(e);
     }
+    for e in cgg_resolve::deadcode::sibling_override_edges(graph, all_facts) {
+        graph.add_edge(e);
+    }
     for e in cgg_resolve::verilog::override_fanout(graph, all_facts) {
         graph.add_edge(e);
     }

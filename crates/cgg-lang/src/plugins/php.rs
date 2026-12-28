@@ -251,6 +251,13 @@ impl<'a> PhpWalker<'a> {
                 self.class_attrs.pop();
                 return;
             }
+            // `new class extends Base implements Job { … }`.
+            "anonymous_class" => {
+                if let Some(body) = node.child_by_field_name("body") {
+                    let bases = super::attrs::base_types(node, self.source);
+                    super::record_anonymous_body(self.facts, body, bases);
+                }
+            }
             "function_definition" => {
                 let name = node
                     .child_by_field_name("name")

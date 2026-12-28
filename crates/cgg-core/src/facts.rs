@@ -1955,6 +1955,11 @@ pub struct FileFacts {
     /// make ()` in a module). Recorded on a `--dead-code` run only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub run_at_load: Vec<u32>,
+    /// The bodies of types without a name ([`AnonymousBody`]). Kotlin,
+    /// Scala, Groovy, PHP, JavaScript and TypeScript; a Java member's
+    /// `base_types` say it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub anonymous_bodies: Vec<AnonymousBody>,
     /// OCaml: what an `.mli` file declares.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocaml_interface: Option<OcamlInterface>,
@@ -2954,6 +2959,20 @@ pub struct UnifiedDecl {
     /// ([`DefRecord::preproc_exclusive`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub macro_alternative: bool,
+}
+
+/// The body of a type without a name that says what it implements: Kotlin
+/// `object : Job { … }` and an enum entry's body, Scala and Groovy
+/// `new Job { … }`, PHP `new class implements Job { … }`, a JS/TS class
+/// expression, a TypeScript object literal written as a `Job`. Its members'
+/// qualified names are those of the code around it, whose bases these are
+/// not.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnonymousBody {
+    /// Its supertypes as written.
+    pub bases: Vec<String>,
+    /// The start bytes of its members' definitions, ascending.
+    pub members: Vec<u32>,
 }
 
 /// A class declaration and the bases it names, recorded for every
@@ -4025,6 +4044,7 @@ impl FileFacts {
             ocaml_fills: Vec::new(),
             ocaml_reads: Vec::new(),
             run_at_load: Vec::new(),
+            anonymous_bodies: Vec::new(),
             ocaml_interface: None,
             ocaml_unit: None,
             ruby: None,

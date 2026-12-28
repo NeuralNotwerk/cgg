@@ -63,7 +63,7 @@ use cgg_core::deadcode::{
     DeadRegion, Evidence, FindingCategory, LanguageCapabilityReport, LanguageClass,
     LivenessProof, ProofHop, RegionRole, SuppressedCategory, SuppressionReason,
 };
-use cgg_core::graph::{CallableKind, CallableNode, Confidence, Graph, Via};
+use cgg_core::graph::{CallEdge, CallableKind, CallableNode, Confidence, Graph, Via};
 use cgg_core::ids::CallableId;
 use cgg_core::{FileFacts, Vis};
 
@@ -193,6 +193,26 @@ fn held_by_dependency(
         .go
         .as_ref()
         .map_or_else(Default::default, |sets| sets.held(graph, held))
+}
+
+/// The callables something outside the tree may call, through a value it
+/// has (`held`) or its own declaration (`overriding`): those of production
+/// code, then those of tests, which prove only that a test uses what they
+/// call.
+fn held_seeds(
+    graph: &Graph,
+    held: &std::collections::HashMap<CallableId, String>,
+    overriding: &std::collections::HashMap<CallableId, String>,
+) -> (Vec<u32>, Vec<u32>) {
+    let (mut production, mut tests) = (Vec::new(), Vec::new());
+    for (i, (id, c)) in graph.callables.iter().enumerate() {
+        if held.contains_key(id) || overriding.contains_key(id) && c.test_role.is_none() {
+            production.push(i as u32);
+        } else if overriding.contains_key(id) {
+            tests.push(i as u32);
+        }
+    }
+    (production, tests)
 }
 
 /// Callee -> how many of its call sites lie in unreachable code (edges
@@ -599,6 +619,141 @@ fn override_marker_text(a: &str) -> &str {
     a.strip_prefix('\\').unwrap_or(a)
 }
 
+/// The languages in which a member marked as an override
+/// ([`OVERRIDE_MARKERS`]) is one of a declaration above its class, and whose
+/// classes' bases are read ([`Contracts::outside_declarer`]). Not C++, whose
+/// bases the hierarchy does not hold.
+const MARKS_OVERRIDES: &[&str] = &[
+    "java",
+    "kotlin",
+    "scala",
+    "groovy",
+    "csharp",
+    "swift",
+    "dart",
+    "typescript",
+    "php",
+];
+
+/// The languages whose classes extend each other's, `lang` among them.
+fn sibling_languages(lang: &str) -> &'static [&'static str] {
+    match lang {
+        "java" | "kotlin" | "scala" | "groovy" => &["java", "kotlin", "scala", "groovy"],
+        "typescript" | "javascript" => &["typescript", "javascript"],
+        "swift" | "objc" => &["swift", "objc"],
+        "csharp" | "fsharp" => &["csharp", "fsharp"],
+        _ => &[],
+    }
+}
+
+fn is_marked_override(nd: &CallableNode) -> bool {
+    nd.attributes
+        .iter()
+        .any(|a| OVERRIDE_MARKERS.contains(&override_marker_text(a)))
+}
+
+/// Declaration -> override edges between languages whose classes extend each
+/// other's ([`sibling_languages`]): a Kotlin class overriding a Java one's
+/// method. `dispatch::inheritance_fanout` links those of one language. Empty,
+/// at no cost, unless the tree marks overrides in a language and declares
+/// methods in a sibling of it.
+pub fn sibling_override_edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
+    let langs: std::collections::HashSet<&str> =
+        facts.iter().map(|f| f.language.as_str()).collect();
+    let mixed = |c: &&CallableNode| {
+        let lang = c.language.as_str();
+        MARKS_OVERRIDES.contains(&lang)
+            && sibling_languages(lang)
+                .iter()
+                .any(|s| *s != lang && langs.contains(s))
+            && is_marked_override(c)
+    };
+    let reached: std::collections::HashSet<CallableId> = graph
+        .edges
+        .iter()
+        .filter(|e| e.via == Via::Dynamic)
+        .map(|e| e.dst)
+        .collect();
+    let marked: Vec<&CallableNode> = graph
+        .callables
+        .values()
+        .filter(mixed)
+        .filter(|c| !reached.contains(&c.id))
+        .collect();
+    if marked.is_empty() {
+        return Vec::new();
+    }
+    let contracts = Contracts::build(graph, facts);
+    let imports: std::collections::HashMap<_, Vec<&str>> = facts
+        .iter()
+        .map(|f| (f.file, f.imports.iter().map(|i| i.path.as_str()).collect()))
+        .collect();
+    let mut edges = Vec::new();
+    for c in marked {
+        let imports = imports.get(&c.file).map_or(&[][..], Vec::as_slice);
+        for decl in contracts.declared_by_sibling(c, imports) {
+            let at = &graph.callables[&decl];
+            edges.push(CallEdge {
+                src: decl,
+                dst: c.id,
+                site_line: at.start_line,
+                site_byte: at.start_byte,
+                confidence: Confidence::Low,
+                via: Via::Dynamic,
+                resolver: cgg_core::ResolverId::new("dispatch:inheritance"),
+                weight: 1,
+                uncertain: None,
+            });
+        }
+    }
+    edges
+}
+
+/// The members a type outside the tree declares and may call, by the
+/// language's own marker, with that type (see
+/// [`Contracts::outside_declarer`]).
+fn overrides_from_outside(
+    graph: &Graph,
+    facts: &[FileFacts],
+    contracts: &Contracts<'_>,
+) -> std::collections::HashMap<CallableId, String> {
+    let marked: Vec<&CallableNode> = graph
+        .callables
+        .values()
+        .filter(|c| MARKS_OVERRIDES.contains(&c.language.as_str()))
+        .filter(|c| is_marked_override(c))
+        .collect();
+    if marked.is_empty() {
+        return Default::default();
+    }
+    let reached = graph
+        .edges
+        .iter()
+        .filter(|e| e.via == Via::Dynamic)
+        .map(|e| e.dst)
+        .collect();
+    let values = facts
+        .iter()
+        .flat_map(|f| f.member_scopes.iter().map(move |s| (f, s)))
+        .flat_map(|(f, s)| {
+            let owner = crate::dispatch::type_stem(&s.owner);
+            s.values
+                .iter()
+                .map(move |v| (f.language.as_str(), owner, v.name.as_str()))
+        })
+        .collect();
+    let variants = def_variants(facts);
+    marked
+        .into_iter()
+        .filter_map(|c| {
+            let variant = variants.get(&(c.file, c.start_byte));
+            contracts
+                .outside_declarer(c, variant, &reached, &values)
+                .map(|base| (c.id, base))
+        })
+        .collect()
+}
+
 /// The class hierarchy as dead-code needs it: what a member overrides,
 /// what overrides it, and whether a contract it implements lies outside
 /// the analyzed tree. Built once from the facts; every list it iterates
@@ -722,11 +877,9 @@ impl<'a> Contracts<'a> {
                 contract: "partial".to_string(),
             });
         }
-        let owner = owner_stem(&nd.qualified_name)?;
-        let marked = nd
-            .attributes
-            .iter()
-            .any(|a| OVERRIDE_MARKERS.contains(&override_marker_text(a)));
+        let marked = is_marked_override(nd);
+        let owner = owner_stem(&nd.qualified_name)
+            .or_else(|| self.unnamed_bases(nd).map(|_| ""))?;
         // Python marks nothing: any method of a class deriving from an
         // outside base may be the hook that base calls. A name-mangled
         // `__m` cannot be: the base would have to spell this class's name.
@@ -737,22 +890,12 @@ impl<'a> Contracts<'a> {
         if !marked && !python {
             return None;
         }
-        let ancestors = self.hierarchy.ancestors(lang, owner);
-        if ancestors
-            .iter()
-            .any(|a| self.declares_member(lang, a, name))
-        {
+        let (inside, outside) = self.chain_above(nd);
+        if inside.iter().any(|(l, a)| self.declares_member(l, a, name)) {
             // The contract is in the tree: the dispatch fan-out from its
             // declaration is what reaches this override.
             return None;
         }
-        let outside = ancestors
-            .iter()
-            .find(|a| !self.hierarchy.declares(lang, a))
-            .map(|a| {
-                a.trim_start_matches(crate::class_scope::OUTSIDE_BASE)
-                    .to_string()
-            });
         match outside {
             Some(a) => Some(Evidence::ImplementsExternalContract { contract: a }),
             // A marker with no outside ancestor in view: the base it
@@ -763,6 +906,161 @@ impl<'a> Contracts<'a> {
             }),
             None => None,
         }
+    }
+
+    /// The bases of the anonymous class body `nd` is a member of.
+    fn unnamed_bases(&self, nd: &CallableNode) -> Option<&[String]> {
+        self.hierarchy.unnamed_bases(nd.file, nd.start_byte)
+    }
+
+    /// The types above the one `nd` is a member of, nearest first.
+    fn ancestors_of(&self, nd: &CallableNode) -> Vec<String> {
+        let lang = nd.language.as_str();
+        match (self.unnamed_bases(nd), owner_stem(&nd.qualified_name)) {
+            (Some(bases), _) => {
+                let mut out: Vec<String> = Vec::new();
+                for b in bases {
+                    out.push(b.clone());
+                    out.extend(self.hierarchy.ancestors(lang, b).iter().cloned());
+                }
+                out
+            }
+            (None, Some(owner)) => self.hierarchy.ancestors(lang, owner).to_vec(),
+            (None, None) => Vec::new(),
+        }
+    }
+
+    /// The classes of the tree above the one `nd` is a member of, with the
+    /// language each is declared in, and the nearest type outside the tree.
+    /// A name the language's own classes do not settle may be the class a
+    /// sibling language declares ([`sibling_languages`]).
+    fn chain_above(&self, nd: &CallableNode) -> (Vec<(&'a str, String)>, Option<String>) {
+        let lang = self.graph.callables[&nd.id].language.as_str();
+        let mut seen: std::collections::HashSet<(&str, String)> = Default::default();
+        let mut open: Vec<(&'a str, String)> = self
+            .ancestors_of(nd)
+            .into_iter()
+            .map(|a| (lang, a))
+            .collect();
+        let mut inside = Vec::new();
+        let mut outside = None;
+        let mut i = 0;
+        while i < open.len() {
+            let (l, a) = open[i].clone();
+            i += 1;
+            if !seen.insert((l, a.clone())) {
+                continue;
+            }
+            // A marked name is none of the language's own classes.
+            let marked = a.strip_prefix(crate::class_scope::OUTSIDE_BASE);
+            let own = marked.is_none() && self.hierarchy.declares(l, &a);
+            let a = marked.map(str::to_string).unwrap_or(a);
+            if own {
+                inside.push((l, a));
+                continue;
+            }
+            let kin = sibling_languages(l)
+                .iter()
+                .find(|s| **s != l && self.hierarchy.declares(s, &a));
+            match kin {
+                Some(s) => {
+                    let above = self.hierarchy.ancestors(s, &a);
+                    open.push((s, a));
+                    open.extend(above.iter().map(|x| (*s, x.clone())));
+                }
+                None => {
+                    outside.get_or_insert(a);
+                }
+            }
+        }
+        (inside, outside)
+    }
+
+    /// The declarations of a sibling language's classes above `nd`'s that
+    /// `nd`, marked as an override, implements. Of same-named classes, those
+    /// one of `imports`, the paths `nd`'s file imports, names.
+    fn declared_by_sibling(
+        &self,
+        nd: &CallableNode,
+        imports: &[&str],
+    ) -> Vec<CallableId> {
+        let lang = nd.language.as_str();
+        let name = nd.simple_name.as_str();
+        for (l, a) in self.chain_above(nd).0 {
+            let Some(ids) = self.members.get(&(l, a.as_str(), name)) else {
+                continue;
+            };
+            // The nearest declaration is the one the member overrides.
+            if l == lang {
+                return Vec::new();
+            }
+            let owner = |id: &CallableId| {
+                let qn = self.graph.callables[id].qualified_name.as_str();
+                crate::names::split_last_segment(qn).map_or("", |(o, _)| o)
+            };
+            let first = owner(&ids[0]);
+            if ids.iter().all(|i| owner(i) == first) {
+                return ids.clone();
+            }
+            let named = |i: &&CallableId| imports.contains(&owner(i));
+            return ids.iter().filter(named).copied().collect();
+        }
+        Vec::new()
+    }
+
+    /// The type outside the tree whose member `nd` overrides, when `nd` is
+    /// marked as an override and nothing of the tree above it declares the
+    /// member. `reached`: the members an override fan-out edge enters, each
+    /// of which overrides a callable of the tree. `values`: the fields and
+    /// properties the tree's types declare, which are no callables but may
+    /// be overridden by one.
+    fn outside_declarer(
+        &self,
+        nd: &CallableNode,
+        variant: Option<&cgg_core::DefVariant>,
+        reached: &std::collections::HashSet<CallableId>,
+        values: &std::collections::HashSet<(&str, &str, &str)>,
+    ) -> Option<String> {
+        let lang = nd.language.as_str();
+        if !MARKS_OVERRIDES.contains(&lang)
+            || nd.synthetic
+            || reached.contains(&nd.id)
+            || !is_marked_override(nd)
+        {
+            return None;
+        }
+        let name = nd.simple_name.as_str();
+        // A C# accessor is named for its keyword, and a TypeScript one, or a
+        // function held in a field, may override a field: neither says that
+        // the tree's types do not declare it.
+        let sig = nd.signature_hint.as_str();
+        let held_in_field = sig
+            .find('=')
+            .is_some_and(|e| sig.find('(').is_none_or(|p| e < p));
+        let unnamed_member = matches!(lang, "typescript" | "csharp")
+            && variant == Some(&cgg_core::DefVariant::Property)
+            || lang == "typescript" && held_in_field;
+        let accessor = ["get", "set", "is"].iter().any(|p| name.starts_with(p));
+        let property = accessor.then(|| bean_property(nd)).flatten();
+        let (inside, outside) = self.chain_above(nd);
+        for (l, a) in inside {
+            if unnamed_member
+                || self.declares_member(l, &a, name) && l != lang
+                || values.contains(&(l, a.as_str(), name))
+                // The accessors of a Kotlin property, or of a Groovy one,
+                // which share the property's span.
+                || accessor
+                    && (l == "kotlin" && lang != "kotlin"
+                        || l == "groovy"
+                            && (self.declares_member(l, &a, name)
+                                || property.as_deref().is_some_and(|p| {
+                                    values.contains(&(l, a.as_str(), p))
+                                })))
+            {
+                return None;
+            }
+        }
+        outside
     }
 
     /// Whether `other`, of `nd`'s name, can be `nd`'s override: Objective-C
@@ -990,13 +1288,8 @@ pub fn analyze(
     // --- Liveness: production roots, then production + test ----------------
     let tables = table_functions(graph, facts);
     let held = held_by_dependency(graph, facts, &contracts);
-    let held_at: Vec<u32> = graph
-        .callables
-        .keys()
-        .enumerate()
-        .filter(|(_, id)| held.contains_key(*id))
-        .map(|(i, _)| i as u32)
-        .collect();
+    let overriding = overrides_from_outside(graph, facts, &contracts);
+    let (held_at, held_in_tests) = held_seeds(graph, &held, &overriding);
     let with_tables = |roots: &[u32]| {
         let mut seeds = roots.to_vec();
         seeds.extend(&tables);
@@ -1017,7 +1310,11 @@ pub fn analyze(
     let mut all_roots = root_set.production.clone();
     all_roots.extend_from_slice(&root_set.test);
     all_roots.sort_unstable();
-    let live_any = adjacency.reachable_from(&with_accessors(with_tables(&all_roots)));
+    let live_any = {
+        let mut seeds = with_accessors(with_tables(&all_roots));
+        seeds.extend(&held_in_tests);
+        adjacency.reachable_from(&seeds)
+    };
     // Root coverage is measured from production roots and the tests the
     // built-in rules recognise — not from every test a framework harness
     // enters (see `RootSet::coverage_test`), nor from accessors a name in
@@ -1081,7 +1378,11 @@ pub fn analyze(
         let indeg = adjacency.in_degree(i);
         category[i as usize] = if indeg == 0 {
             Some(FindingCategory::NeverReferenced)
-        } else if !live_any[i as usize] {
+        } else if !live_any[i as usize]
+            // Live only as the outside override it is, not for its callers.
+            || overriding.contains_key(&nd.id)
+                && !adjacency.pred(i).any(|(p, _)| p != i && live_any[p as usize])
+        {
             Some(FindingCategory::UnreachableFromRoots)
         } else if !live_prod[i as usize] {
             Some(FindingCategory::OnlyUsedByTests)
@@ -1255,7 +1556,9 @@ pub fn analyze(
         if let Some(e) = surfaces.evidence_for(nd, variant, &unresolved, &contracts) {
             ev.push(e);
         }
-        if let Some(e) = contracts.external_contract(nd) {
+        if let Some(base) = overriding.get(&nd.id) {
+            ev.push(Evidence::OverridesOutsideMember { base: base.clone() });
+        } else if let Some(e) = contracts.external_contract(nd) {
             ev.push(e);
         }
         ev.extend(mentions.evidence_for(nd));
@@ -1686,12 +1989,37 @@ pub fn why_live(
     seeds.extend(&tables);
     let accessors = properties::used_accessors(graph, facts);
     seeds.extend(&accessors);
+    let contracts = Contracts::build(graph, facts);
+    let held = held_by_dependency(graph, facts, &contracts);
+    let overriding = overrides_from_outside(graph, facts, &contracts);
+    let (held_at, held_in_tests) = held_seeds(graph, &held, &overriding);
+    seeds.extend(held_at);
     seeds.sort_unstable();
     seeds.dedup();
+    all_roots.extend(held_in_tests);
+    all_roots.sort_unstable();
     let prod = search(&adjacency, graph, &seeds);
     let any = search(&adjacency, graph, &all_roots);
+    // No root of the set, but where a proof may start.
+    let outside_caller = |c: &CallableNode| {
+        let (rule, detail) = match (held.get(&c.id), overriding.get(&c.id)) {
+            (Some(by), _) => ("go:held", format!("`{by}` may call it")),
+            (_, Some(base)) => (
+                "builtin:outside-override",
+                format!("overrides a member of `{base}`, outside the tree"),
+            ),
+            _ => return None,
+        };
+        Some(cgg_core::deadcode::RootRecord {
+            id: c.id,
+            qualified_name: c.qualified_name.clone(),
+            language: c.language.clone(),
+            kind: cgg_core::deadcode::RootKind::LifecycleCallback,
+            rule: rule.to_string(),
+            detail,
+        })
+    };
     let surfaces = TraitSurfaces::build(graph);
-    let contracts = Contracts::build(graph, facts);
     let unresolved = UnresolvedIndex::build(graph, &[]);
     let variants = def_variants(facts);
 
@@ -1739,7 +2067,8 @@ pub fn why_live(
                                 .is_some_and(|i| adjacency.head(i as u32) == cur)
                         })
                     })
-                    .cloned();
+                    .cloned()
+                    .or_else(|| outside_caller(rnode));
             }
             for (to_idx, ei) in chain {
                 let Some(e) = graph.edges.get(ei as usize) else {
@@ -2714,10 +3043,10 @@ mod tests {
         let g = graph_with(vec![main, ext, helper]);
         let r = analyze(&g, &[], &facts, &opts_full("java"));
         let f = finding(&r, "p.Ext.handle");
-        assert_eq!(f.confidence, Confidence::Medium, "{:?}", f.evidence);
+        assert_eq!(f.confidence, Confidence::Low, "{:?}", f.evidence);
         assert!(f.evidence.iter().any(|e| matches!(
             e,
-            Evidence::ImplementsExternalContract { contract } if contract == "Handler"
+            Evidence::OverridesOutsideMember { base } if base == "Handler"
         )));
         assert_eq!(finding(&r, "p.Ext.unused").confidence, Confidence::High);
     }
@@ -2771,7 +3100,7 @@ mod tests {
             finding(&r, qn)
                 .evidence
                 .iter()
-                .any(|e| e.slug() == "implements-external-contract")
+                .any(|e| e.slug() == "overrides-outside-member")
         };
         assert!(has("p.Ctl.handle"));
         // PHP methods are not hooks by mere membership.
@@ -2872,7 +3201,7 @@ mod tests {
         let facts = facts_for("csharp", vec![def_of(&imp, &["IExternal"])]);
         let g = graph_with(vec![node(0, "p.Main.Main", "Main", "csharp"), imp]);
         let r = analyze(&g, &[], &facts, &opts_full("csharp"));
-        assert_eq!(finding(&r, "p.Proc.Tick").confidence, Confidence::Medium);
+        assert_eq!(finding(&r, "p.Proc.Tick").confidence, Confidence::Low);
     }
 
     #[test]

@@ -257,6 +257,14 @@ pub enum Evidence {
     /// The code that dispatches to it — a framework, the standard
     /// library — is out of the tree, so "nothing calls it" says nothing.
     ImplementsExternalContract { contract: String },
+    /// Marked as an override (`@Override`, `override`, `@override`,
+    /// `#[\Override]`) where no type of the tree above its class declares
+    /// the member and one outside the tree stands there: `base`, whose
+    /// library calls the member through its own declaration. Stronger than
+    /// [`Evidence::ImplementsExternalContract`], since the marker is an error
+    /// where nothing declares the member, so what the member calls is kept
+    /// alive. It stays a finding: the class may never be created.
+    OverridesOutsideMember { base: String },
     /// Carries an annotation or attribute of a framework the run detected
     /// that no framework rule recognises (`@Tool` from a library cgg has
     /// no row for). Such a marker is how a framework finds the methods it
@@ -335,6 +343,7 @@ impl Evidence {
             }
             Evidence::LanguageIsDescriptor
             | Evidence::LanguageIsScriptDriven
+            | Evidence::OverridesOutsideMember { .. }
             | Evidence::HeldByPassedObject { .. } => Some(Confidence::Low),
             Evidence::LowRootCoverage { roots, .. } => {
                 if *roots == 0 {
@@ -421,6 +430,7 @@ impl Evidence {
             Evidence::ImplicitlyInvokableKind { .. } => "implicitly-invokable-kind",
             Evidence::ImplementedTraitSurface { .. } => "implemented-trait-surface",
             Evidence::ImplementsExternalContract { .. } => "implements-external-contract",
+            Evidence::OverridesOutsideMember { .. } => "overrides-outside-member",
             Evidence::UnrecognisedFrameworkAnnotation { .. } => {
                 "unrecognised-framework-annotation"
             }

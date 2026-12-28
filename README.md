@@ -594,7 +594,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(17163 callables, 57593 edges, 13559 cross-file, 3122ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(17203 callables, 57709 edges, 13600 cross-file, 4540ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -1118,7 +1118,7 @@ flowchart LR
   N11 --> N59
   N11 -->|4x| N47
   N11 --> N46
-  N14 -->|6x| N72
+  N14 -->|7x| N72
   N22 --> N75
   N25 --> N75
   N25 --> N57
@@ -2996,7 +2996,8 @@ know](#adding-a-framework-cgg-does-not-know).
   and (opt-in via `--dynamic-dispatch`) dispatch to known implementors and
   overrides: Rust traits, C++ virtuals, class inheritance in Python, Java, C#,
   Kotlin, Scala, Groovy, TS, JS, Swift, Dart, PHP, Ruby, Solidity, Apex and
-  QL, SystemVerilog classes (a virtual method to its overrides),
+  QL (also between Java, Kotlin, Scala and Groovy, where the override is
+  marked), SystemVerilog classes (a virtual method to its overrides),
   Objective-C superclasses, protocols and categories, Go interfaces
   (satisfied structurally) and Clojure protocols and multimethods; does not
   handle generics or fully dynamic typing in general. What it does read:
