@@ -21,8 +21,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use cgg_core::graph::{Confidence, Graph, Uncertainty, Via};
-use cgg_core::ids::{CallableId, FileId};
+use cgg_core::graph::{CallEdge, Confidence, Graph, Uncertainty, Via};
+use cgg_core::ids::{CallableId, FileId, ResolverId};
 use cgg_core::{
     DefRecord, DefVariant, FileFacts, JsFunctionForm, JsMember, JsMemberValue, JsObject,
     JsRead, NsCall, RefRecord,
@@ -35,6 +35,9 @@ use crate::ts_namespaces::{FileView, imports_name, plain_ident};
 /// Names followed from key to key (`{ users }`, `{ list: users.all }`)
 /// before giving up.
 const MAX_HOPS: u8 = 8;
+
+/// The most values of one name whose calls reach each of them.
+const MAX_VALUES: usize = 8;
 
 /// The objects of one file, by path.
 #[derive(Debug, Default)]
@@ -314,12 +317,95 @@ pub fn mark_rewritten(facts: &mut FileFacts) {
             .find_map(|n| members.get(segs[..n].join(".").as_str()))
             .map(|writes| *writes == 1)
     };
+    let mut values: Vec<(u32, u32, Vec<String>)> = Vec::new();
+    if !names.is_empty() {
+        let mut written: HashMap<(&str, Scope), Vec<String>> = HashMap::new();
+        for w in f.js_writes.iter().filter(|w| plain_ident(&w.value)) {
+            if let Ok(scope) = view.binding(&w.path, w.site_byte)
+                && names.contains_key(&(w.path.as_str(), scope))
+                && view.binding(&w.value, w.site_byte) == Ok(None)
+            {
+                let of = written.entry((&w.path, scope)).or_default();
+                if of.len() <= MAX_VALUES && !of.contains(&w.value) {
+                    of.push(w.value.clone());
+                }
+            }
+        }
+        written.retain(|_, of| of.len() <= MAX_VALUES);
+        for r in f.references.iter().filter(|r| {
+            r.receiver_hint.is_empty() && !r.dot_call && !r.value_ref && !r.property_read
+        }) {
+            if let Ok(scope) = view.binding(&r.name, r.site_byte)
+                && let Some(of) = written.get(&(r.name.as_str(), scope))
+            {
+                values.push((r.site_byte, r.site_line, of.clone()));
+            }
+        }
+    }
     let marked: HashMap<u32, bool> = f
         .references
         .iter()
         .filter_map(|r| Some((r.site_byte, rewritten(r)?)))
         .collect();
     facts.js_rewritten = marked;
+    if !values.is_empty() {
+        facts.js.get_or_insert_default().values = values;
+    }
+}
+
+/// The functions a call of a name with several values may run
+/// ([`cgg_core::JsFacts::values`]), besides the one it was bound to.
+pub(crate) fn other_values(
+    graph: &Graph,
+    facts: &[FileFacts],
+    modix: &ModuleIndex<'_>,
+    enclosing: &dyn Fn(&FileFacts, &crate::spans::SpanIndex, u32) -> Option<CallableId>,
+    edges: &mut Vec<CallEdge>,
+) {
+    let mut found: Vec<CallEdge> = Vec::new();
+    for f in facts {
+        let Some(js) = f.js.as_deref().filter(|js| !js.values.is_empty()) else {
+            continue;
+        };
+        let spans = crate::spans::SpanIndex::build(&f.definitions);
+        for (site, site_line, values) in &js.values {
+            let Some(src) = enclosing(f, &spans, *site) else {
+                continue;
+            };
+            for value in values {
+                let [dst] = modix.js_function_named(f.file, value)[..] else {
+                    continue;
+                };
+                if dst != src {
+                    found.push(CallEdge {
+                        src,
+                        dst,
+                        site_line: *site_line,
+                        site_byte: *site,
+                        confidence: Confidence::Medium,
+                        via: Via::Direct,
+                        resolver: ResolverId::new("cross-file:imports"),
+                        weight: 1,
+                        uncertain: Some(Uncertainty::Candidates),
+                    });
+                }
+            }
+        }
+    }
+    if found.is_empty() {
+        return;
+    }
+    let sites: HashSet<(CallableId, u32)> =
+        found.iter().map(|e| (e.src, e.site_byte)).collect();
+    let bound: HashSet<(CallableId, u32, CallableId)> = graph
+        .edges
+        .iter()
+        .chain(edges.iter())
+        .filter(|e| sites.contains(&(e.src, e.site_byte)))
+        .map(|e| (e.src, e.site_byte, e.dst))
+        .collect();
+    found.retain(|e| !bound.contains(&(e.src, e.site_byte, e.dst)));
+    edges.append(&mut found);
 }
 
 /// The functions held by a member that a file importing it writes
@@ -503,6 +589,8 @@ struct Settler<'a> {
     defs: Defs<'a>,
     /// Each function that is a key's, and the object `this` is in it.
     this_of: HashMap<u32, &'a str>,
+    /// The names some definition is a member of.
+    owners: HashSet<&'a str>,
 }
 
 impl<'a> Settler<'a> {
@@ -524,6 +612,11 @@ impl<'a> Settler<'a> {
             reads: Reads::of(f),
             defs: Defs::of(f),
             this_of,
+            owners: f
+                .definitions
+                .iter()
+                .filter_map(|d| Some(d.qualified_name.split_once('.')?.0))
+                .collect(),
         }
     }
 
@@ -572,6 +665,11 @@ impl<'a> Settler<'a> {
             [head, ..] if read && (on_require(head) || imports_name(f, head)) => {
                 let (name, receiver) = segs.split_last()?;
                 return Some(Settled::Through(receiver.join("."), name.to_string()));
+            }
+            // `const make = Parser.make`, a class or a namespace of the file.
+            [head, _, ..] if read && self.owners.contains(head) => {
+                let (name, receiver) = segs.split_last()?;
+                return Some(Settled::Rewrite(receiver.join("."), name.to_string()));
             }
             _ => None,
         };

@@ -3503,6 +3503,9 @@ pub struct JsFacts {
     pub stored_params: Vec<JsStoredParam>,
     /// The functions it may hand to constructors.
     pub handed: Vec<JsHanded>,
+    /// Calls of a name the file gives more than one value: the site, its line and
+    /// the values that are names.
+    pub values: Vec<(u32, u32, Vec<String>)>,
 }
 
 /// `this.check = check` in a constructor taking `check`, or a TypeScript

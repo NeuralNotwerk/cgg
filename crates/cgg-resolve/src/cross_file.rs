@@ -7010,6 +7010,13 @@ pub fn resolve(
     // Vuex actions and mutations called by name.
     crate::vuex::link(facts, &modix, &callables_by_span, &mut out);
     out.overwritten = crate::js_objects::overwritten(graph, facts, &modix);
+    crate::js_objects::other_values(
+        graph,
+        facts,
+        &modix,
+        &|f, spans, byte| enclosing_callable_at(&callables_by_span, f, spans, byte),
+        &mut out.edges,
+    );
     // A hidden function goes only where the member that hides it came in.
     if !out.retracted.is_empty() {
         let replaced: std::collections::HashSet<(CallableId, u32)> =
