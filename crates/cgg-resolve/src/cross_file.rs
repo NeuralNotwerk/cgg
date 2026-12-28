@@ -5966,7 +5966,8 @@ pub fn resolve(
                         lang.as_str()
                     };
                     // An overload the declared types selected stands.
-                    let selected = lang == "apex" && facts.ns_calls.contains_key(&ri);
+                    let selected = matches!(lang.as_str(), "apex" | "java")
+                        && facts.ns_calls.contains_key(&ri);
                     let cids = if !selected
                         && (r.arity.is_some()
                         || matches!(

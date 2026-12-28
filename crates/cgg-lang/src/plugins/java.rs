@@ -39,7 +39,10 @@ impl LanguagePlugin for JavaPlugin {
         tree: &Tree,
         source: &[u8],
     ) -> FileFacts {
-        extract_java_like("java", ctx, file, path, tree, source)
+        let mut facts = extract_java_like("java", ctx, file, path, tree, source);
+        let java = super::java_facts::read(tree, source, &facts.definitions);
+        facts.java = Some(Box::new(java));
+        facts
     }
 }
 

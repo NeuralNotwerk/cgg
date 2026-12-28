@@ -29,6 +29,7 @@ pub mod frameworks;
 pub mod graph;
 pub mod idl;
 pub mod ids;
+pub mod java;
 pub mod kotlin;
 pub mod lang_family;
 pub mod lean;

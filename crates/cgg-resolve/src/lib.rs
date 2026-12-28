@@ -44,6 +44,7 @@ mod hcl_refs;
 pub mod heads;
 pub mod idl_names;
 pub mod intra_file;
+pub mod java_types;
 mod js_capitals;
 pub mod js_objects;
 pub mod julia_modules;

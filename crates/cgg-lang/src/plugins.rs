@@ -37,6 +37,7 @@ pub mod haskell;
 pub mod hcl;
 pub mod include_path;
 pub mod java;
+mod java_facts;
 mod java_lombok;
 pub use java_lombok::{
     DELEGATE_KIND as LOMBOK_DELEGATE_KIND,

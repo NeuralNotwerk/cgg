@@ -1670,6 +1670,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         cgg_resolve::aura_helpers::settle(&mut all_facts, &sf_markup);
     }
     {
+        let _s = cgg_core::profile::span("resolve::java-types");
+        cgg_resolve::java_types::settle(&mut all_facts);
+    }
+    {
         let _s = cgg_core::profile::span("resolve::solidity-types");
         cgg_resolve::solidity_types::settle(&mut all_facts);
     }
@@ -1730,6 +1734,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     );
     cgg_resolve::type_hints::settle_implicit_receivers(&mut all_facts);
     cgg_resolve::apex_types::confirm(&mut all_facts);
+    cgg_resolve::java_types::confirm(&mut all_facts);
     {
         let _s = cgg_core::profile::span("resolve::ts-namespaces");
         cgg_resolve::ts_namespaces::settle_typed(&mut all_facts);
