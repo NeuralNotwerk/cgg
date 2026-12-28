@@ -133,6 +133,18 @@ impl<'a> ClassAliases<'a> {
         read.all(|r| r.as_ref() == Some(&first)).then_some(first)
     }
 
+    /// The one type every alias of the bare name `name` stands for, by its
+    /// bare name.
+    fn target_of(&self, name: &str) -> Option<&'a str> {
+        let mut all = self.by_name.get(name)?.iter().flat_map(|p| &self.of[p]);
+        let bare = |a: &AliasOf<'a>| {
+            let target = a.target.split('<').next().unwrap_or(a.target).trim();
+            (!a.param).then(|| last_segment(target))
+        };
+        let first = bare(all.next()?)?;
+        all.all(|a| bare(a) == Some(first)).then_some(first)
+    }
+
     /// Whether a scope around `from` has an alias `path`.
     fn in_scope(&self, path: &str, from: &str) -> bool {
         prefixes(from).any(|p| self.of.contains_key(&join(p, path)))
@@ -179,6 +191,8 @@ struct Base {
     /// A template parameter is in it (`Box<T>`): a bare name is not looked
     /// up there.
     dependent: bool,
+    /// No class or alias of the tree has its name.
+    outside: bool,
 }
 
 impl CppBases {
@@ -288,6 +302,27 @@ impl CppBases {
                 }
             }
         }
+        let params: HashSet<&str> = facts
+            .iter()
+            .filter(|f| f.language == "cpp")
+            .flat_map(|f| f.cpp_type_params.iter().map(String::as_str))
+            .collect();
+        // The classes of Objective-C++ files are in no table here.
+        let objc: HashSet<&str> = facts
+            .iter()
+            .filter(|f| f.language == "objc")
+            .flat_map(|f| {
+                let owners = f.definitions.iter().filter_map(|d| {
+                    d.cpp_member
+                        .then(|| scope_of(&d.qualified_name).map(last_segment))
+                        .flatten()
+                });
+                f.classes
+                    .iter()
+                    .map(|c| last_segment(&c.class_qn))
+                    .chain(owners)
+            })
+            .collect();
         for (file, s) in facts
             .iter()
             .filter(|f| f.language == "cpp")
@@ -323,15 +358,31 @@ impl CppBases {
                         name: last_segment(&path).to_string(),
                         path: Some(path),
                         dependent: dependent || inner.is_some(),
+                        outside: false,
                     },
-                    None => Base {
+                    None => {
                         // An alias read two ways hides an outer class.
-                        path: near
+                        let path = near
                             .or_else(below)
-                            .filter(|_| !aliases.in_scope(&base, from)),
-                        dependent: inner.is_some(),
-                        name,
-                    },
+                            .filter(|_| !aliases.in_scope(&base, from));
+                        // A name in capitals may be a macro for a class.
+                        let unknown = |name: &str| {
+                            t.scopes.contains(name)
+                                || params.contains(name)
+                                || objc.contains(name)
+                                || !name.chars().any(|c| c.is_ascii_lowercase())
+                        };
+                        let aliased = aliases.target_of(&name);
+                        let outside = path.is_none()
+                            && (!unknown(aliased.unwrap_or(&name))
+                                || t.leaves_tree(written));
+                        Base {
+                            path,
+                            dependent: inner.is_some(),
+                            outside,
+                            name,
+                        }
+                    }
                 }
             });
             let bases: Vec<Base> = bases.collect();
@@ -364,6 +415,35 @@ impl CppBases {
         path.split_once("::").is_some_and(|(head, _)| {
             !self.scopes.contains(head) && head.chars().any(|c| c.is_ascii_lowercase())
         })
+    }
+
+    /// The nearest base of `class` (a path) that is outside the tree, when
+    /// every class of the tree above `class` is known and none of them
+    /// `declares` the member asked about.
+    pub(crate) fn outside_above(
+        &self,
+        class: &str,
+        declares: impl Fn(&str) -> bool,
+    ) -> Option<&str> {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut open = std::collections::VecDeque::from([class]);
+        let mut outside = None;
+        while let Some(c) = open.pop_front() {
+            if !seen.insert(c) {
+                continue;
+            }
+            for b in self.placed.get(c).into_iter().flatten() {
+                match &b.path {
+                    Some(path) if declares(path) => return None,
+                    Some(path) => open.push_back(path),
+                    None if b.outside => {
+                        outside.get_or_insert(b.name.as_str());
+                    }
+                    None => return None,
+                }
+            }
+        }
+        outside
     }
 
     /// Whether `class` has every base of its chain in the tree, and the class

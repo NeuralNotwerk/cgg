@@ -621,8 +621,8 @@ fn override_marker_text(a: &str) -> &str {
 
 /// The languages in which a member marked as an override
 /// ([`OVERRIDE_MARKERS`]) is one of a declaration above its class, and whose
-/// classes' bases are read ([`Contracts::outside_declarer`]). Not C++, whose
-/// bases the hierarchy does not hold.
+/// classes' bases are read ([`Contracts::outside_declarer`]; for C++, whose
+/// bases the hierarchy does not hold, [`cpp_outside_declarers`]).
 const MARKS_OVERRIDES: &[&str] = &[
     "java",
     "kotlin",
@@ -633,6 +633,7 @@ const MARKS_OVERRIDES: &[&str] = &[
     "dart",
     "typescript",
     "php",
+    "cpp",
 ];
 
 /// The languages whose classes extend each other's, `lang` among them.
@@ -743,6 +744,9 @@ fn overrides_from_outside(
         })
         .collect();
     let variants = def_variants(facts);
+    let (cpp, marked): (Vec<_>, Vec<_>) =
+        marked.into_iter().partition(|c| c.language == "cpp");
+    let of_cpp = cpp_outside_declarers(&cpp, facts, &reached);
     marked
         .into_iter()
         .filter_map(|c| {
@@ -750,6 +754,42 @@ fn overrides_from_outside(
             contracts
                 .outside_declarer(c, variant, &reached, &values)
                 .map(|base| (c.id, base))
+        })
+        .chain(of_cpp)
+        .collect()
+}
+
+/// [`Contracts::outside_declarer`] for the C++ members among `marked`, whose
+/// classes are told apart by path.
+fn cpp_outside_declarers(
+    marked: &[&CallableNode],
+    facts: &[FileFacts],
+    reached: &std::collections::HashSet<CallableId>,
+) -> Vec<(CallableId, String)> {
+    use crate::cpp_scope::{named_scopes, scope_of};
+    if marked.is_empty() {
+        return Vec::new();
+    }
+    let bases = crate::cpp_scope::CppBases::build(facts);
+    let mut members: std::collections::HashSet<(String, &str)> = Default::default();
+    for d in facts
+        .iter()
+        .filter(|f| f.language == "cpp")
+        .flat_map(|f| &f.definitions)
+    {
+        if let Some(owner) = scope_of(&d.qualified_name) {
+            members.insert((named_scopes(owner), d.simple_name.as_str()));
+        }
+    }
+    marked
+        .iter()
+        .filter(|c| !c.synthetic && !reached.contains(&c.id))
+        .filter_map(|c| {
+            let class = named_scopes(scope_of(&c.qualified_name)?);
+            let name = c.simple_name.as_str();
+            let declares = |path: &str| members.contains(&(path.to_string(), name));
+            let base = bases.outside_above(&class, declares)?;
+            Some((c.id, base.to_string()))
         })
         .collect()
 }

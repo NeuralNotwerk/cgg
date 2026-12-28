@@ -1107,6 +1107,7 @@ impl<'a> CppWalker<'a> {
         };
         let owner = self.scope.join("::");
         let mut found: Vec<(String, cgg_core::Construction)> = Vec::new();
+        c.reset(node);
         if !c.goto_first_child() {
             return;
         }
