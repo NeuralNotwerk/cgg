@@ -254,3 +254,17 @@ fn a_class_expression_has_the_name_of_its_variable() {
         );
     }
 }
+
+/// A minified file's one-letter variables name no class: `new O()` in one
+/// bundle does not reach a class another bundle holds in its own `O`.
+#[test]
+fn a_class_expression_in_a_minified_file_has_no_name() {
+    let pad = format!("var pad = \"{}\";\n", "x".repeat(2100));
+    let class = "var O = class { constructor() { this.a = 1; } go() {} };\n";
+    let user = "function t(f) { return new O(f); }\n";
+    let minified = vec![
+        ("a.js", format!("{pad}{class}")),
+        ("b.js", format!("{pad}{user}")),
+    ];
+    assert_eq!(of(&minified, "t"), BTreeSet::new());
+}

@@ -435,6 +435,8 @@ pub(crate) struct JsWalker<'a> {
     /// Class expressions still to be walked, by start byte, with the
     /// variable that holds each.
     held_classes: std::collections::HashMap<usize, String>,
+    /// Whether the file is minified, once asked.
+    minified: Option<bool>,
     /// Key paths already minted for options-object handlers in this file
     /// (`registrar::options_key_path`).
     minted_paths: std::collections::HashSet<String>,
@@ -558,6 +560,7 @@ impl<'a> JsWalker<'a> {
             registrar_aliases: std::collections::HashMap::new(),
             minted_methods: std::collections::HashSet::new(),
             held_classes: std::collections::HashMap::new(),
+            minified: None,
             minted_paths: std::collections::HashSet::new(),
             assigned_requires: Vec::new(),
             built_fields: Vec::new(),
@@ -630,6 +633,8 @@ impl<'a> JsWalker<'a> {
     }
 
     /// `const C = class { … }`: the variables of `node` that hold a class.
+    /// Not in a minified file: its one-letter variables would give unrelated
+    /// classes, in every bundle of the tree, the same few names.
     fn note_held_classes(&mut self, node: Node) {
         let mut c = node.walk();
         for d in node.named_children(&mut c) {
@@ -638,6 +643,12 @@ impl<'a> JsWalker<'a> {
                 && let Some(class) = d.child_by_field_name("value")
                 && class.kind() == "class"
             {
+                let source = self.source;
+                if *self.minified.get_or_insert_with(|| {
+                    crate::longest_line_bytes(source) > crate::MINIFIED_LINE_BYTES
+                }) {
+                    return;
+                }
                 let name = self.text(name).to_string();
                 self.held_classes.insert(class.start_byte(), name);
             }

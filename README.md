@@ -179,7 +179,7 @@ cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
 | `--write-roots` | off | Emit a baseline accepting every current finding, in place of the graph. Implies `--dead-code` |
 | `--ignore-names` | — | Suppress findings by qualified-name pattern. Repeatable |
 | `--ignore-attributes` | — | Suppress findings by attribute/decorator pattern. Repeatable |
-| `--why-live` | — | Print the shortest path from a root proving a callable is live, to the primary output in place of the graph. Repeatable; implies `--dead-code` |
+| `--why-live` | — | Print the shortest path proving a callable is live, to the primary output in place of the graph. It starts at a root, or at a member code outside the tree may call (an override of a library's method), which can itself be a `low` finding. Repeatable; implies `--dead-code` |
 | `--fail-on-dead` | off | Exit 3 when the report is non-empty |
 | `--jobs` | 0 (auto = half the physical cores, capped at 8, or at 32 once the host has 32 physical cores, and bounded by any cgroup quota) | Worker thread count. The default is deliberately conservative so cgg is a good guest on a shared host; raising it pays on a large tree (pandoc, 17k callables, on a 32-core host: 0.72s at `--jobs 8`, 0.58s at that host's default of 16, 0.53s at `--jobs 32`). Parsing, extraction, type propagation, intra-file linking, cross-file resolution, framework matching and audit serialisation all run in parallel. The graph is identical at any thread count — `mermaid`, `dot` and `graphml` output is byte-identical; `-t json` and the audit sidecar embed per-file parse timings, so those two differ byte-wise between *any* two runs, same thread count or not |
 | `--lang` | (all) | Comma-separated language filter |
@@ -594,7 +594,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(17837 callables, 60564 edges, 14439 cross-file, 3805ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(17838 callables, 60567 edges, 14441 cross-file, 3536ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -1865,21 +1865,22 @@ when the file's namespace imports come from one third-party library,
 whatever `System` namespaces sit beside them. A call through a value cgg
 cannot follow back to a library is `unattributed`. The chain stops at a
 reassigned name (one reassigned through its own operator, `p = p / "x"`,
-keeps its library), a parameter with no declared type, a loop variable, a
-library-load handle, or a call on the way that stays in the tree, unless in
-Python, JS/TS or Java the function called declares a library return type. A call
-through the handle itself is not left `unattributed`: it is a
-`native::<library>::<symbol>` exit (`loaded-library-receiver`, medium),
-with library `<dynamic>` (low) when the load names no literal. Methods
-every value has (JS promise and string methods, Kotlin scope functions,
-Rust `Option`/`Result` methods) are not named after the receiver's
-library, except `then`, `catch` and `finally` on Bluebird's and Q's own
-promises. In C# that still includes fluent chains
-(`b.Property(…).HasMaxLength(…)`) and untyped lambda parameters
-(`Entity("x", b => b.HasKey(…))`). Dependency manifests are **not** read
-for attribution: a library appears because the code imports or calls it.
-(Since 0.19.0, Rust `Cargo.toml` dependency tables are read, but only to
-keep call resolution inside a crate's dependency closure.)
+keeps its library), a parameter with no declared type, a loop variable (in
+Python, one over elements of a declared library type is followed when the tree
+has a method of the called name), a library-load handle, or a call on the way
+that stays in the tree, unless in Python, JS/TS or Java the function called
+declares a library return type. A call through the handle itself is not left
+`unattributed`: it is a `native::<library>::<symbol>` exit
+(`loaded-library-receiver`, medium), with library `<dynamic>` (low) when the
+load names no literal. Methods every value has (JS promise and string methods,
+Kotlin scope functions, Rust `Option`/`Result` methods) are not named after
+the receiver's library, except `then`, `catch` and `finally` on Bluebird's and
+Q's own promises. In C# that still includes fluent chains
+(`b.Property(…).HasMaxLength(…)`) and untyped lambda parameters (`Entity("x",
+b => b.HasKey(…))`). Dependency manifests are **not** read for attribution: a
+library appears because the code imports or calls it. (Since 0.19.0, Rust
+`Cargo.toml` dependency tables are read, but only to keep call resolution
+inside a crate's dependency closure.)
 
 **A symbol keeps the name an import takes out of a module.** A call
 through such a name is written under the module path and that name, as
@@ -3015,8 +3016,9 @@ know](#adding-a-framework-cgg-does-not-know).
   the bound (a struct
   field's, since 0.19.0 a function's own `<T: Bound>` or
   `where T: Bound`, and since 0.19.1 an `impl<B: Bound>` block's), and
-  Go, C# and TypeScript type arguments, substituted into the members of
-  the generic type they are written on (`cache[*Item]`, `Box<Foo>`).
+  Go, C#, Java, Groovy and TypeScript type arguments, substituted into the
+  members of the generic type they are written on (`cache[*Item]`,
+  `Box<Foo>`).
   TypeScript does not follow the arguments of a base class
   (`extends Repo<A>`), unions or `instanceof` checks, and types written
   in JSDoc are not read

@@ -43,7 +43,8 @@ these languages** (see Compatibility).
   from an unrelated receiver.
 - **The methods of a JS/TS class expression carry the name of the variable that
   holds it**: `const C = class { go() {} }` gives `C.go`. With
-  `const D = class Named { … }` they stay `Named.…`.
+  `const D = class Named { … }` they stay `Named.…`. In a minified file (a line
+  over 2,000 bytes) they stay unnamed, since one-letter variables name nothing.
 
 ### Fixed
 
