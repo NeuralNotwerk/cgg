@@ -1649,6 +1649,18 @@ pub fn link_file_in(
     // `libscope::PhpIndex` reads; a name match in the file does not.
     let php_namespaces = facts.language == "php"
         && facts.imports.iter().filter(|i| i.kind == "package").count() > 1;
+    // JS/TS: what a `require` or `await import` in a function binds there.
+    let mut scoped_imports: std::collections::HashMap<&str, Vec<(u32, u32)>> =
+        Default::default();
+    if matches!(facts.language.as_str(), "javascript" | "typescript") {
+        for (i, span) in facts.imports.iter().filter_map(|i| Some((i, i.scope?))) {
+            for item in i.alias.split(',') {
+                let local = item.rsplit_once(" as ").map_or(item, |(_, l)| l).trim();
+                scoped_imports.entry(local).or_default().push(span);
+            }
+        }
+        scoped_imports.values_mut().for_each(|v| v.sort_unstable());
+    }
     // Built on the first bare call that needs it.
     let mut member_reach: Option<MemberReach> = None;
     let calls_between = |name: &str, from: u32, to: u32| -> bool {
@@ -1967,6 +1979,21 @@ pub fn link_file_in(
             {
                 candidates.retain(|(_, d)| around(d) == Some(nearest));
             }
+        }
+
+        // JS/TS: `const { save } = require('./a')` in a function hides the
+        // file's own `save` there.
+        if !rref.dot_call
+            && rref.receiver_hint.is_empty()
+            && let Some(spans) = scoped_imports.get(rref.name.as_str())
+            // Past a few siblings none is around it.
+            && let Some((s, e)) = spans[..spans.partition_point(|s| s.0 <= rref.site_byte)]
+                .iter()
+                .rev()
+                .take(16)
+                .find(|(_, e)| rref.site_byte < *e)
+        {
+            candidates.retain(|(_, d)| *s < d.start_byte && d.end_byte <= *e);
         }
 
         // A local may hold a function another returned: judged below.

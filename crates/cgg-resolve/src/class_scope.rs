@@ -39,6 +39,7 @@ use std::sync::OnceLock;
 
 use cgg_core::FileFacts;
 use cgg_core::ids::FileId;
+use cgg_lang::plugins::MIXED_BASE as MIXED;
 
 use crate::dispatch::{CLASS_RECORDS_ARE_EXACT, INHERITANCE_LANGS, type_stem};
 
@@ -1165,7 +1166,12 @@ impl Ctx<'_> {
                 name: Some(orig),
             }) => {
                 if js && orig == DEFAULT && !is_js_path(spec) {
-                    return Res::Unresolved;
+                    // `#lib/base`, a path alias, when one file ends so.
+                    return match spec.strip_prefix('#').map(files).as_deref() {
+                        Some([one]) => found(self.js_exported(&[*one], &[DEFAULT]))
+                            .unwrap_or(Res::Unresolved),
+                        _ => Res::Unresolved,
+                    };
                 }
                 let path: Vec<&str> = std::iter::once(orig.as_str())
                     .chain(rest.iter().copied())
@@ -1350,8 +1356,6 @@ enum Base {
     /// Not settled: any declared class of the bare name.
     Open(Vec<String>),
 }
-
-use cgg_lang::plugins::MIXED_BASE as MIXED;
 
 /// The declared classes' bases, each with whether its scope settles it.
 /// Unlike [`QualifiedHierarchy::ancestors`], a base the inheritance pass

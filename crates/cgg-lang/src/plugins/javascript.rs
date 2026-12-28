@@ -3578,6 +3578,8 @@ impl<'a> JsWalker<'a> {
 /// `(await import('./m')).api` as `require('./m').api`: the module is loaded
 /// where it is used, and nothing names it.
 fn awaited_module(receiver: &str) -> Option<String> {
+    // `await (await import('./m')).go()` parses as a call of `await`.
+    let receiver = receiver.strip_prefix("await ").unwrap_or(receiver);
     let inner = receiver.strip_prefix("(await import(")?;
     let quote = inner.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
     let (spec, rest) = inner[1..].split_once(quote)?;

@@ -2357,6 +2357,13 @@ impl FileModules {
                 }
             }
             "javascript" | "typescript" => {
+                // What a function loads (`const { save } = require('./a')`)
+                // hides the file's own function there.
+                for imp in facts.imports.iter().filter(|i| i.scope.is_some()) {
+                    for item in imp.alias.split(',') {
+                        fm.own_defs.remove(split_as(item).1);
+                    }
+                }
                 // A name two imports bind is left to the old reading.
                 let mut conflicted: HashSet<String> = HashSet::new();
                 let mut bind = |name: &str, b: JsBinding| {
