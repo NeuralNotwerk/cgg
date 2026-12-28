@@ -188,12 +188,35 @@ these languages** (see Compatibility).
 
 ### Performance
 
-PERFORMANCE_TBD
+500 corpus repositories, 0.23.2 against 0.23.3, take 882.5 s and 868.6 s
+(-1.6%). The 0.23.2 times were taken in an earlier run, so a difference of that
+size is no more than the machine's load. Twenty-two repositories, most of them
+the ones whose wall time grew most, were timed again with both builds side by
+side: they take 3.1% more CPU time together, from -4.6% to +12.6% each. Python,
+TypeScript and Dart trees take 2% to 13% more, for the types that are now read.
+
+| Over 500 repositories | 0.23.2 | 0.23.3 |
+| --- | --- | --- |
+| Callables | 5,982,100 | 6,003,760 |
+| Edges | 15,032,154 | 15,236,041 |
+| Unresolved call sites | 5,811,643 | 5,544,347 |
+| Dead-code findings | 1,430,536 | 1,260,837 |
+
+208 repositories change: 87 have more edges and 87 fewer. Most of the new edges
+are in Dart (Flutter +149,275) and Groovy (Gradle +21,296). The largest loss is
+TypeORM's -11,559, where one `high` edge replaces several `medium` guesses.
+Dead-code findings fall by 12%, mostly in Dart (a Riverpod app goes from
+102,891 to 39,264).
+
+A late fix, which leaves JavaScript classes in minified files unnamed, went in
+after the run over all 500 repositories. The 35 repositories it can affect were
+measured again, and the table counts them as they are now. Windows was not
+compared for this release.
 
 ### Compatibility
 
-- The default graph is the same on the 27 repositories compared.
-  `--dynamic-dispatch` adds the edges named above, all `low`.
+- The override changes leave the default graph as it was. `--dynamic-dispatch`
+  adds the edges named above, all `low`.
 - The dead-code report has a new evidence kind, `overrides-outside-member`,
   with a `base` field. These members carried `implements-external-contract` at
   `medium`; they now carry the new kind, at `low`, in its place.

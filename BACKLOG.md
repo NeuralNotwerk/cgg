@@ -967,6 +967,13 @@ Left for later releases:
   are read nowhere. `/** @param {A[]} xs */ function f(xs) { xs[0].run(); }`
   reaches every `run` at `medium`. TypeScript is done
   (`cgg_lang::ts_values`).
+- **A JS/TS class expression in a minified file has no name.** Since 0.23.3
+  `const C = class { … }` names its members `C.…`, but not in a file with a line
+  over 2,000 bytes: `new O()` in one bundle reached every class held in an `O`
+  in the others (+212,000 `medium` edges in three corpus trees). A class held in
+  a variable should be reachable by its bare name only in its scope, or where
+  the file exports it; the same holds for a class declared in another file
+  that is not imported (`class P {}` in one file, `new P()` in another).
 - **A JS/TS class expression that is assigned or returned has no name.**
   `let E: any; E = class { zip() {} }; new E().zip()` has no edge;
   `const E = class { … }` is read.
