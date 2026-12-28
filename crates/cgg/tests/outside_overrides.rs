@@ -45,63 +45,63 @@ fn has(got: &BTreeSet<String>, name: &str) -> bool {
         .any(|f| f.split(' ').next().unwrap().rsplit('.').next() == Some(name))
 }
 
-/// `Hook.onStart` overrides a member of a type outside the tree and calls
+/// `Hook.onZap` overrides a member of a type outside the tree and calls
 /// `helper`; `Leaf.go` overrides one the tree declares and nothing calls.
 const OUTSIDE: &[(&str, Files)] = &[
     (
         "java",
         &[(
             "p/A.java",
-            "package p;\nimport ext.Act;\nclass Hook extends Act { @Override public void onStart() { helper(); } private void helper() {} }\nabstract class Own { abstract void go(); }\nclass Leaf extends Own { @Override void go() { inner(); } private void inner() {} }\n",
+            "package p;\nimport ext.Act;\nclass Hook extends Act { @Override public void onZap() { helper(); } private void helper() {} }\nabstract class Own { abstract void go(); }\nclass Leaf extends Own { @Override void go() { inner(); } private void inner() {} }\nclass M { public static void main(String[] a) { a1(); a2(); } static void a1() {} static void a2() {} }\n",
         )],
     ),
     (
         "kotlin",
         &[(
             "a.kt",
-            "package p\nimport ext.Act\nclass Hook : Act() { override fun onStart() { helper() }\n private fun helper() {} }\nabstract class Own { abstract fun go() }\nclass Leaf : Own() { override fun go() { inner() }\n private fun inner() {} }\n",
+            "package p\nimport ext.Act\nclass Hook : Act() { override fun onZap() { helper() }\n private fun helper() {} }\nabstract class Own { abstract fun go() }\nclass Leaf : Own() { override fun go() { inner() }\n private fun inner() {} }\nfun main() { a1(); a2() }\nfun a1() {}\nfun a2() {}\n",
         )],
     ),
     (
         "csharp",
         &[(
             "a.cs",
-            "using Ext;\nnamespace P {\nclass Hook : Act { protected override void onStart() { helper(); } void helper() {} }\nabstract class Own { public abstract void go(); }\nclass Leaf : Own { public override void go() { inner(); } void inner() {} }\n}\n",
+            "using Ext;\nnamespace P {\nclass Hook : Act { protected override void onZap() { helper(); } void helper() {} }\nabstract class Own { public abstract void go(); }\nclass Leaf : Own { public override void go() { inner(); } void inner() {} }\nclass M { static void Main() { a1(); a2(); } static void a1() {} static void a2() {} }\n}\n",
         )],
     ),
     (
         "swift",
         &[(
             "a.swift",
-            "import Ext\nclass Hook: Act { override func onStart() { helper() }\n private func helper() {} }\nclass Own { func go() {} }\nclass Leaf: Own { override func go() { inner() }\n private func inner() {} }\n",
+            "import Ext\nclass Hook: Act { override func onZap() { helper() }\n private func helper() {} }\nclass Own { func go() {} }\nclass Leaf: Own { override func go() { inner() }\n private func inner() {} }\nfunc a1() {}\nfunc a2() {}\nfunc a3() {}\na1()\na2()\na3()\n",
         )],
     ),
     (
         "scala",
         &[(
             "a.scala",
-            "package p\nimport ext.Act\nclass Hook extends Act { override def onStart(): Unit = helper()\n private def helper(): Unit = {} }\nabstract class Own { def go(): Unit }\nclass Leaf extends Own { override def go(): Unit = inner()\n private def inner(): Unit = {} }\n",
+            "package p\nimport ext.Act\nclass Hook extends Act { override def onZap(): Unit = helper()\n private def helper(): Unit = {} }\nabstract class Own { def go(): Unit }\nclass Leaf extends Own { override def go(): Unit = inner()\n private def inner(): Unit = {} }\nobject M { def main(a: Array[String]): Unit = { a1(); a2() }\n def a1(): Unit = {}\n def a2(): Unit = {} }\n",
         )],
     ),
     (
         "dart",
         &[(
             "lib/a.dart",
-            "import 'package:ext/ext.dart';\nclass Hook extends Act { @override void onStart() { helper(); } void helper() {} }\nabstract class Own { void go(); }\nclass Leaf extends Own { @override void go() { inner(); } void inner() {} }\n",
+            "import 'package:ext/ext.dart';\nclass Hook extends Act { @override void onZap() { helper(); } void helper() {} }\nabstract class Own { void go(); }\nclass Leaf extends Own { @override void go() { inner(); } void inner() {} }\nvoid main() { a1(); a2(); }\nvoid a1() {}\nvoid a2() {}\n",
         )],
     ),
     (
         "typescript",
         &[(
             "a.ts",
-            "import { Act } from 'ext';\nclass Hook extends Act { override onStart() { this.helper(); } private helper() {} }\nabstract class Own { abstract go(): void }\nclass Leaf extends Own { override go() { this.inner(); } private inner() {} }\n",
+            "import { Act } from 'ext';\nclass Hook extends Act { override onZap() { this.helper(); } private helper() {} }\nabstract class Own { abstract go(): void }\nclass Leaf extends Own { override go() { this.inner(); } private inner() {} }\nfunction a1() {}\nfunction a2() {}\na1(); a2();\n",
         )],
     ),
     (
         "php",
         &[(
             "a.php",
-            "<?php\nuse Ext\\Act;\nclass Hook extends Act { #[\\Override] public function onStart() { $this->helper(); } private function helper() {} }\nabstract class Own { abstract public function go(); }\nclass Leaf extends Own { #[\\Override] public function go() { $this->inner(); } private function inner() {} }\n",
+            "<?php\nuse Ext\\Act;\nclass Hook extends Act { #[\\Override] public function onZap() { $this->helper(); } private function helper() {} }\nabstract class Own { abstract public function go(); }\nclass Leaf extends Own { #[\\Override] public function go() { $this->inner(); } private function inner() {} }\nfunction a1() {}\nfunction a2() {}\na1(); a2();\n",
         )],
     ),
 ];
@@ -110,7 +110,7 @@ const OUTSIDE: &[(&str, Files)] = &[
 fn an_override_of_an_outside_member_is_low_and_keeps_what_it_calls() {
     for (lang, files) in OUTSIDE {
         let got = dead(files);
-        assert!(got.contains("Hook.onStart low"), "{lang}: {got:?}");
+        assert!(got.contains("Hook.onZap low"), "{lang}: {got:?}");
         assert!(!has(&got, "helper"), "{lang}: {got:?}");
     }
 }
@@ -251,4 +251,16 @@ fn darts_equality_operator_is_no_finding() {
         "class P { @override bool operator ==(Object o) => same(o); bool same(Object o) => true; void unused() {} }\nvoid main() { P(); }\n",
     )]);
     assert_eq!(got, BTreeSet::from(["P.unused medium".to_string()]));
+}
+
+/// An outside override that dead code calls too is still one: `low`, and its
+/// proof of liveness starts at itself.
+#[test]
+fn a_dead_caller_does_not_hide_an_outside_override() {
+    let got = dead(&[(
+        "p/A.java",
+        "package p;\nimport ext.Act;\nclass Hook extends Act { @Override public void onZap() { helper(); } private void helper() {} void old() { onZap(); } }\nclass M { public static void main(String[] a) { a1(); a2(); } static void a1() {} static void a2() {} }\n",
+    )]);
+    assert!(got.contains("Hook.onZap low"), "{got:?}");
+    assert!(!has(&got, "helper") && has(&got, "old"), "{got:?}");
 }

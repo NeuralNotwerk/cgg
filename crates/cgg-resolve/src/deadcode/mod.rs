@@ -1378,7 +1378,11 @@ pub fn analyze(
         let indeg = adjacency.in_degree(i);
         category[i as usize] = if indeg == 0 {
             Some(FindingCategory::NeverReferenced)
-        } else if !live_any[i as usize] {
+        } else if !live_any[i as usize]
+            // Live only as the outside override it is, not for its callers.
+            || overriding.contains_key(&nd.id)
+                && !adjacency.pred(i).any(|(p, _)| p != i && live_any[p as usize])
+        {
             Some(FindingCategory::UnreachableFromRoots)
         } else if !live_prod[i as usize] {
             Some(FindingCategory::OnlyUsedByTests)
@@ -1988,11 +1992,33 @@ pub fn why_live(
     let contracts = Contracts::build(graph, facts);
     let held = held_by_dependency(graph, facts, &contracts);
     let overriding = overrides_from_outside(graph, facts, &contracts);
-    seeds.extend(held_seeds(graph, &held, &overriding).0);
+    let (held_at, held_in_tests) = held_seeds(graph, &held, &overriding);
+    seeds.extend(held_at);
     seeds.sort_unstable();
     seeds.dedup();
+    all_roots.extend(held_in_tests);
+    all_roots.sort_unstable();
     let prod = search(&adjacency, graph, &seeds);
     let any = search(&adjacency, graph, &all_roots);
+    // No root of the set, but where a proof may start.
+    let outside_caller = |c: &CallableNode| {
+        let (rule, detail) = match (held.get(&c.id), overriding.get(&c.id)) {
+            (Some(by), _) => ("go:held", format!("`{by}` may call it")),
+            (_, Some(base)) => (
+                "builtin:outside-override",
+                format!("overrides a member of `{base}`, outside the tree"),
+            ),
+            _ => return None,
+        };
+        Some(cgg_core::deadcode::RootRecord {
+            id: c.id,
+            qualified_name: c.qualified_name.clone(),
+            language: c.language.clone(),
+            kind: cgg_core::deadcode::RootKind::LifecycleCallback,
+            rule: rule.to_string(),
+            detail,
+        })
+    };
     let surfaces = TraitSurfaces::build(graph);
     let unresolved = UnresolvedIndex::build(graph, &[]);
     let variants = def_variants(facts);
@@ -2041,7 +2067,8 @@ pub fn why_live(
                                 .is_some_and(|i| adjacency.head(i as u32) == cur)
                         })
                     })
-                    .cloned();
+                    .cloned()
+                    .or_else(|| outside_caller(rnode));
             }
             for (to_idx, ei) in chain {
                 let Some(e) = graph.edges.get(ei as usize) else {

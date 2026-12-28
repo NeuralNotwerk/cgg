@@ -5553,7 +5553,7 @@ fn dispatch_through_declared_bases_keeps_overrides_out_of_the_top_band() {
             .map(|f| f["confidence"].as_str().unwrap().to_string())
     };
     assert_eq!(conf("p.Input.member"), None, "dispatched to");
-    assert_eq!(conf("p.Ext.handle").as_deref(), Some("medium"));
+    assert_eq!(conf("p.Ext.handle").as_deref(), Some("low"));
     assert_eq!(conf("p.V.orphan").as_deref(), Some("high"));
 }
 
