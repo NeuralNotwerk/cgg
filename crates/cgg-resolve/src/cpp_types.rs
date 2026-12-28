@@ -194,7 +194,11 @@ impl<'a> Tables<'a> {
                 let of = self.fields.entry((&x.owner, field)).or_default();
                 let ty = Some(x.type_name.as_str());
                 // `Box<T> b;` is two entries.
-                if let Some(FieldAs::Class { file, class, held: h }) = of.last_mut()
+                if let Some(FieldAs::Class {
+                    file,
+                    class,
+                    held: h,
+                }) = of.last_mut()
                     && std::ptr::eq(*file, *f)
                 {
                     let slot = if held.is_some() { h } else { class };
@@ -514,8 +518,13 @@ impl<'a> Tables<'a> {
         let is_param = |t: &str| x.file.cpp_type_params.iter().any(|p| p == t);
         let given = || {
             let call = call?;
-            self.named(call.argument, call.scope, call.file, depth.saturating_sub(1))
-                .class
+            self.named(
+                call.argument,
+                call.scope,
+                call.file,
+                depth.saturating_sub(1),
+            )
+            .class
         };
         let ty = bare_type(written);
         if is_param(ty) {

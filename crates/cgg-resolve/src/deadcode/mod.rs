@@ -724,8 +724,9 @@ fn overrides_from_outside(
         .filter(|c| MARKS_OVERRIDES.contains(&c.language.as_str()))
         .filter(|c| is_marked_override(c))
         .collect();
+    let of_rust = contracts.impls_of_outside_traits(facts);
     if marked.is_empty() {
-        return Default::default();
+        return of_rust.into_iter().collect();
     }
     let reached = graph
         .edges
@@ -756,6 +757,7 @@ fn overrides_from_outside(
                 .map(|base| (c.id, base))
         })
         .chain(of_cpp)
+        .chain(of_rust)
         .collect()
 }
 
@@ -869,6 +871,31 @@ impl<'a> Contracts<'a> {
             go,
             graph,
         }
+    }
+
+    /// The Rust methods written in an `impl` of a trait that the standard
+    /// library or a crate of the file's manifest declares, with the trait.
+    fn impls_of_outside_traits(&self, facts: &[FileFacts]) -> Vec<(CallableId, String)> {
+        let files: std::collections::HashMap<_, &FileFacts> = facts
+            .iter()
+            .filter(|f| f.language == "rust")
+            .map(|f| (f.file, f))
+            .collect();
+        let impls = self.graph.callables.values().filter(|c| {
+            c.language == "rust" && !c.synthetic && c.trait_impl_target.is_some()
+        });
+        impls
+            .filter_map(|c| {
+                let name = crate::dispatch::type_stem(c.trait_impl_target.as_deref()?);
+                let written = crate::cross_file::rust_trait_path(&c.qualified_name)?;
+                let outside = !self.rust_traits.contains(name)
+                    && crate::cross_file::rust_names_dependency(
+                        files.get(&c.file)?,
+                        written,
+                    );
+                outside.then(|| (c.id, name.to_string()))
+            })
+            .collect()
     }
 
     fn declares_member(&self, lang: &str, owner: &str, name: &str) -> bool {
@@ -1435,6 +1462,34 @@ pub fn analyze(
         } else {
             None
         };
+    }
+
+    // A Rust trait's item is called through each implementation a call
+    // reaches: the trait needs it for as long as one is live.
+    for i in 0..n as u32 {
+        let Some(nd) = category[i as usize].and_then(|_| node_at(i)) else {
+            continue;
+        };
+        if nd.language != "rust" || nd.trait_impl_target.is_some() {
+            continue;
+        }
+        let owner = owner_stem(&nd.qualified_name);
+        let (mut live, mut in_tests) = (false, false);
+        for (s, _) in adjacency.succ(i) {
+            let implements = node_at(s).is_some_and(|x| {
+                x.simple_name == nd.simple_name
+                    && x.trait_impl_target
+                        .as_deref()
+                        .is_some_and(|t| Some(crate::dispatch::type_stem(t)) == owner)
+            });
+            live |= implements && live_prod[s as usize];
+            in_tests |= implements && live_any[s as usize];
+        }
+        if live {
+            category[i as usize] = None;
+        } else if in_tests {
+            category[i as usize] = Some(FindingCategory::OnlyUsedByTests);
+        }
     }
 
     let candidates = category.iter().filter(|c| c.is_some()).count() as u32;

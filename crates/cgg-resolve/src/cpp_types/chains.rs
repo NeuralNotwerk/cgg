@@ -144,7 +144,12 @@ impl<'a> Chain<'a> {
             Head::Inner(c) => c.callees(out),
             _ => {}
         }
-        out.extend(self.steps.iter().filter(|s| s.called.is_some()).map(|s| s.name));
+        out.extend(
+            self.steps
+                .iter()
+                .filter(|s| s.called.is_some())
+                .map(|s| s.name),
+        );
     }
 }
 

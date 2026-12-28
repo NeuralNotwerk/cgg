@@ -1583,6 +1583,29 @@ pub struct OutsideReceiver {
     /// The methods it was reached through. One a trait of the tree declares
     /// may have returned a type of the tree.
     pub via: Vec<String>,
+    /// The declarations of the tree it was read from, whose types have to be
+    /// other crates' too.
+    pub from: Vec<RustDeclared>,
+}
+
+/// A declaration of the tree a Rust value's type is read from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum RustDeclared {
+    /// A free function, by the path it is called by.
+    Function(String),
+    /// A method or associated function of a type or trait, by bare names.
+    Method(String, String),
+    Field(String, String),
+}
+
+/// What a Rust function returns or a field holds: `types` when it is made of
+/// other crates' types alone (see [`OutsideReceiver::types`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RustMade {
+    /// A free function goes by its name alone here.
+    pub of: RustDeclared,
+    pub start_byte: u32,
+    pub types: Option<Vec<String>>,
 }
 
 /// The two-phase AST pass output for a single file.
@@ -2332,6 +2355,10 @@ pub struct FileFacts {
     /// another crate's path. In-memory only.
     #[serde(skip)]
     pub rust_outside_receivers: Vec<OutsideReceiver>,
+    /// Rust: what the file's functions return and its structs hold.
+    /// In-memory only.
+    #[serde(skip)]
+    pub rust_made: Vec<RustMade>,
     /// The symbols the file uses by a literal name: looked up in a library
     /// loaded at run time, or called through cgo. In-memory only.
     #[serde(skip)]
@@ -4147,6 +4174,7 @@ impl FileFacts {
             star_imports: Vec::new(),
             rust_declared_receivers: Vec::new(),
             rust_outside_receivers: Vec::new(),
+            rust_made: Vec::new(),
             symbol_lookups: Vec::new(),
             foreign_decls: Vec::new(),
             c_linkage: None,

@@ -157,7 +157,7 @@ pub(super) fn extract_fragment(
         bases: vec![Vec::new(); classes],
         extra_attrs: Vec::new(),
         call_frames: Vec::new(),
-            returns: Vec::new(),
+        returns: Vec::new(),
         opened: super::cpp_ns_macros::Open::default(),
     };
     w.walk(tree.root_node());

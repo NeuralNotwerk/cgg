@@ -125,8 +125,7 @@ impl<'a> ClassAliases<'a> {
             if a.param {
                 return None;
             }
-            let (class, dependent) =
-                self.place(a.target, &a.scope, a.file, depth - 1)?;
+            let (class, dependent) = self.place(a.target, &a.scope, a.file, depth - 1)?;
             Some((class, dependent || a.dependent))
         });
         let first = read.next()??;
@@ -267,9 +266,7 @@ impl CppBases {
                 // `typedef B TB; struct A : TB {…}`: `A` derives from `B`.
                 if !in_scope && aliases.by_name.contains_key(bare) {
                     let from = scope_of(&class).unwrap_or("");
-                    if let Some((path, _)) =
-                        aliases.place(w, from, file, ALIAS_DEPTH)
-                    {
+                    if let Some((path, _)) = aliases.place(w, from, file, ALIAS_DEPTH) {
                         let slot = t.settled.entry(class.clone()).or_default();
                         let bare = last_segment(&path);
                         if !slot.iter().any(|b| b == bare) {
