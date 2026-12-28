@@ -59,7 +59,11 @@ pub(crate) fn calls(
         HashMap<(&'a str, &'a str, &'a str, bool), Vec<(&'a FileFacts, &'a DefRecord)>>;
     let mut methods = Methods::new();
     for f in facts.iter().filter(|f| is_js(f)) {
-        for d in f.definitions.iter().filter(|d| twice.contains(&d.simple_name)) {
+        for d in f
+            .definitions
+            .iter()
+            .filter(|d| twice.contains(&d.simple_name))
+        {
             if let Some(kind) = is_static(d)
                 && let Some(key) = links.def_key(f.file, d.start_byte)
             {
@@ -95,16 +99,14 @@ pub(crate) fn calls(
                 || values.contains(&(r.site_byte, r.name.as_str()));
             let lang = f.language.as_str();
             let (key, kind) = if matches!(on, "this" | "super") {
-                let spans =
-                    spans.get_or_insert_with(|| SpanIndex::build(&f.definitions));
+                let spans = spans.get_or_insert_with(|| SpanIndex::build(&f.definitions));
                 let Some(d) = spans.enclosing(&f.definitions, r.site_byte) else {
                     continue;
                 };
                 let d = &f.definitions[d];
                 let kind = match d.variant {
                     DefVariant::StaticMethod => true,
-                    DefVariant::InherentMethod
-                    | DefVariant::Constructor => false,
+                    DefVariant::InherentMethod | DefVariant::Constructor => false,
                     _ => continue,
                 };
                 match links.def_key(f.file, d.start_byte) {

@@ -128,6 +128,17 @@ enum Returns {
     Several,
 }
 
+/// What a type parameter stands for.
+#[derive(Clone, Copy)]
+enum Params {
+    /// A class's or an alias's: what it is given where it is named.
+    Given,
+    /// A function's in its own body: its bound.
+    Within,
+    /// A function's to its callers, where each call chooses.
+    Open,
+}
+
 struct Walker<'a> {
     src: &'a [u8],
     values: Vec<Value<'a>>,
@@ -348,7 +359,7 @@ impl<'a> Walker<'a> {
     /// The written return type of a function or method.
     fn return_type(&mut self, f: Node<'a>) -> TsType {
         let mark = self.type_params.len();
-        self.push_type_params(f, false);
+        self.push_type_params(f, Params::Open);
         let ty = f
             .child_by_field_name("return_type")
             .map_or(TsType::Unknown, |t| self.ty(t, 0));
@@ -356,9 +367,8 @@ impl<'a> Walker<'a> {
         ty
     }
 
-    /// Those `node` declares. A class's stand for its arguments (`own`), a
-    /// function's for their bounds.
-    fn push_type_params(&mut self, node: Node<'a>, own: bool) {
+    /// Those `node` declares.
+    fn push_type_params(&mut self, node: Node<'a>, used: Params) {
         let Some(list) = node.child_by_field_name("type_parameters") else {
             return;
         };
@@ -375,10 +385,10 @@ impl<'a> Walker<'a> {
                 .child_by_field_name("constraint")
                 .and_then(|b| b.named_child(0))
                 .map_or(TsType::Unknown, |b| self.ty(b, 1));
-            let ty = if own {
-                TsType::Param(i as u32, Box::new(bound))
-            } else {
-                bound
+            let ty = match used {
+                Params::Given => TsType::Param(i as u32, Box::new(bound)),
+                Params::Within => bound,
+                Params::Open => TsType::Unknown,
             };
             self.params_named.insert(self.text(name));
             self.type_params.push((self.text(name), ty));
@@ -390,13 +400,11 @@ impl<'a> Walker<'a> {
             return TsType::Unknown;
         }
         let first = |n: Node<'a>| n.named_child(0);
-        let inner = |n: Option<Node<'a>>| n.map_or(TsType::Unknown, |k| self.ty(k, depth + 1));
+        let inner =
+            |n: Option<Node<'a>>| n.map_or(TsType::Unknown, |k| self.ty(k, depth + 1));
         match n.kind() {
-            "type_annotation"
-            | "readonly_type"
-            | "parenthesized_type"
-            | "optional_type"
-            | "constraint" => inner(first(n)),
+            "type_annotation" | "readonly_type" | "parenthesized_type"
+            | "optional_type" | "constraint" => inner(first(n)),
             "type_identifier" | "nested_type_identifier" | "identifier" => {
                 self.named(self.text(n), Vec::new())
             }
@@ -476,10 +484,7 @@ impl<'a> Walker<'a> {
                         "index_signature" => {
                             let t = inner(k.child_by_field_name("type"));
                             return if n.named_child_count() == 1 {
-                                TsType::Named(
-                                    "Record".into(),
-                                    vec![TsType::Primitive, t],
-                                )
+                                TsType::Named("Record".into(), vec![TsType::Primitive, t])
                             } else {
                                 TsType::Unknown
                             };
@@ -514,10 +519,12 @@ impl<'a> Walker<'a> {
     fn class(&mut self, node: Node<'a>) {
         let top = self.depth == 0;
         let held = std::mem::take(&mut self.held);
-        let name = node.child_by_field_name("name").map_or(held, |n| self.text(n));
+        let name = node
+            .child_by_field_name("name")
+            .map_or(held, |n| self.text(n));
         let mark = self.enter();
         let (this, returns) = (self.this, std::mem::take(&mut self.returns));
-        self.push_type_params(node, true);
+        self.push_type_params(node, Params::Given);
         let at = self.out.classes.len();
         self.out.classes.push(TsClass {
             name: name.to_string(),
@@ -612,7 +619,10 @@ impl<'a> Walker<'a> {
         for p in params.named_children(&mut c) {
             let mut kc = p.walk();
             let property = p.children(&mut kc).any(|k| {
-                matches!(k.kind(), "accessibility_modifier" | "readonly" | "override_modifier")
+                matches!(
+                    k.kind(),
+                    "accessibility_modifier" | "readonly" | "override_modifier"
+                )
             });
             let name = p
                 .child_by_field_name("pattern")
@@ -647,9 +657,9 @@ impl<'a> Walker<'a> {
                     _ => TsType::Unknown,
                 }
             }
-            "as_expression" => v
-                .named_child(1)
-                .map_or(TsType::Unknown, |t| self.ty(t, 0)),
+            "as_expression" => {
+                v.named_child(1).map_or(TsType::Unknown, |t| self.ty(t, 0))
+            }
             "arrow_function" | "function_expression" => TsType::Function(Box::new(
                 v.child_by_field_name("return_type")
                     .filter(|_| v.child_by_field_name("type_parameters").is_none())
@@ -671,7 +681,7 @@ impl<'a> Walker<'a> {
         if !matches!(node.kind(), "arrow_function" | "method_definition") {
             self.this = TS_NONE;
         }
-        self.push_type_params(node, false);
+        self.push_type_params(node, Params::Within);
         if let Some(name) = node
             .child_by_field_name("name")
             .filter(|_| node.kind() == "function_expression")
@@ -733,7 +743,7 @@ impl<'a> Walker<'a> {
         let marks: Vec<&str> = node.children(&mut c).map(|k| k.kind()).collect();
         let result = match written {
             Some(t) if t.kind() == "type_annotation" => {
-                let ty = self.ty(t, 0);
+                let ty = self.return_type(node);
                 self.of(ty)
             }
             // `x is A`, `asserts x`.
@@ -842,8 +852,12 @@ impl<'a> Walker<'a> {
     /// Reads `node` and what is in it; returns the value it is.
     fn visit(&mut self, node: Node<'a>) -> u32 {
         match node.kind() {
-            "comment" | "type_annotation" | "type_arguments" | "type_parameters"
-            | "property_identifier" | "import_statement" => TS_NONE,
+            "comment"
+            | "type_annotation"
+            | "type_arguments"
+            | "type_parameters"
+            | "property_identifier"
+            | "import_statement" => TS_NONE,
             "identifier" => {
                 let name = self.text(node);
                 match self.locals.get(name) {
@@ -886,12 +900,11 @@ impl<'a> Walker<'a> {
                 let v = node.named_child(0).map_or(TS_NONE, |k| self.visit(k));
                 self.off(v, Value::Await(v))
             }
-            "parenthesized_expression" | "non_null_expression"
+            "parenthesized_expression"
+            | "non_null_expression"
             | "satisfies_expression" => {
                 let mut c = node.walk();
-                let first = node
-                    .named_children(&mut c)
-                    .find(|k| k.kind() != "comment");
+                let first = node.named_children(&mut c).find(|k| k.kind() != "comment");
                 first.map_or(TS_NONE, |k| self.visit(k))
             }
             "as_expression" => {
@@ -942,7 +955,9 @@ impl<'a> Walker<'a> {
             | "function_declaration"
             | "generator_function_declaration"
             | "method_definition" => self.function(node, None),
-            "class" | "class_declaration" | "abstract_class_declaration"
+            "class"
+            | "class_declaration"
+            | "abstract_class_declaration"
             | "interface_declaration" => {
                 self.class(node);
                 TS_NONE
@@ -1037,6 +1052,10 @@ impl<'a> Walker<'a> {
             self.children(node);
             return TS_NONE;
         };
+        // `await f<A>()` is parsed as a call of `await f`.
+        let awaited = func.kind() == "await_expression"
+            && node.child_by_field_name("type_arguments").is_some();
+        let func = func.named_child(0).filter(|_| awaited).unwrap_or(func);
         let callee = self.visit(func);
         if callee != TS_NONE
             && func.kind() == "member_expression"
@@ -1069,7 +1088,12 @@ impl<'a> Walker<'a> {
                 given.push(v);
             }
         }
-        self.off(callee, Value::Call(callee, given))
+        let v = self.off(callee, Value::Call(callee, given));
+        if awaited {
+            self.off(v, Value::Await(v))
+        } else {
+            v
+        }
     }
 
     /// Whether the value `v` needs more than the name's own type: the type
@@ -1126,7 +1150,7 @@ impl<'a> Walker<'a> {
             return;
         };
         let mark = self.type_params.len();
-        self.push_type_params(node, true);
+        self.push_type_params(node, Params::Given);
         let ty = node
             .child_by_field_name("value")
             .map_or(TsType::Unknown, |t| self.ty(t, 0));
@@ -1138,12 +1162,13 @@ impl<'a> Walker<'a> {
     fn held_class(&self, declarator: Node<'a>) -> Option<&'a str> {
         let name = declarator.child_by_field_name("name")?;
         let value = declarator.child_by_field_name("value")?;
-        (name.kind() == "identifier" && value.kind() == "class")
-            .then(|| self.text(name))
+        (name.kind() == "identifier" && value.kind() == "class").then(|| self.text(name))
     }
 
     fn variable(&mut self, node: Node<'a>) {
-        if self.depth == 0 && let Some(name) = self.held_class(node) {
+        if self.depth == 0
+            && let Some(name) = self.held_class(node)
+        {
             self.held = name;
             self.field(node, "value");
             return;

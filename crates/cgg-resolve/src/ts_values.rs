@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cgg_core::typescript::{TS_NONE, TsClass, TsFacts, TsType, TsValue};
-use cgg_core::{DefRecord, FileFacts, Graph, NsCall};
+use cgg_core::{DefRecord, DefVariant, FileFacts, Graph, NsCall};
 use rayon::prelude::*;
 
 use crate::class_scope::{BaseLinks, Placed};
@@ -36,8 +36,10 @@ enum Ty {
     Unknown,
     Null,
     Primitive,
-    /// A class or interface of the tree by its key, with its arguments.
-    Class(Arc<str>, Arc<[Ty]>),
+    /// A class or interface of the tree by its key, with its arguments;
+    /// none for the class around the code, whose parameters stand for their
+    /// bounds.
+    Class(Arc<str>, Option<Arc<[Ty]>>),
     /// The class itself, whose static members are read.
     Static(Arc<str>),
     /// The class at a place of a file, which no other code names.
@@ -111,7 +113,8 @@ enum Settled {
 /// Binds the calls of [`TsFacts::sites`] whose receiver's type is settled, and
 /// those [`crate::js_statics`] tells apart.
 pub fn settle(graph: &Graph, facts: &mut [FileFacts]) {
-    let calls = |f: &FileFacts| f.typescript.as_ref().is_some_and(|t| !t.sites.is_empty());
+    let calls =
+        |f: &FileFacts| f.typescript.as_ref().is_some_and(|t| !t.sites.is_empty());
     let twice = crate::js_statics::declared_twice(facts);
     if twice.is_empty() && !facts.iter().any(calls) {
         return;
@@ -166,7 +169,7 @@ struct Tree<'a> {
     vocab: &'a crate::heads::WorkspaceVocab,
     /// The declarations of each class, by key.
     classes: HashMap<Arc<str>, Vec<At>>,
-    /// (class key, member) -> the callables, by file and place.
+    /// (class key, member) -> the instance methods, by file and place.
     methods: HashMap<(&'a str, &'a str), Vec<At>>,
     /// Exported or not, the typed names of the files' own level.
     named: HashMap<&'a str, Vec<(u32, &'a TsType)>>,
@@ -202,6 +205,11 @@ impl<'a> Tree<'a> {
                     let mut to = d.signature_hint.split(".prototype.");
                     if path.next().is_some_and(built_in_type)
                         || to.next().is_some_and(built_in_type) && to.next().is_some()
+                        // A value of the built-in type may be one of a
+                        // class of the tree under it.
+                        || d.base_types.iter().any(|b| {
+                            built_in_type(b.split('<').next().unwrap_or(b).trim())
+                        })
                     {
                         added.insert(d.simple_name.as_str());
                     } else {
@@ -212,7 +220,18 @@ impl<'a> Tree<'a> {
             if f.language != LANG {
                 continue;
             }
-            for (n, d) in f.definitions.iter().enumerate() {
+            for (n, d) in f.definitions.iter().enumerate().filter(|(_, d)| {
+                !matches!(
+                    d.variant,
+                    DefVariant::StaticMethod
+                        | DefVariant::Constructor
+                        | DefVariant::Property
+                        | DefVariant::FreeFunction
+                        | DefVariant::AsyncFunction
+                        | DefVariant::NamedClosure
+                        | DefVariant::NamedLambda
+                )
+            }) {
                 if let Some(key) = links.def_key(f.file, d.start_byte) {
                     let at = (key, d.simple_name.as_str());
                     out.methods.entry(at).or_default().push((i, n as u32));
@@ -263,8 +282,19 @@ fn built_in_type(name: &str) -> bool {
             | "Boolean"
             | "Set"
             | "Map"
+            | "ReadonlySet"
+            | "ReadonlyMap"
+            | "WeakMap"
             | "Promise"
+            | "PromiseLike"
             | "Iterator"
+            | "Iterable"
+            | "IterableIterator"
+            | "Generator"
+            | "AsyncIterable"
+            | "AsyncIterator"
+            | "AsyncIterableIterator"
+            | "AsyncGenerator"
             | "Object"
     )
 }
@@ -357,9 +387,7 @@ impl<'t, 'a> View<'t, 'a> {
             let f = &tree.facts[*file as usize];
             (f, &f.definitions[*def as usize])
         });
-        let defs: Vec<(&FileFacts, &DefRecord)> = defs
-            .filter(|(_, d)| d.variant != cgg_core::DefVariant::StaticMethod)
-            .collect();
+        let defs: Vec<(&FileFacts, &DefRecord)> = defs.collect();
         // Several are an interface's overloads.
         let (file, d) = *defs.first()?;
         defs.iter()
@@ -405,12 +433,12 @@ impl<'t, 'a> View<'t, 'a> {
         };
         match v {
             TsValue::Null => Ty::Null,
-            TsValue::Of(ty) => self.lower(self.at, ty, &[], 0),
+            TsValue::Of(ty) => self.lower(self.at, ty, None, 0),
             TsValue::Global(name) => self.global(name),
             TsValue::This(class, is_static) => match self.ts.classes[*class as usize] {
                 ref c if c.top => match (self.placed(self.at, &c.name), is_static) {
                     (Some(key), true) => Ty::Static(key),
-                    (Some(key), false) => Ty::Class(key, Arc::new([])),
+                    (Some(key), false) => Ty::Class(key, None),
                     (None, _) => Ty::Local(self.at, *class, *is_static),
                 },
                 _ => Ty::Local(self.at, *class, *is_static),
@@ -437,8 +465,10 @@ impl<'t, 'a> View<'t, 'a> {
                 let args: Vec<Ty> = args.iter().map(get).collect();
                 self.result(&get(callee), &args)
             }
-            TsValue::New(ty, first) => match self.lower(self.at, ty, &[], 0) {
-                Ty::Set(t) if *t == Ty::Unknown => Ty::Set(Arc::new(get(first).element())),
+            TsValue::New(ty, first) => match self.lower(self.at, ty, None, 0) {
+                Ty::Set(t) if *t == Ty::Unknown => {
+                    Ty::Set(Arc::new(get(first).element()))
+                }
                 Ty::Map(kv) if *kv == (Ty::Unknown, Ty::Unknown) => {
                     match get(first).element() {
                         Ty::Tuple(p) if p.len() == 2 => {
@@ -472,8 +502,8 @@ impl<'t, 'a> View<'t, 'a> {
     }
 
     /// The type `ty`, as the file at `file` writes it; `args` are those of
-    /// the class or alias it stands in.
-    fn lower(&self, file: u32, ty: &'a TsType, args: &[Ty], depth: u32) -> Ty {
+    /// the class or alias it stands in, none in its own code.
+    fn lower(&self, file: u32, ty: &'a TsType, args: Option<&[Ty]>, depth: u32) -> Ty {
         if depth > TYPE_DEPTH {
             return Ty::Unknown;
         }
@@ -483,13 +513,13 @@ impl<'t, 'a> View<'t, 'a> {
             TsType::Primitive => Ty::Primitive,
             TsType::Array(t) => array(low(t)),
             TsType::Tuple(parts) => Ty::Tuple(parts.iter().map(low).collect()),
-            TsType::Object(fields) => Ty::Object(
-                fields.iter().map(|(n, t)| (n.clone(), low(t))).collect(),
-            ),
+            TsType::Object(fields) => {
+                Ty::Object(fields.iter().map(|(n, t)| (n.clone(), low(t))).collect())
+            }
             TsType::Function(t) => Ty::Function(Arc::new(low(t))),
-            TsType::Param(i, bound) => match args.get(*i as usize) {
-                Some(t) if *t != Ty::Unknown => t.clone(),
-                _ => low(bound),
+            TsType::Param(i, bound) => match args {
+                Some(given) => given.get(*i as usize).cloned().unwrap_or(Ty::Unknown),
+                None => low(bound),
             },
             TsType::Named(name, written) => {
                 let given: Vec<Ty> = written.iter().map(low).collect();
@@ -503,18 +533,21 @@ impl<'t, 'a> View<'t, 'a> {
         let Some(ts) = f.typescript.as_ref() else {
             return Ty::Unknown;
         };
-        let own = ts.type_names.binary_search_by(|n| n.as_str().cmp(name)).is_ok();
+        let own = ts
+            .type_names
+            .binary_search_by(|n| n.as_str().cmp(name))
+            .is_ok();
         if let Some((_, t)) = ts.aliases.iter().find(|(n, _)| n == name) {
-            return self.lower(file, t, args, depth + 1);
+            return self.lower(file, t, Some(args), depth + 1);
         }
         if let Some(key) = self.placed(file, name) {
-            return Ty::Class(key, args.into());
+            return Ty::Class(key, Some(args.into()));
         }
         if own {
             // An alias another file of the tree declares.
             return match self.tree.aliases.get(name).map(Vec::as_slice) {
                 Some([(of, t)]) if *of != file && !self.outside(file, name) => {
-                    self.lower(*of, t, args, depth + 1)
+                    self.lower(*of, t, Some(args), depth + 1)
                 }
                 _ => Ty::Unknown,
             };
@@ -525,10 +558,13 @@ impl<'t, 'a> View<'t, 'a> {
             "Set" | "ReadonlySet" => Ty::Set(Arc::new(arg(0))),
             "Map" | "ReadonlyMap" | "WeakMap" => Ty::Map(Arc::new((arg(0), arg(1)))),
             "Promise" | "PromiseLike" => Ty::Promise(Arc::new(arg(0).awaited())),
-            "Iterable" | "IterableIterator" | "Iterator" | "Generator"
-            | "AsyncIterable" | "AsyncIterableIterator" | "AsyncGenerator" => {
-                Ty::Iter(Arc::new(arg(0)))
-            }
+            "Iterable"
+            | "IterableIterator"
+            | "Iterator"
+            | "Generator"
+            | "AsyncIterable"
+            | "AsyncIterableIterator"
+            | "AsyncGenerator" => Ty::Iter(Arc::new(arg(0))),
             "Record" => Ty::Record(Arc::new(arg(1))),
             "Awaited" => arg(0).awaited(),
             "Readonly" | "NonNullable" | "Required" | "Partial" => arg(0),
@@ -558,9 +594,11 @@ impl<'t, 'a> View<'t, 'a> {
             return read(&crate::heads::FileHeads::build(f, self.tree.vocab));
         }
         let mut heads = self.heads.borrow_mut();
-        read(heads.get_or_insert_with(|| {
-            crate::heads::FileHeads::build(f, self.tree.vocab)
-        }))
+        read(
+            heads.get_or_insert_with(|| {
+                crate::heads::FileHeads::build(f, self.tree.vocab)
+            }),
+        )
     }
 
     /// The value of a name the file's scopes do not bind.
@@ -587,7 +625,7 @@ impl<'t, 'a> View<'t, 'a> {
         let mut types = of
             .iter()
             .filter(|(file, _)| *file != self.at)
-            .map(|(file, t)| self.lower(*file, t, &[], 0));
+            .map(|(file, t)| self.lower(*file, t, Some(&[]), 0));
         match types.next() {
             Some(t) if types.all(|o| o == t) => t,
             _ => Ty::Unknown,
@@ -598,14 +636,16 @@ impl<'t, 'a> View<'t, 'a> {
     fn read(&self, on: &Ty, name: &str) -> Ty {
         match on {
             Ty::Class(key, args) => {
-                let found = self.declared(key, name).map(|m| (m, &args[..])).or_else(|| {
-                    let base = self
-                        .tree
-                        .links
-                        .nearest_settled(LANG, key, |k| self.declared(k, name).is_some())?;
-                    // A base's own type parameters are not followed.
-                    self.declared(&base, name).map(|m| (m, &[][..]))
-                });
+                let found = self
+                    .declared(key, name)
+                    .map(|m| (m, args.as_deref()))
+                    .or_else(|| {
+                        let base = self.tree.links.nearest_settled(LANG, key, |k| {
+                            self.declared(k, name).is_some()
+                        })?;
+                        // A base's own type parameters are not followed.
+                        self.declared(&base, name).map(|m| (m, Some(&[][..])))
+                    });
                 found.map_or(Ty::Unknown, |((file, ty), args)| {
                     self.lower(file, ty, args, 0)
                 })
@@ -615,10 +655,10 @@ impl<'t, 'a> View<'t, 'a> {
                 .classes
                 .get(key)
                 .and_then(|of| self.member(of, name, true))
-                .map_or(Ty::Unknown, |(file, ty)| self.lower(file, ty, &[], 0)),
+                .map_or(Ty::Unknown, |(file, ty)| self.lower(file, ty, Some(&[]), 0)),
             Ty::Local(file, class, is_static) => self
                 .member(&[(*file, *class)], name, *is_static)
-                .map_or(Ty::Unknown, |(file, ty)| self.lower(file, ty, &[], 0)),
+                .map_or(Ty::Unknown, |(file, ty)| self.lower(file, ty, Some(&[]), 0)),
             Ty::Object(fields) => fields
                 .iter()
                 .find(|(n, _)| n == name)
@@ -673,10 +713,8 @@ impl<'t, 'a> View<'t, 'a> {
             (Ty::Mixed(parts), "map" | "filter" | "slice" | "find" | "concat") => {
                 match same(parts) {
                     Ty::Unknown => Ty::Unknown,
-                    t => self.result(
-                        &Ty::Method(Arc::new(array(t)), Arc::from(name)),
-                        args,
-                    ),
+                    t => self
+                        .result(&Ty::Method(Arc::new(array(t)), Arc::from(name)), args),
                 }
             }
             (Ty::Set(t), "values" | "keys") => Ty::Iter(t.clone()),
@@ -692,13 +730,12 @@ impl<'t, 'a> View<'t, 'a> {
             (Ty::Promise(_), "finally") => on.clone(),
             (Ty::Global(of), _) => match (&**of, name, first) {
                 ("Object", "values", Some(Ty::Record(t))) => Ty::Array(t.clone()),
-                ("Object", "entries", Some(Ty::Record(t))) => match pairs(
-                    Ty::Primitive,
-                    (**t).clone(),
-                ) {
-                    Ty::Iter(t) => Ty::Array(t),
-                    _ => Ty::Unknown,
-                },
+                ("Object", "entries", Some(Ty::Record(t))) => {
+                    match pairs(Ty::Primitive, (**t).clone()) {
+                        Ty::Iter(t) => Ty::Array(t),
+                        _ => Ty::Unknown,
+                    }
+                }
                 ("Object", "freeze", Some(t)) => t.clone(),
                 ("Array", "from", Some(t)) => match args.get(1) {
                     None => array(t.element()),

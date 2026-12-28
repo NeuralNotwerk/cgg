@@ -81,6 +81,41 @@ impl<'a> DartExtensions<'a> {
         out
     }
 
+    /// Whether a value of the type `ty` has the extension member `c`, by what
+    /// the tree declares or `dart:core` does.
+    pub(crate) fn takes(
+        &self,
+        c: CallableId,
+        ty: &str,
+        bases: &HashMap<(String, String), Vec<String>>,
+    ) -> bool {
+        let Some(&on) = self.on.get(&c) else {
+            return false;
+        };
+        if on == ty || matches!(on, "*" | "Object" | "dynamic") {
+            return true;
+        }
+        if !self.classes.contains(ty) {
+            return !self.declared.contains(ty) && supers(ty).contains(&on);
+        }
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut frontier = vec![ty];
+        for _ in 0..8 {
+            let mut next: Vec<&str> = Vec::new();
+            for t in frontier.into_iter().filter(|t| seen.insert(t)) {
+                let above = bases.get(&("dart".to_string(), t.to_string()));
+                for b in above.into_iter().flatten() {
+                    if b.trim_start_matches(OUTSIDE_BASE) == on {
+                        return true;
+                    }
+                    next.push(b);
+                }
+            }
+            frontier = next;
+        }
+        false
+    }
+
     /// Whether a value of the type `ty` can have the member `c`: not when `c`
     /// is of an `extension` on a type `ty` is known not to be.
     pub(crate) fn may_take(

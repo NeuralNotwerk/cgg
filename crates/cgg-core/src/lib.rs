@@ -21,7 +21,6 @@ pub mod apex;
 pub mod audit;
 pub mod cpu;
 pub mod csharp;
-pub mod typescript;
 pub mod deadcode;
 pub mod external;
 pub mod externals;
@@ -46,6 +45,7 @@ pub mod solidity;
 pub mod starlark;
 pub mod stdlib;
 pub mod testfile;
+pub mod typescript;
 mod verilog;
 pub mod version;
 

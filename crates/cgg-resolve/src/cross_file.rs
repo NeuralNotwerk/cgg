@@ -5367,6 +5367,30 @@ pub fn resolve(
                     }
                     (!cids.is_empty()).then_some(cids)
                 });
+                // Nor does the lookup by owner know the members extensions
+                // give the type a value is declared with.
+                let resolved = resolved.or_else(|| {
+                    let ty = r.receiver_hint.trim();
+                    if lang != "dart"
+                        || r.weak_receiver_type
+                        || !cgg_lang::receiver::dart_type_name(ty)
+                        || heads.locals.shadows_receiver_head(r)
+                    {
+                        return None;
+                    }
+                    let mut found: Vec<CallableId> = dart_extensions
+                        .get(r.name.as_str())?
+                        .iter()
+                        .map(|(id, _)| *id)
+                        .filter(|c| dart_takes.takes(*c, ty, &bases_by_owner))
+                        .collect();
+                    found.sort_unstable_by_key(|c| c.as_u64());
+                    let fits = !found.is_empty() && found.len() <= fanout_cap;
+                    fits.then(|| {
+                        (external, refused_module, fanout_rec) = (None, None, None);
+                        found
+                    })
+                });
                 // An inherited member: the class declaring it must be an
                 // ancestor by where each base leads, not by name alone.
                 let resolved = match enclosing {
@@ -5540,7 +5564,15 @@ pub fn resolve(
                         (no_ctor, by_name, instance_guess) = (false, false, false);
                         zig_certain = false;
                         capped = 0;
-                        module_certain = cids.len() == 1;
+                        // A TypeScript interface's overloads are one method,
+                        // narrowed below as every overload set is.
+                        module_certain = cids.len() == 1
+                            || lang == "typescript"
+                                && cids.iter().all(|c| {
+                                    graph.callables.get(c).is_some_and(|n| {
+                                        n.attributes.iter().any(|a| a == "abstract")
+                                    })
+                                });
                         if cids.is_empty() {
                             let path = ns.qn.rsplit_once('.').map_or("", |(p, _)| p);
                             // A bare Lua, Nix or R name is no module's.
@@ -6153,8 +6185,7 @@ pub fn resolve(
                     let selected = matches!(
                         lang.as_str(),
                         "apex" | "java" | "javascript" | "typescript"
-                    )
-                        && facts.ns_calls.contains_key(&ri);
+                    ) && facts.ns_calls.contains_key(&ri);
                     let cids = if !selected
                         && (r.arity.is_some()
                         || matches!(
@@ -12153,6 +12184,11 @@ fn js_member_of(
     let base = match declares {
         true if built => on,
         true => return None,
+        false if n.language == "dart" => links.nearest_applied(&on, |k| {
+            of(k)
+                .iter()
+                .any(|c| !c.attributes.iter().any(|a| a == "abstract"))
+        })?,
         false => links.nearest_settled(&n.language, &on, |k| !of(k).is_empty())?,
     };
     match of(&base).as_slice() {
