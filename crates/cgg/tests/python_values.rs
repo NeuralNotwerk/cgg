@@ -341,3 +341,50 @@ fn a_class_that_holds_another_does_not_stand_for_it() {
         &["a.App.add_rule medium", "a.Blueprint.add_rule medium"],
     );
 }
+
+/// The same with both classes in one file.
+#[test]
+fn a_queue_of_queues_does_not_stand_for_one() {
+    let es = edges(&[
+        (
+            "a.py",
+            "class One:\n    def put_one(self): pass\n\
+             class Many:\n    def __init__(self):\n\
+             \x20       self.of: dict[str, One] = {}\n    def put_one(self):\n\
+             \x20       q = self.of['a']\n        q.put_one()\n",
+        ),
+        ("b.py", "def t(q):\n    q.put_one()\n"),
+    ]);
+    only(&es, "a.Many.put_one", &["a.One.put_one high"]);
+    only(
+        &es,
+        "b.t",
+        &["a.Many.put_one medium", "a.One.put_one medium"],
+    );
+}
+
+/// A value declared `type[Base]` may be any class derived from it; a class
+/// written by its name is that one.
+#[test]
+fn a_class_held_as_a_value_may_be_a_derived_one() {
+    let es = edges(&[
+        (
+            "a.py",
+            "class Base:\n    @classmethod\n    def tools(cls): pass\n\
+             class One(Base):\n    @classmethod\n    def tools(cls): pass\n",
+        ),
+        (
+            "b.py",
+            "import a\nfrom a import Base, One\n\
+             ALL: list[type[Base]] = [One]\n\
+             def every():\n    for p in ALL: p.tools()\n\
+             def named():\n    a.Base.tools()\n",
+        ),
+    ]);
+    only(
+        &es,
+        "b.every",
+        &["a.Base.tools medium", "a.One.tools medium"],
+    );
+    only(&es, "b.named", &["a.Base.tools high"]);
+}

@@ -606,7 +606,7 @@ impl<'w, 'a> Eval<'w, 'a> {
                 }
                 let mut to = self.settled(&v, key.1);
                 if let Some(Settled::To(call)) = &mut to
-                    && let Ty::Instance(c) = v.ty
+                    && let Ty::Instance(c) | Ty::Type(c) = v.ty
                     // A `Protocol` read off a guess is no nearer to what runs.
                     && (!typed.contains(&key)
                         || r.weak_receiver_type && world.is_protocol(c))
@@ -842,8 +842,8 @@ impl<'w, 'a> Eval<'w, 'a> {
         }
     }
 
-    /// Whether `v` is an object some code here constructs, so of no class
-    /// derived from the one it names.
+    /// Whether `v` is an object some code here constructs, or a class by its
+    /// name, so of no class derived from the one it names.
     fn constructed(&mut self, m: u32, v: u32, depth: u8) -> bool {
         let module = &self.world.modules[m as usize];
         let Some(values) = module.values.filter(|_| depth < 4) else {
@@ -860,8 +860,11 @@ impl<'w, 'a> Eval<'w, 'a> {
                 })
             }),
             Some(PyValue::Member(on, name)) => {
-                let Ty::Instance(c) = self.value(m, *on).ty else {
-                    return false;
+                let c = match self.value(m, *on).ty {
+                    Ty::Instance(c) => c,
+                    // `shapes.Square`, `Outer.Inner`
+                    Ty::Module(_) | Ty::Type(_) => return true,
+                    _ => return false,
                 };
                 let world = self.world;
                 let line = self.line(c);

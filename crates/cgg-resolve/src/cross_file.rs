@@ -7091,18 +7091,23 @@ pub fn resolve(
                 .map(|(_, of)| of)
                 .collect();
         let new = |e: &CallEdge| {
-            let site = || Some((graph.callables.get(&e.src)?.file, e.site_byte));
-            let owner = || {
-                let n = graph.callables.get(&e.dst)?;
-                (n.language == "swift").then_some(())?;
-                crate::names::split_last_segment(&n.qualified_name).map(|(o, _)| o)
-            };
-            !read.is_empty() && site().is_some_and(|s| read.contains(&s))
-                || !extended.is_empty() && owner().is_some_and(|o| extended.contains(o))
+            !read.is_empty()
+                && graph
+                    .callables
+                    .get(&e.src)
+                    .is_some_and(|n| read.contains(&(n.file, e.site_byte)))
         };
-        let across = out.edges.iter().filter(|e| !new(e));
+        let of_extended = |e: &CallEdge| {
+            !extended.is_empty()
+                && graph.callables.get(&e.dst).is_some_and(|n| {
+                    n.language == "swift"
+                        && crate::names::split_last_segment(&n.qualified_name)
+                            .is_some_and(|(o, _)| extended.contains(o))
+                })
+        };
+        let across = out.edges.iter().filter(|e| !of_extended(e));
         for e in graph.edges.iter().chain(across) {
-            if e.confidence == Confidence::High {
+            if e.confidence == Confidence::High && !new(e) {
                 targets.entry(e.src).or_default().insert(e.dst);
             }
         }
