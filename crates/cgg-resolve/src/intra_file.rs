@@ -2346,7 +2346,13 @@ pub fn link_file_in(
             // Dart and Solidity record a member whose type the name lost
             // (a Dart extension's) as a method; a chain of free functions
             // is top-level code, which names no member bare.
-            let top_level_code = matches!(facts.language.as_str(), "dart" | "solidity")
+            // So does a Swift function of a file read without errors.
+            let told = match facts.language.as_str() {
+                "dart" | "solidity" => true,
+                "swift" => !facts.parse_errors,
+                _ => false,
+            };
+            let top_level_code = told
                 && callers
                     .iter()
                     .all(|c| c.variant == DefVariant::FreeFunction);
