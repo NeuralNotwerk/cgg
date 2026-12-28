@@ -786,8 +786,11 @@ impl<'a> World<'a> {
             for (k, of) in &self.classes[c].order {
                 let class = &self.classes[*k];
                 let before = out.len();
+                // An interface's static method is not inherited.
+                let own = *k == c || class.kind != JavaClassKind::Interface;
                 for f in class.methods.get(name).into_iter().flatten() {
                     if self.takes(*f, count, varargs)
+                        && (own || !self.function(*f).is_static)
                         && !out[..before].iter().any(|(g, _)| self.alike(*g, *f))
                     {
                         out.push((*f, self.above(c, args, of)));
@@ -1388,7 +1391,9 @@ impl<'w, 'a> Eval<'w, 'a> {
                         return self.result(&found, args);
                     }
                 }
-                Named::Outside(p) if !i.star => {
+                Named::Outside(p)
+                    if !i.star || cgg_core::stdlib::java_gives_first(&p, name) =>
+                {
                     return library::static_result(self, &p, name, args);
                 }
                 _ => {}

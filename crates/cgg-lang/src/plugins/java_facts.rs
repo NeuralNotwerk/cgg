@@ -1054,8 +1054,8 @@ impl<'a> Reader<'a> {
                     at
                 }
             };
-            let Some((head, params)) = signature(&d.signature_hint, &d.simple_name)
-            else {
+            let sig = without_annotations(&d.signature_hint);
+            let Some((head, params)) = signature(&sig, &d.simple_name) else {
                 continue;
             };
             let returns = self.written(head.result);
@@ -1146,6 +1146,41 @@ struct Head<'s> {
     is_static: bool,
     /// Empty for a constructor.
     result: &'s str,
+}
+
+/// `List<Label> getLabels()` of `List<@Valid Label> getLabels()`: a generated
+/// member keeps the annotations of the field it is made for.
+fn without_annotations(sig: &str) -> std::borrow::Cow<'_, str> {
+    if !sig.contains('@') {
+        return sig.into();
+    }
+    let mut out = String::with_capacity(sig.len());
+    let mut rest = sig;
+    while let Some(at) = rest.find('@') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        let end = rest
+            .find(|c: char| !c.is_alphanumeric() && c != '.' && c != '_')
+            .unwrap_or(rest.len());
+        rest = &rest[end..];
+        if rest.starts_with('(') {
+            let mut depth = 0;
+            let mut quoted = false;
+            let close = rest.char_indices().find(|(_, c)| {
+                match c {
+                    '"' => quoted = !quoted,
+                    '(' if !quoted => depth += 1,
+                    ')' if !quoted => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            });
+            rest = close.map_or("", |(i, _)| &rest[i + 1..]);
+        }
+        rest = rest.trim_start();
+    }
+    out.push_str(rest);
+    out.into()
 }
 
 /// The parts of `public static List<T> name(A a, B b)`; `None` where the

@@ -1,5 +1,6 @@
 //! Which of the overloads a call names its arguments fit.
 
+use super::library;
 use super::{Args, Eval, Fun, Ty, World, is_primitive, outside};
 use cgg_core::java::{JavaClassKind, JavaExpr};
 
@@ -89,6 +90,48 @@ fn is_plain_interface(path: &str) -> bool {
             | "java.util.Iterator"
             | "java.util.Map"
     )
+}
+
+/// Whether the JDK container `a` is a `p`.
+fn containers(p: &str, a: &str) -> Option<Fit> {
+    let a = library::container(a)?;
+    let last = |path: &str| path.rsplit('.').next().unwrap_or(path).to_string();
+    let fit = match p {
+        "java.util.Map" => a.ends_with("Map") || a.ends_with("Hashtable"),
+        "java.util.Collection" | "java.lang.Iterable" => {
+            !(a.ends_with("Map") || a.ends_with("Hashtable"))
+        }
+        "java.util.List" => {
+            a.ends_with("List") || a.ends_with("Vector") || a.ends_with("Stack")
+        }
+        "java.util.Set" => a.ends_with("Set"),
+        // A `List` is no `ArrayList`.
+        _ if library::container(p).is_some()
+            && matches!(&*last(a), "Collection" | "List" | "Map" | "Set") =>
+        {
+            false
+        }
+        _ => return None,
+    };
+    Some(if fit { Fit::Wider } else { Fit::No })
+}
+
+/// Whether `a` is a kind of the reader, writer or stream `p`:
+/// `ByteArrayInputStream` of `InputStream`.
+fn stream(p: &str, a: &str) -> Fit {
+    let base = matches!(
+        p,
+        "java.io.InputStream"
+            | "java.io.OutputStream"
+            | "java.io.Reader"
+            | "java.io.Writer"
+    );
+    let name = p.trim_start_matches("java.io.");
+    if base && a.starts_with("java.io.") && a.ends_with(name) {
+        Fit::Wider
+    } else {
+        Fit::Maybe
+    }
 }
 
 fn primitives(param: &str, arg: &str) -> Fit {
@@ -226,7 +269,7 @@ impl<'a> World<'a> {
                 false => Fit::No,
             },
             (false, false) if is_final(p) => Fit::No,
-            (false, false) => Fit::Maybe,
+            (false, false) => containers(p, a).unwrap_or_else(|| stream(p, a)),
         }
     }
 }

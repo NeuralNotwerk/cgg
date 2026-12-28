@@ -7,6 +7,7 @@ use super::{
     Args, Eval, Ty, args_of, argument, object_method, outside, package_of, plain,
 };
 use cgg_core::java::{JavaExpr, NONE};
+use cgg_core::stdlib::{JAVA_OWN_RESULTS, java_gives_first, java_reads_as};
 use std::borrow::Cow;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -24,22 +25,8 @@ enum Kind {
 }
 
 fn kind(path: &str) -> Option<Kind> {
-    if let Some(name) = path.strip_prefix("com.google.common.collect.Immutable") {
-        return match name {
-            "List" | "Set" | "Collection" | "SortedSet" => Some(Kind::Collection),
-            "Map" | "SortedMap" | "BiMap" => Some(Kind::Map),
-            _ => None,
-        };
-    }
-    let name = path.strip_prefix("java.").or_else(|| {
-        matches!(
-            path,
-            "javax.inject.Provider"
-                | "jakarta.inject.Provider"
-                | "com.google.inject.Provider"
-        )
-        .then_some("Provider")
-    })?;
+    let path = java_reads_as(path).unwrap_or(path);
+    let name = path.strip_prefix("java.")?;
     Some(match name {
         "lang.Iterable" => Kind::Collection,
         "util.Map.Entry"
@@ -51,8 +38,7 @@ fn kind(path: &str) -> Option<Kind> {
         "util.stream.IntStream"
         | "util.stream.LongStream"
         | "util.stream.DoubleStream" => Kind::Numbers,
-        "Provider"
-        | "util.function.Supplier"
+        "util.function.Supplier"
         | "util.concurrent.Callable"
         | "util.concurrent.Future"
         | "util.concurrent.CompletableFuture"
@@ -133,6 +119,12 @@ pub(super) fn is_iterable(path: &str) -> bool {
 
 fn of<'a>(path: &'static str, args: Vec<Ty<'a>>) -> Ty<'a> {
     Ty::Outside(Cow::Borrowed(path), args_of(args))
+}
+
+/// The JDK type a type reads as, where it is one of its containers.
+pub(super) fn container(path: &str) -> Option<&str> {
+    let path = java_reads_as(path).unwrap_or(path);
+    matches!(kind(path), Some(Kind::Collection | Kind::Map)).then_some(path)
 }
 
 /// Whether the table below says what `name` gives on `on`.
@@ -438,16 +430,6 @@ pub(super) fn constant<'a>(path: &str, name: &str) -> Option<Ty<'a>> {
 /// Types whose methods give only what the library declares, whatever they
 /// are given.
 fn gives_own(path: &str) -> bool {
-    const PACKAGES: &[&str] = &[
-        "java.io.",
-        "java.math.",
-        "java.net.",
-        "java.nio.",
-        "java.text.",
-        "java.time.",
-        "java.util.regex.",
-        "org.slf4j.",
-    ];
     const TYPES: &[&str] = &[
         "Boolean",
         "Byte",
@@ -464,7 +446,7 @@ fn gives_own(path: &str) -> bool {
         "StringBuilder",
         "System",
     ];
-    PACKAGES.iter().any(|p| path.starts_with(p))
+    JAVA_OWN_RESULTS.iter().any(|p| path.starts_with(p))
         || path
             .strip_prefix("java.lang.")
             .is_some_and(|n| TYPES.contains(&n))
@@ -533,12 +515,15 @@ pub(super) fn static_result<'a>(
                     t => of("java.util.stream.Stream", vec![t]),
                 }
             } else {
-                of("java.util.List", vec![item])
+                let to = match path {
+                    "java.util.Set" => "java.util.Set",
+                    _ => "java.util.List",
+                };
+                of(to, vec![item])
             }
         }
-        ("java.util.Collections", "singletonList" | "singleton") => {
-            of("java.util.List", vec![first()])
-        }
+        ("java.util.Collections", "singleton") => of("java.util.Set", vec![first()]),
+        ("java.util.Collections", "singletonList") => of("java.util.List", vec![first()]),
         ("java.util.Optional", "of" | "ofNullable") => {
             of("java.util.Optional", vec![first()])
         }
@@ -549,19 +534,35 @@ pub(super) fn static_result<'a>(
             }
             _ => Ty::Unknown,
         },
+        ("java.util.Map", "of") | ("java.util.Collections", "singletonMap")
+            if args.len() >= 2 && args.len() % 2 == 0 =>
+        {
+            let (mut k, mut v) = (e.eval(args[0]), e.eval(args[1]));
+            for pair in args[2..].chunks(2).take(16) {
+                let (a, b) = (e.eval(pair[0]), e.eval(pair[1]));
+                (k, v) = (e.either(k, a), e.either(v, b));
+            }
+            of("java.util.Map", vec![k, v])
+        }
+        ("java.util.Map", "of" | "ofEntries") | ("java.util.Collections", "emptyMap") => {
+            outside("java.util.Map")
+        }
+        ("java.util.Collections", "emptyList" | "nCopies") => outside("java.util.List"),
+        ("java.util.Collections", "emptySet") => outside("java.util.Set"),
+        ("java.util.Optional", "empty") => outside("java.util.Optional"),
         ("java.util.stream.IntStream", "range" | "rangeClosed" | "of") => {
             outside("java.util.stream.IntStream")
         }
-        // What is given a type or a value to stand in for.
-        ("org.mockito.Mockito" | "org.mockito.BDDMockito", "verify" | "spy") => {
-            match first() {
-                Ty::Outside(p, of) if p == "java.lang.Class" => argument(&of, 0),
-                t => t,
-            }
+        ("java.nio.file.Paths", "get") => outside("java.nio.file.Path"),
+        // `LocalDate.of(…)`, `BigDecimal.valueOf(…)`.
+        (_, "of" | "now" | "parse" | "valueOf" | "create" | "getInstance")
+            if gives_own(path) && path != "java.lang.Character" =>
+        {
+            Ty::Outside(Cow::Owned(path.to_string()), None)
         }
-        ("org.mockito.Mockito", "mock") => match first() {
+        _ if java_gives_first(path, name) => match first() {
             Ty::Outside(p, of) if p == "java.lang.Class" => argument(&of, 0),
-            _ => Ty::Unknown,
+            t => t,
         },
         _ => opaque(e, path, &None, name, args),
     }

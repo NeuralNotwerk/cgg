@@ -116,6 +116,7 @@ pub mod inheritance_scope;
 pub mod inherited_overrides;
 pub mod inversify;
 pub mod java_lombok;
+pub mod java_types;
 pub mod jinja;
 pub mod js_framework_roots;
 pub mod js_objects;

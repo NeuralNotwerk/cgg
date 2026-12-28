@@ -2075,6 +2075,56 @@ pub fn java_package_declares(package: &str, name: &str) -> Option<bool> {
         .map(|types| types.contains(name))
 }
 
+/// The JDK type a Java library's own type gives its type arguments like:
+/// an `ImmutableList<T>` reads as a `List<T>`.
+pub fn java_reads_as(path: &str) -> Option<&'static str> {
+    Some(match path {
+        "com.google.common.collect.ImmutableCollection" => "java.util.Collection",
+        "com.google.common.collect.ImmutableList" => "java.util.List",
+        "com.google.common.collect.ImmutableSet"
+        | "com.google.common.collect.ImmutableSortedSet" => "java.util.Set",
+        "com.google.common.collect.ImmutableMap"
+        | "com.google.common.collect.ImmutableBiMap"
+        | "com.google.common.collect.ImmutableSortedMap" => "java.util.Map",
+        "com.google.inject.Provider"
+        | "jakarta.inject.Provider"
+        | "javax.inject.Provider" => "java.util.function.Supplier",
+        _ => return None,
+    })
+}
+
+/// Whether a static method of a Java library gives a value of the type of
+/// its first argument, or of the class that argument names:
+/// `verify(service).run()`, `mock(Service.class).run()`.
+pub fn java_gives_first(path: &str, name: &str) -> bool {
+    match path {
+        "org.mockito.Mockito" | "org.mockito.BDDMockito" => {
+            matches!(
+                name,
+                "any" | "eq" | "isA" | "mock" | "same" | "spy" | "verify"
+            )
+        }
+        "org.mockito.ArgumentMatchers" => {
+            matches!(name, "any" | "eq" | "isA" | "same")
+        }
+        "com.google.common.base.Preconditions" => name == "checkNotNull",
+        _ => false,
+    }
+}
+
+/// Java packages whose methods give only types they declare or that the
+/// JDK does, whatever the arguments are.
+pub const JAVA_OWN_RESULTS: &[&str] = &[
+    "java.io.",
+    "java.math.",
+    "java.net.",
+    "java.nio.",
+    "java.text.",
+    "java.time.",
+    "java.util.regex.",
+    "org.slf4j.",
+];
+
 /// Base types that give a class no method of their own to call, by
 /// language: a class naming one inherits nothing through it (Python's
 /// typing markers, Java's interfaces with no default method). The
