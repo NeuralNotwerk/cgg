@@ -87,6 +87,13 @@ struct Val {
     sure: bool,
 }
 
+/// The methods of other classes that may run for a call of a class's.
+enum Others {
+    None,
+    These(Vec<(FileId, u32)>),
+    TooMany,
+}
+
 const UNKNOWN: Val = Val {
     ty: Ty::Unknown,
     sure: true,
@@ -525,13 +532,20 @@ impl<'w, 'a> Eval<'w, 'a> {
                     && !typed.contains(&key)
                     && let Ty::Instance(c) = v.ty
                     && !self.constructed(self.at, written, 0)
-                    && let Some(defs) = others
-                        .entry((c, key.1))
-                        .or_insert_with(|| self.implementations(c, key.1, fanout_cap))
-                        .clone()
                 {
-                    call.defs = defs;
-                    call.doubtful = true;
+                    let others = others
+                        .entry((c, key.1))
+                        .or_insert_with(|| self.implementations(c, key.1, fanout_cap));
+                    match others {
+                        Others::None => {}
+                        Others::These(defs) => {
+                            call.defs = defs.clone();
+                            call.doubtful = true;
+                        }
+                        // The declaration alone would hide that any of them
+                        // may run.
+                        Others::TooMany => continue,
+                    }
                 }
                 out.extend(to.map(|s| (*ri, s)));
             }
@@ -641,18 +655,12 @@ impl<'w, 'a> Eval<'w, 'a> {
     /// methods of the classes derived from it, and with a `Protocol` those
     /// of the classes that have its every method. They stand beside the
     /// method `of` has, or in its place where that only declares (a
-    /// `Protocol`'s, an `@abstractmethod`). `None` where there is nothing
-    /// else, or more than `cap`.
-    fn implementations(
-        &mut self,
-        of: Class,
-        name: &'w str,
-        cap: usize,
-    ) -> Option<Vec<(FileId, u32)>> {
+    /// `Protocol`'s, an `@abstractmethod`).
+    fn implementations(&mut self, of: Class, name: &'w str, cap: usize) -> Others {
         let world = self.world;
         let from_test = world.modules[self.at as usize].test;
         let (Member::Functions(owner, found), _) = self.member(of, name, true) else {
-            return None;
+            return Others::None;
         };
         let is = |f: &PyFunction, d: &[&str]| {
             f.decorators.iter().any(|x| d.contains(&x.as_str()))
@@ -681,6 +689,13 @@ impl<'w, 'a> Eval<'w, 'a> {
             line.contains(&Base::Class(of))
                 || shape && wanted.keys().all(|n| has(line, n))
         };
+        let mut functions = found.iter().filter_map(|f| world.function(owner.0, *f));
+        // Of the methods of a class that has one itself, its own is right
+        // for most; a declaration never is.
+        let (runs, above) = match functions.all(declared) {
+            true => (false, Others::TooMany),
+            false => (true, Others::None),
+        };
         let mut defs: Vec<(FileId, u32)> = Vec::new();
         for c in world.declaring.get(name).into_iter().flatten() {
             let module = &world.modules[c.0 as usize];
@@ -693,17 +708,19 @@ impl<'w, 'a> Eval<'w, 'a> {
                 defs.extend(at(*c, &module.methods[c.1 as usize][name]));
             }
             if defs.len() > cap {
-                return None;
+                return above;
             }
         }
         if defs.is_empty() {
-            return None;
+            return Others::None;
         }
-        let functions = found.iter().filter_map(|f| world.function(owner.0, *f));
-        if !functions.into_iter().all(declared) {
+        if runs {
             defs.extend(at(owner, &found));
         }
-        (defs.len() <= cap).then_some(defs)
+        match defs.len() <= cap {
+            true => Others::These(defs),
+            false => above,
+        }
     }
 
     /// Whether `v` is an object some code here constructs, so of no class

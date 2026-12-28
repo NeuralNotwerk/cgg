@@ -200,3 +200,20 @@ fn an_override_below_a_declared_type_stands_beside_its_method() {
     );
     only(&es, "a.g", &["a.Base.go high"]);
 }
+
+/// With more implementations than `--fanout-cap` the call stays unresolved,
+/// so that none of them reads as dead.
+#[test]
+fn too_many_implementations_leave_the_call_open() {
+    let classes: String = (0..12)
+        .map(|i| format!("class C{i}:\n    def go(self): pass\n"))
+        .collect();
+    let es = edges(&[(
+        "a.py",
+        &format!(
+            "from typing import Protocol\nclass P(Protocol):\n    def go(self): ...\n\
+             {classes}def mk() -> P: ...\ndef f():\n    mk().go()\n"
+        ),
+    )]);
+    only(&es, "a.f", &["a.mk high"]);
+}
