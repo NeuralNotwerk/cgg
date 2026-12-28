@@ -1388,6 +1388,13 @@ impl<'a> LibIndex<'a> {
                 })
     }
 
+    /// Whether the Dart file `file` writes the type `name`.
+    pub(crate) fn dart_writes(&self, file: FileId, name: &str) -> bool {
+        self.dart_written
+            .get(&file)
+            .is_some_and(|w| w.contains(name))
+    }
+
     /// Library-scope resolution of one Dart call. `None`: not a call this
     /// scope can judge; the resolver's other steps apply.
     pub(crate) fn resolve_dart(

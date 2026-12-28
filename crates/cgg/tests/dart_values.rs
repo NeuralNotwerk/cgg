@@ -112,7 +112,7 @@ fn a_primary_constructor_leaves_the_class_its_name() {
     ]);
     c.check("X.go", &["Db.save high"]);
     c.check("Y.of", &["Y._ high"]);
-    c.check("one", &["X.go high"]);
+    c.check("one", &["X.X high", "X.go high"]);
 }
 
 #[test]

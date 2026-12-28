@@ -39,6 +39,8 @@ impl LanguagePlugin for DartPlugin {
         let mut facts = FileFacts::new(file, path.to_path_buf(), "dart");
         let mut w = DartWalker {
             reference_sites: ctx.reference_sites,
+            dead_code: ctx.deadcode_signals,
+            entered: Default::default(),
             source,
             facts: &mut facts,
             scope: Vec::new(),
@@ -50,8 +52,10 @@ impl LanguagePlugin for DartPlugin {
         };
         w.walk(tree.root_node());
         w.facts.promotions = w.flow.finish();
+        let entered = std::mem::take(&mut w.entered);
         if ctx.deadcode_signals {
             facts.property_uses = super::dart_properties::collect(tree, source);
+            super::dart_properties::constructors(&mut facts, entered);
         }
         // The package this file belongs to (`pubspec.yaml` `name:`), and
         // the directory it is rooted at: `package:<name>/x.dart` is
@@ -76,6 +80,10 @@ struct DartWalker<'a> {
     /// Record tear-offs as value references; see
     /// `crate::ExtractCtx::reference_sites`.
     reference_sites: bool,
+    /// The run looks for dead code.
+    dead_code: bool,
+    /// The constructors [`Self::enters`] was told of.
+    entered: std::collections::BTreeSet<String>,
     source: &'a [u8],
     facts: &'a mut FileFacts,
     scope: Vec<String>,
@@ -163,6 +171,19 @@ impl<'a> DartWalker<'a> {
             crate::member_values::record("dart", node, src, name, &[], self.facts);
         }
         match node.kind() {
+            "annotation" => self.record_annotation(node),
+            // `{Api: Api.new}`
+            "constructor_tearoff" => {
+                let mut c = node.walk();
+                let class = node
+                    .named_children(&mut c)
+                    .filter(|k| k.kind() == "type_identifier")
+                    .last()
+                    .map(|k| self.text(k).to_string());
+                if let Some(class) = class {
+                    self.enters(&class, &class);
+                }
+            }
             // A mixin, an enum and an extension type own their members as a
             // class does.
             "class_declaration"
@@ -465,14 +486,37 @@ impl<'a> DartWalker<'a> {
             self.bases.pop();
             return;
         }
-        // `class X._(…)` declares the constructor `X._`, `class X(…)` the
-        // unnamed one. An extension type's header only says what it wraps.
+        // `class X._(…)` and `extension type X._(…)` declare the constructor
+        // `X._`, `class X(…)` and `extension type X(…)` the unnamed one.
         let header = primary.as_ref().map(|p| {
-            let named = p.name(self.source).filter(|n| *n != "new");
+            let named = match node.child_by_field_name("name") {
+                Some(n) if n.kind() == "extension_type_name" => {
+                    n.named_child(1).map(|n| self.text(n))
+                }
+                _ => p.name(self.source),
+            };
+            let named = named.filter(|n| *n != "new");
             (named.unwrap_or(&name).to_string(), p.params.end)
         });
+        // A constructor enters one of the superclass's whether or not it
+        // says so, a mixin application lends them, and a value becomes an
+        // extension type without its primary constructor (`x as Ext`).
+        let superclass = self.superclass_of(node, primary.as_ref());
+        let entered = match application {
+            Some(a) => self.applied_bases(a).into_iter().next(),
+            None => superclass.clone(),
+        };
+        if let Some(base) = entered {
+            let (_, class) = unnamed_constructor(base.split('<').next().unwrap_or(""));
+            self.enters(&class, &class);
+        }
+        if let Some((named, _)) = header.as_ref()
+            && node.kind() == "extension_type_declaration"
+        {
+            self.enters(&name, named);
+        }
         self.types.push(TypeAround {
-            superclass: self.superclass_of(node, primary.as_ref()),
+            superclass,
             is_enum,
             primary: header.as_ref().map(|(n, _)| n.clone()),
         });
@@ -512,6 +556,33 @@ impl<'a> DartWalker<'a> {
         self.scope.pop();
         self.bases.pop();
         self.types.pop();
+    }
+
+    /// Notes, for a dead-code run, that the constructor `name` of `class`
+    /// is entered without a call that says so.
+    fn enters(&mut self, class: &str, name: &str) {
+        if self.dead_code && !class.is_empty() {
+            self.entered.insert(format!("{class}::{name}"));
+        }
+    }
+
+    /// `@Foo(1)` and `@Foo.named(1)` build a `Foo`.
+    fn record_annotation(&mut self, node: Node) {
+        let mut c = node.walk();
+        let built = node
+            .named_children(&mut c)
+            .any(|k| k.kind() == "annotation_arguments");
+        let Some(name) = node.child_by_field_name("name").filter(|_| built) else {
+            return;
+        };
+        let written = self.text(name).to_string();
+        let (head, last) = unnamed_constructor(&written);
+        if crate::receiver::dart_type_name(&last) {
+            self.enters(&last, &last);
+        } else {
+            let (_, class) = unnamed_constructor(&head);
+            self.enters(&class, &last);
+        }
     }
 
     /// The bases of the mixin application `class A = B with M implements I`.
@@ -659,7 +730,7 @@ impl<'a> DartWalker<'a> {
         let body = node
             .named_children(&mut c)
             .find(|n| n.kind() == "function_body");
-        let arrow = body.and_then(|b| b.named_child(b.named_child_count() as u32 - 1));
+        let arrow = body.and_then(super::dart_flow::last_child);
         if let Some(value) = arrow.filter(|v| v.kind() != "block") {
             self.dot_shorthand(value, &ty, 0);
         }

@@ -98,7 +98,7 @@ fn dart_variables_have_the_type_of_their_value() {
                void field() { this.z.save(); } }\n",
         ),
     ]);
-    c.check("built", &["Db.save high"]);
+    c.check("built", &["Db.Db high", "Db.save high"]);
     c.check("named", &["Db.named high", "Db.save high"]);
     c.check("opened", &["Db.open high", "Db.save high"]);
     c.check("typed", &["Db.save high"]);

@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use cgg_core::{AccessorUse, PropertyAccessor, PropertyUses};
+use cgg_core::{AccessorUse, FileFacts, PropertyAccessor, PropertyUses};
 use tree_sitter::{Node, Tree};
 
 /// The property uses and accessors of one file.
@@ -28,7 +28,7 @@ pub(super) fn collect(tree: &Tree, source: &[u8]) -> PropertyUses {
                 let holder = around
                     .iter()
                     .rev()
-                    .find(|a| a.kind().ends_with("_declaration"));
+                    .find(|a| a.kind().ends_with("declaration"));
                 if let Some((holder, name)) = holder.zip(n.child_by_field_name("name")) {
                     accessors.push(PropertyAccessor {
                         start_byte: holder.start_byte() as u32,
@@ -87,4 +87,26 @@ pub(super) fn collect(tree: &Tree, source: &[u8]) -> PropertyUses {
         read: owned(read),
         written: owned(written),
     }
+}
+
+/// The constructors `entered` without a call (`Foo::named`: by a subclass's
+/// constructor, an annotation) are uses too, of the members that carry the
+/// name.
+pub(super) fn constructors(facts: &mut FileFacts, entered: BTreeSet<String>) {
+    let members = facts.definitions.iter().filter_map(|d| {
+        let (rest, name) = d.qualified_name.rsplit_once("::")?;
+        let class = rest.rsplit("::").next()?;
+        Some(PropertyAccessor {
+            start_byte: d.start_byte,
+            property: format!("{class}::{name}"),
+            runs_on: AccessorUse::Read,
+        })
+    });
+    let uses = &mut facts.property_uses;
+    let known: std::collections::HashSet<u32> =
+        uses.accessors.iter().map(|a| a.start_byte).collect();
+    uses.accessors
+        .extend(members.filter(|a| !known.contains(&a.start_byte)));
+    uses.read.extend(entered);
+    uses.read.sort_unstable();
 }

@@ -4499,22 +4499,30 @@ pub fn resolve(
                 // Dart: a bare name no declaration around the call, library
                 // or import gives is a member the class inherits.
                 let inherited;
-                let r =
-                    if lang == "dart"
-                        && is_bare_call(r)
-                        && enclosing.and_then(|c| graph.callables.get(&c)).is_some_and(
-                            |n| libix.dart_inherits(facts.file, r, &n.qualified_name),
-                        )
-                        && !heads.locals.binds(&r.name, r.site_byte)
-                    {
-                        inherited = cgg_core::RefRecord {
-                            receiver_hint: "this".to_string(),
-                            ..r.clone()
-                        };
-                        &inherited
-                    } else {
-                        r
+                let r = if lang == "dart"
+                    && is_bare_call(r)
+                    && enclosing
+                        .and_then(|c| graph.callables.get(&c))
+                        .is_some_and(|n| {
+                            libix.dart_inherits(facts.file, r, &n.qualified_name)
+                                && inherits_member(
+                                    &lang,
+                                    &n.qualified_name,
+                                    &r.name,
+                                    &bases_by_owner,
+                                    &by_owner_method,
+                                )
+                        })
+                    && !heads.locals.binds(&r.name, r.site_byte)
+                {
+                    inherited = cgg_core::RefRecord {
+                        receiver_hint: "this".to_string(),
+                        ..r.clone()
                     };
+                    &inherited
+                } else {
+                    r
+                };
 
                 // JS/TS: a call through a name read off another module's
                 // object, or on a `require('…')`. What the module answers
@@ -5390,7 +5398,11 @@ pub fn resolve(
                         matches!(r.receiver_hint.as_str(), "this" | "super")
                             || r.receiver_hint.starts_with("this.")
                                 && !built_fields.is_empty()
-                            || cgg_core::looks_like_type_name(&r.receiver_hint)
+                            || (cgg_core::looks_like_type_name(&r.receiver_hint)
+                                || lang == "dart"
+                                    && cgg_lang::receiver::dart_type_name(
+                                        &r.receiver_hint,
+                                    ))
                                 && !r.weak_receiver_type
                     })
                     .zip(base_links.as_ref())
@@ -5400,7 +5412,15 @@ pub fn resolve(
                             Some(field) => {
                                 (built_class(&built_fields, field, r.site_byte)?, true)
                             }
-                            None => (on, false),
+                            // `Nav.pop()`, `n.pop()` with `Nav n`: the class
+                            // of the name this file sees.
+                            None => {
+                                let sees = lang == "dart"
+                                    && !matches!(on, "this" | "super")
+                                    && (!r.typed_receiver && !r.retyped_receiver
+                                        || libix.dart_writes(facts.file, on));
+                                (on, sees)
+                            }
                         };
                         let members = &by_owner_method;
                         js_member_of(graph, links, members, c, on, built, &r.name)
@@ -11947,10 +11967,16 @@ impl InheritedCall<'_> {
         // `Widget(3)` that reached a constructor is on `Widget`, not on the
         // caller's own class.
         let constructs = self.receiver.is_empty()
-            && cgg_core::looks_like_type_name(self.method)
+            && (cgg_core::looks_like_type_name(self.method)
+                || self.lang == "dart"
+                    && cgg_lang::receiver::dart_type_name(self.method))
             && cids.iter().all(|c| {
                 self.graph.callables.get(c).is_some_and(|n| {
-                    n.simple_name != self.method || n.kind == CallableKind::Constructor
+                    n.simple_name != self.method
+                        || n.kind == CallableKind::Constructor
+                        // Dart's `Foo(1)` is `Foo::Foo`.
+                        || self.lang == "dart"
+                            && owner_from_qn(&n.qualified_name) == Some(self.method)
                 })
             });
         let receiver = if constructs {
@@ -12064,6 +12090,25 @@ impl InheritedCall<'_> {
         }
         None
     }
+}
+
+/// Whether an ancestor of the class `caller_qn` is a member of, by name,
+/// declares the member `name`.
+fn inherits_member(
+    lang: &str,
+    caller_qn: &str,
+    name: &str,
+    bases_by_owner: &HashMap<(String, String), Vec<String>>,
+    by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+) -> bool {
+    owner_from_qn(caller_qn).is_some_and(|own| {
+        with_ancestors(lang, vec![own.to_string()], bases_by_owner)
+            .into_iter()
+            .filter(|b| b != own)
+            .any(|b| {
+                by_owner_method.contains_key(&(lang.to_string(), b, name.to_string()))
+            })
+    })
 }
 
 /// The member `name` of the nearest base that declares it, of `caller`'s own

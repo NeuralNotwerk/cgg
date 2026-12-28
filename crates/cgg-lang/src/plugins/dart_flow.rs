@@ -56,7 +56,7 @@ impl Flow {
             }
             "logical_and_expression" | "logical_or_expression" => {
                 let left = node.named_child(0);
-                let right = node.named_child((node.named_child_count() as u32) - 1);
+                let right = last_child(node);
                 if let Some(left) = left {
                     let (yes, no) = tested(left, src, 0);
                     let and = node.kind() == "logical_and_expression";
@@ -246,6 +246,10 @@ fn condition_parts(node: Node<'_>) -> (Option<Node<'_>>, Option<Node<'_>>) {
     (value, pattern)
 }
 
+pub(super) fn last_child(n: Node<'_>) -> Option<Node<'_>> {
+    n.named_child((n.named_child_count() as u32).checked_sub(1)?)
+}
+
 /// The identifier `n` is, parentheses aside.
 fn plain(n: Node<'_>) -> Option<Node<'_>> {
     let mut n = n;
@@ -266,7 +270,7 @@ fn tested(n: Node, src: &[u8], depth: u8) -> (Tested, Tested) {
         return Default::default();
     }
     let sides = || {
-        let last = n.named_child((n.named_child_count() as u32).saturating_sub(1));
+        let last = last_child(n);
         n.named_child(0).zip(last)
     };
     match n.kind() {
@@ -276,7 +280,7 @@ fn tested(n: Node, src: &[u8], depth: u8) -> (Tested, Tested) {
             .unwrap_or_default(),
         "unary_expression" => {
             let not = n.child(0).is_some_and(|c| c.kind() == "negate_operator");
-            let of = n.named_child((n.named_child_count() as u32).saturating_sub(1));
+            let of = last_child(n);
             match of.filter(|_| not) {
                 Some(of) => {
                     let (yes, no) = tested(of, src, depth + 1);
@@ -375,7 +379,7 @@ fn exits(n: Node, depth: u8) -> bool {
     if depth > MAX_CONDITION {
         return false;
     }
-    let last = || n.named_child((n.named_child_count() as u32).saturating_sub(1));
+    let last = || last_child(n);
     match n.kind() {
         "return_statement" | "break_statement" | "continue_statement"
         | "rethrow_statement" => true,
