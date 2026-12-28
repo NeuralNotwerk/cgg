@@ -213,8 +213,12 @@ pub fn settle_aliases(graph: &Graph, facts: &mut [FileFacts]) {
                 let read = typed.filter_map(|(j, r)| {
                     let (t, file) =
                         aliases.target(f, Some(r.site_byte), &r.receiver_hint)?;
-                    let path = lib.scala_type_path(file, "", t)?;
-                    Some((j, lib.scala_name_in(f.file, path)))
+                    // Of several classes of the name, any.
+                    let ty = match lib.scala_type_path(file, "", t) {
+                        Some(path) => lib.scala_name_in(f.file, path),
+                        None => last_segment(t).to_string(),
+                    };
+                    Some((j, ty))
                 });
                 (i, read.collect())
             })

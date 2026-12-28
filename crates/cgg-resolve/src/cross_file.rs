@@ -14676,6 +14676,11 @@ fn try_resolve_ref(
             && !matches!(rh, "this" | "super" | "self")
             && !rh.starts_with(char::is_uppercase)
             && !r.typed_receiver
+            // Scala: a type by its full path (`a.b.Lit`).
+            && !(lang == "scala"
+                && r.retyped_receiver
+                && crate::member_types::last_segment(rh)
+                    .starts_with(char::is_uppercase))
         {
             return None;
         }
