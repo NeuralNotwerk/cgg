@@ -10,7 +10,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use cgg_core::typescript::{
-    TS_NONE, TsClass, TsFacts, TsMember, TsSite, TsType, TsValue,
+    TS_NONE, TsClass, TsFacts, TsMember, TsObject, TsSite, TsTest, TsType, TsValue,
 };
 use tree_sitter::{Node, Tree};
 
@@ -18,6 +18,10 @@ use tree_sitter::{Node, Tree};
 const MAX_ARGS: usize = 8;
 /// Elements recorded of one array literal.
 const MAX_ELEMENTS: usize = 16;
+/// Types recorded of one written union.
+const MAX_UNION: usize = 16;
+/// Tests in force at once.
+const MAX_TESTS: usize = 64;
 /// Nesting read of one written type.
 const TYPE_DEPTH: u32 = 8;
 
@@ -36,6 +40,10 @@ pub(crate) fn collect(tree: &Tree, src: &[u8]) -> Option<TsFacts> {
         this: TS_NONE,
         held: "",
         returns: Vec::new(),
+        inferred: None,
+        tested: Vec::new(),
+        root: tree.root_node(),
+        assigned: None,
         depth: 0,
     };
     w.program(tree.root_node());
@@ -58,8 +66,8 @@ enum Value<'a> {
     New(TsType, u32),
     Function(u32),
     Promised(u32),
-    Guard,
     Param(u32, u32, u32),
+    Tested(u32, Box<TsTest>, bool),
     Either(u32, u32),
     List(Vec<u32>),
 }
@@ -67,11 +75,7 @@ enum Value<'a> {
 impl Value<'_> {
     fn operands(&self, mut f: impl FnMut(u32)) {
         match self {
-            Value::Null
-            | Value::Of(_)
-            | Value::Global(_)
-            | Value::This(..)
-            | Value::Guard => {}
+            Value::Null | Value::Of(_) | Value::Global(_) | Value::This(..) => {}
             Value::Member(a, _)
             | Value::Index(a, _)
             | Value::Element(a)
@@ -82,6 +86,12 @@ impl Value<'_> {
             | Value::Function(a)
             | Value::Promised(a)
             | Value::Param(a, ..) => f(*a),
+            Value::Tested(a, test, _) => {
+                f(*a);
+                if let TsTest::Passes(by) = **test {
+                    f(by);
+                }
+            }
             Value::Either(a, b) => {
                 f(*a);
                 f(*b);
@@ -112,8 +122,13 @@ impl Value<'_> {
             Value::New(t, a) => TsValue::New(t, m(a)),
             Value::Function(a) => TsValue::Function(m(a)),
             Value::Promised(a) => TsValue::Promised(m(a)),
-            Value::Guard => TsValue::Guard,
             Value::Param(a, i, n) => TsValue::Param(m(a), i, n),
+            Value::Tested(a, mut test, holds) => {
+                if let TsTest::Passes(by) = &mut *test {
+                    *by = m(*by);
+                }
+                TsValue::Tested(m(a), test, holds)
+            }
             Value::Either(a, b) => TsValue::Either(m(a), m(b)),
             Value::List(parts) => TsValue::List(all(parts)),
         }
@@ -139,6 +154,14 @@ enum Params {
     Open,
 }
 
+/// What leaving a scope restores: the lengths of the walker's lists.
+#[derive(Clone, Copy)]
+struct Mark {
+    undo: usize,
+    type_params: usize,
+    tested: usize,
+}
+
 struct Walker<'a> {
     src: &'a [u8],
     values: Vec<Value<'a>>,
@@ -155,6 +178,17 @@ struct Walker<'a> {
     /// The variable the class read next is the value of.
     held: &'a str,
     returns: Vec<Returns>,
+    /// The type of the function read last, where it is not written but one
+    /// `return` says it.
+    inferred: Option<TsType>,
+    /// What the conditions around the node say of a name or a path
+    /// (`this.x`), innermost last: its value there. [`TS_NONE`] is another
+    /// variable of the name, and an empty path one that is assigned since.
+    tested: Vec<(&'a str, u32)>,
+    root: Node<'a>,
+    /// Every name and path the file assigns, by place; read when first
+    /// asked for.
+    assigned: Option<Vec<(u32, &'a str)>>,
     /// Functions, blocks and classes around the node.
     depth: u32,
 }
@@ -164,6 +198,9 @@ impl<'a> Walker<'a> {
         let mut used = vec![false; self.values.len()];
         for s in &self.out.sites {
             used[s.on as usize] = true;
+        }
+        for o in &self.out.objects {
+            used[o.callee as usize] = true;
         }
         for i in (0..used.len()).rev() {
             if used[i] {
@@ -190,11 +227,15 @@ impl<'a> Walker<'a> {
         for s in &mut self.out.sites {
             s.on = at[s.on as usize];
         }
+        for o in &mut self.out.objects {
+            o.callee = at[o.callee as usize];
+        }
         let names = |s: BTreeSet<&str>| s.into_iter().map(str::to_string).collect();
         self.out.type_names = names(self.type_names);
         self.out.type_params = names(self.params_named);
         let o = &self.out;
         let empty = o.sites.is_empty()
+            && o.objects.is_empty()
             && o.classes.is_empty()
             && o.aliases.is_empty()
             && o.values_named.is_empty();
@@ -224,12 +265,16 @@ impl<'a> Walker<'a> {
     }
 
     fn bind(&mut self, name: &'a str, v: u32) {
+        let tested = self.tested.iter().rev().find(|(p, _)| root_of(p) == name);
+        if tested.is_some_and(|(_, v)| *v != TS_NONE) {
+            self.tested.push((name, TS_NONE));
+        }
         let was = self.locals.insert(name, v);
         self.undo.push((name, was));
     }
 
-    fn leave(&mut self, mark: (usize, usize)) {
-        while self.undo.len() > mark.0 {
+    fn leave(&mut self, mark: Mark) {
+        while self.undo.len() > mark.undo {
             if let Some((name, was)) = self.undo.pop() {
                 match was {
                     Some(v) => self.locals.insert(name, v),
@@ -237,13 +282,18 @@ impl<'a> Walker<'a> {
                 };
             }
         }
-        self.type_params.truncate(mark.1);
+        self.type_params.truncate(mark.type_params);
+        self.tested.truncate(mark.tested);
         self.depth -= 1;
     }
 
-    fn enter(&mut self) -> (usize, usize) {
+    fn enter(&mut self) -> Mark {
         self.depth += 1;
-        (self.undo.len(), self.type_params.len())
+        Mark {
+            undo: self.undo.len(),
+            type_params: self.type_params.len(),
+            tested: self.tested.len(),
+        }
     }
 
     fn children(&mut self, node: Node<'a>) {
@@ -299,18 +349,19 @@ impl<'a> Walker<'a> {
                 | "generator_function_declaration"
                 | "function_signature" => {
                     let Some(name) = name else { continue };
-                    let ty = self.return_type(k);
-                    if top && ty != TsType::Unknown {
-                        self.out.values_named.push((
-                            name.to_string(),
-                            TsType::Function(Box::new(ty.clone())),
-                        ));
+                    let ty = self.signature(k);
+                    let written = k.child_by_field_name("return_type").is_some();
+                    if top {
+                        self.type_names.insert(name);
+                        if written
+                            || !matches!(&ty, TsType::Function(_, p) if p.is_empty())
+                        {
+                            self.name_value(name, ty);
+                        }
+                    } else {
+                        let v = self.push(Value::Of(ty));
+                        self.bind(name, v);
                     }
-                    let v = match ty {
-                        TsType::Unknown => TS_NONE,
-                        ty => self.push(Value::Of(TsType::Function(Box::new(ty)))),
-                    };
-                    self.bind(name, v);
                 }
                 "class_declaration"
                 | "abstract_class_declaration"
@@ -356,15 +407,83 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// The written return type of a function or method.
-    fn return_type(&mut self, f: Node<'a>) -> TsType {
+    /// A function of the file's level, or an overload of one.
+    fn name_value(&mut self, name: &str, ty: TsType) {
+        if let Some((n, last)) = self.out.values_named.last_mut()
+            && n == name
+            && overloads(last, &ty)
+        {
+            return;
+        }
+        self.out.values_named.push((name.to_string(), ty));
+    }
+
+    /// A function or method by its written types.
+    fn signature(&mut self, f: Node<'a>) -> TsType {
         let mark = self.type_params.len();
         self.push_type_params(f, Params::Open);
-        let ty = f
-            .child_by_field_name("return_type")
-            .map_or(TsType::Unknown, |t| self.ty(t, 0));
+        let ty = self.function_type(f, 0);
         self.type_params.truncate(mark);
         ty
+    }
+
+    fn function_type(&self, f: Node<'a>, depth: u32) -> TsType {
+        let given = self.parameters(f, depth);
+        let ret = f.child_by_field_name("return_type");
+        let tests = |p: Node<'a>| -> Option<TsType> {
+            // `x is A` of the first parameter; a test asks no other.
+            let first = f
+                .child_by_field_name("parameters")
+                .and_then(|l| l.named_child(0))
+                .and_then(|p| p.child_by_field_name("pattern"));
+            let of = p.child_by_field_name("name")?;
+            (first.map(|n| self.text(n)) == Some(self.text(of))).then_some(())?;
+            Some(self.ty(p.child_by_field_name("type")?, depth + 1))
+        };
+        let ret = match ret {
+            Some(p) if p.kind() == "type_predicate_annotation" => {
+                match p.named_child(0).and_then(tests) {
+                    Some(t) => return TsType::Guard(Box::new(t)),
+                    None => TsType::Primitive,
+                }
+            }
+            Some(p) if p.kind() == "type_predicate" => match tests(p) {
+                Some(t) => return TsType::Guard(Box::new(t)),
+                None => TsType::Primitive,
+            },
+            Some(t) => self.ty(t, depth),
+            None => TsType::Unknown,
+        };
+        TsType::Function(Box::new(ret), given)
+    }
+
+    /// The written types of the parameters of `f`.
+    fn parameters(&self, f: Node<'a>, depth: u32) -> Vec<TsType> {
+        let mut out: Vec<TsType> = Vec::new();
+        let Some(list) = f.child_by_field_name("parameters") else {
+            return out;
+        };
+        let mut c = list.walk();
+        let mut at = 0;
+        for p in list.named_children(&mut c) {
+            if !matches!(p.kind(), "required_parameter" | "optional_parameter") {
+                continue;
+            }
+            match p.child_by_field_name("pattern").map(|n| n.kind()) {
+                Some("rest_pattern") | None => break,
+                Some("this") => continue,
+                _ => {}
+            }
+            let ty = p
+                .child_by_field_name("type")
+                .map_or(TsType::Unknown, |t| self.ty(t, depth + 1));
+            if ty != TsType::Unknown {
+                out.resize(at, TsType::Unknown);
+                out.push(ty);
+            }
+            at += 1;
+        }
+        out
     }
 
     /// Those `node` declares.
@@ -435,7 +554,7 @@ impl<'a> Walker<'a> {
             "union_type" => {
                 // `A | null | undefined`.
                 let mut stack = vec![n];
-                let mut one = None;
+                let mut parts: Vec<TsType> = Vec::new();
                 while let Some(u) = stack.pop() {
                     let mut c = u.walk();
                     for k in u.named_children(&mut c) {
@@ -444,18 +563,43 @@ impl<'a> Walker<'a> {
                             "literal_type"
                                 if matches!(self.text(k), "null" | "undefined") => {}
                             "predefined_type" if self.text(k) == "void" => {}
-                            _ => {
-                                let t = self.ty(k, depth + 1);
-                                match &one {
-                                    None => one = Some(t),
-                                    Some(o) if *o == t => {}
-                                    Some(_) => return TsType::Unknown,
-                                }
-                            }
+                            "comment" => {}
+                            _ => match self.ty(k, depth + 1) {
+                                TsType::Unknown => return TsType::Unknown,
+                                t if parts.contains(&t) => {}
+                                t => parts.push(t),
+                            },
                         }
                     }
                 }
-                one.unwrap_or_default()
+                let plain =
+                    |t: &TsType| matches!(t, TsType::Literal(_) | TsType::Primitive);
+                match parts.len() {
+                    0 | 1 => parts.pop().unwrap_or_default(),
+                    n if parts.iter().all(plain)
+                        && (n > MAX_UNION || parts.contains(&TsType::Primitive)) =>
+                    {
+                        TsType::Primitive
+                    }
+                    n if n > MAX_UNION => TsType::Unknown,
+                    _ => TsType::Union(parts),
+                }
+            }
+            "intersection_type" => {
+                let mut stack = vec![n];
+                let mut parts: Vec<TsType> = Vec::new();
+                while let Some(u) = stack.pop() {
+                    let mut c = u.walk();
+                    for k in u.named_children(&mut c) {
+                        match k.kind() {
+                            "intersection_type" => stack.push(k),
+                            "comment" => {}
+                            _ if parts.len() == MAX_UNION => return TsType::Unknown,
+                            _ => parts.push(self.ty(k, depth + 1)),
+                        }
+                    }
+                }
+                TsType::Both(parts)
             }
             "predefined_type" => match self.text(n) {
                 "string" | "number" | "boolean" | "symbol" => TsType::Primitive,
@@ -464,11 +608,13 @@ impl<'a> Walker<'a> {
             "template_literal_type" => TsType::Primitive,
             "literal_type" => match self.text(n) {
                 "null" | "undefined" => TsType::Unknown,
-                _ => TsType::Primitive,
+                text => TsType::Literal(literal(text)),
             },
-            "function_type" => {
-                TsType::Function(Box::new(inner(n.child_by_field_name("return_type"))))
+            // Its own type parameters are the call's to choose.
+            "function_type" if n.child_by_field_name("type_parameters").is_some() => {
+                TsType::Function(Box::default(), Vec::new())
             }
+            "function_type" => self.function_type(n, depth + 1),
             "object_type" => {
                 let mut c = n.walk();
                 let mut fields = Vec::new();
@@ -524,12 +670,16 @@ impl<'a> Walker<'a> {
             .map_or(held, |n| self.text(n));
         let mark = self.enter();
         let (this, returns) = (self.this, std::mem::take(&mut self.returns));
+        let tested = std::mem::take(&mut self.tested);
         self.push_type_params(node, Params::Given);
         let at = self.out.classes.len();
         self.out.classes.push(TsClass {
             name: name.to_string(),
             top: top && !name.is_empty(),
             members: Vec::new(),
+            bases: self.bases(node),
+            defaults: self.defaults(node),
+            given: Vec::new(),
         });
         // `extends Mix(Base)` is read outside the class.
         let mut c = node.walk();
@@ -543,31 +693,101 @@ impl<'a> Walker<'a> {
         let of_class = self.push(Value::This(at as u32, true));
         let Some(body) = node.child_by_field_name("body") else {
             (self.this, self.returns) = (this, returns);
+            self.tested = tested;
             self.leave(mark);
             return;
         };
         let mut c = body.walk();
         let members: Vec<Node<'a>> = body.named_children(&mut c).collect();
-        for m in &members {
-            self.member(*m, at);
-        }
-        for m in members {
+        let places: Vec<Option<usize>> =
+            members.iter().map(|m| self.member(*m, at)).collect();
+        for (m, place) in members.into_iter().zip(places) {
             let mut c = m.walk();
             let is_static = m.kind() == "class_static_block"
                 || m.children(&mut c).any(|k| k.kind() == "static");
             self.this = if is_static { of_class } else { own };
+            self.inferred = None;
             if m.kind() == "public_field_definition" {
-                self.field(m, "value");
+                self.typed_value(m);
             } else {
                 self.visit(m);
             }
+            if let Some(place) = place
+                && let Some(TsType::Function(ret, _)) = self.inferred.take()
+            {
+                let members = &mut self.out.classes[at].members;
+                match &mut members[place].ty {
+                    TsType::Function(r, _) if **r == TsType::Unknown => *r = ret,
+                    t if m.kind() == "method_definition" && *t == TsType::Unknown => {
+                        *t = *ret;
+                    }
+                    _ => {}
+                }
+            }
         }
         (self.this, self.returns) = (this, returns);
+        self.tested = tested;
         self.leave(mark);
     }
 
-    /// The type of the member `m` declares.
-    fn member(&mut self, m: Node<'a>, class: usize) {
+    /// The classes and interfaces `class` is written to extend or implement.
+    fn bases(&self, class: Node<'a>) -> Vec<TsType> {
+        let mut out = Vec::new();
+        let mut stack = vec![class];
+        while let Some(n) = stack.pop() {
+            let mut c = n.walk();
+            for k in n.named_children(&mut c) {
+                let ty = match k.kind() {
+                    "class_heritage" => {
+                        stack.push(k);
+                        continue;
+                    }
+                    "extends_clause" => match k.child_by_field_name("value") {
+                        Some(v)
+                            if matches!(v.kind(), "identifier" | "member_expression") =>
+                        {
+                            let args = k.child_by_field_name("type_arguments");
+                            let args = args.map_or_else(Vec::new, |a| self.types(a, 0));
+                            self.named(self.text(v), args)
+                        }
+                        _ => continue,
+                    },
+                    "implements_clause" | "extends_type_clause" => {
+                        out.extend(self.types(k, 0));
+                        continue;
+                    }
+                    _ => continue,
+                };
+                out.push(ty);
+            }
+        }
+        out.retain(|t| matches!(t, TsType::Named(..)));
+        out
+    }
+
+    /// `class C<T = A>`.
+    fn defaults(&self, class: Node<'a>) -> Vec<TsType> {
+        let Some(list) = class.child_by_field_name("type_parameters") else {
+            return Vec::new();
+        };
+        let mut c = list.walk();
+        let given = list
+            .named_children(&mut c)
+            .filter(|k| k.kind() == "type_parameter")
+            .map(|p| {
+                p.child_by_field_name("value")
+                    .and_then(|d| d.named_child(0))
+                    .map_or(TsType::Unknown, |t| self.ty(t, 1))
+            });
+        let given: Vec<TsType> = given.collect();
+        match given.iter().all(|t| *t == TsType::Unknown) {
+            true => Vec::new(),
+            false => given,
+        }
+    }
+
+    /// Records the type of the member `m` declares, and says where.
+    fn member(&mut self, m: Node<'a>, class: usize) -> Option<usize> {
         let mut c = m.walk();
         let marks: Vec<&str> = m.children(&mut c).map(|k| k.kind()).collect();
         let is_static = marks.contains(&"static");
@@ -579,35 +799,52 @@ impl<'a> Walker<'a> {
             "public_field_definition" | "property_signature" => {
                 match m.child_by_field_name("type") {
                     Some(t) => self.ty(t, 0),
-                    None => m
-                        .child_by_field_name("value")
-                        .map_or(TsType::Unknown, |v| self.value_type(v)),
+                    None => {
+                        m.child_by_field_name("value").map_or(
+                            TsType::Unknown,
+                            |v| match v.kind() {
+                                // `readonly kind = 'a'`.
+                                "string" | "number" | "true" | "false"
+                                    if marks.contains(&"readonly") =>
+                                {
+                                    TsType::Literal(literal(self.text(v)))
+                                }
+                                _ => self.value_type(v),
+                            },
+                        )
+                    }
                 }
             }
             "method_definition" | "method_signature" | "abstract_method_signature" => {
                 if name.as_deref() == Some("constructor") {
                     self.parameter_properties(m, class);
-                    return;
+                    return None;
                 }
                 if marks.contains(&"set") {
-                    return;
+                    return None;
                 }
-                let ty = self.return_type(m);
-                if marks.contains(&"get") {
-                    ty
-                } else {
-                    TsType::Function(Box::new(ty))
+                match self.signature(m) {
+                    TsType::Function(ret, _) if marks.contains(&"get") => *ret,
+                    ty => ty,
                 }
             }
-            _ => return,
+            _ => return None,
         };
-        if let Some(name) = name {
-            self.out.classes[class].members.push(TsMember {
-                name,
-                ty,
-                is_static,
-            });
+        let name = name?;
+        let members = &mut self.out.classes[class].members;
+        if let Some(last) = members.last_mut()
+            && last.name == name
+            && last.is_static == is_static
+            && overloads(&mut last.ty, &ty)
+        {
+            return None;
         }
+        members.push(TsMember {
+            name,
+            ty,
+            is_static,
+        });
+        Some(members.len() - 1)
     }
 
     /// `constructor(private xs: A[])` declares the field `xs`.
@@ -615,6 +852,7 @@ impl<'a> Walker<'a> {
         let Some(params) = constructor.child_by_field_name("parameters") else {
             return;
         };
+        self.out.classes[class].given = self.parameters(constructor, 0);
         let mut c = params.walk();
         for p in params.named_children(&mut c) {
             let mut kc = p.walk();
@@ -646,7 +884,7 @@ impl<'a> Walker<'a> {
         match v.kind() {
             "new_expression" => {
                 let args = v.child_by_field_name("type_arguments");
-                let args = args.map_or_else(Vec::new, |a| self.types(a, 0));
+                let args = args.map_or_else(inferred, |a| self.types(a, 0));
                 match v.child_by_field_name("constructor") {
                     Some(k)
                         if matches!(k.kind(), "identifier" | "member_expression")
@@ -657,14 +895,22 @@ impl<'a> Walker<'a> {
                     _ => TsType::Unknown,
                 }
             }
-            "as_expression" => {
-                v.named_child(1).map_or(TsType::Unknown, |t| self.ty(t, 0))
+            "as_expression" => match (v.named_child(1), v.named_child(0)) {
+                (Some(t), _) => self.ty(t, 0),
+                // `'a' as const`
+                (None, Some(k))
+                    if matches!(k.kind(), "string" | "number" | "true" | "false") =>
+                {
+                    TsType::Literal(literal(self.text(k)))
+                }
+                _ => TsType::Unknown,
+            },
+            "arrow_function" | "function_expression"
+                if v.child_by_field_name("type_parameters").is_some() =>
+            {
+                TsType::Function(Box::default(), Vec::new())
             }
-            "arrow_function" | "function_expression" => TsType::Function(Box::new(
-                v.child_by_field_name("return_type")
-                    .filter(|_| v.child_by_field_name("type_parameters").is_none())
-                    .map_or(TsType::Unknown, |t| self.ty(t, 0)),
-            )),
+            "arrow_function" | "function_expression" => self.function_type(v, 0),
             "string" | "number" | "template_string" | "true" | "false" => {
                 TsType::Primitive
             }
@@ -676,6 +922,7 @@ impl<'a> Walker<'a> {
 
     /// `given`: the callee's value and the argument the function is.
     fn function(&mut self, node: Node<'a>, given: Option<(u32, u32)>) -> u32 {
+        let outer = self.leave_tests(node);
         let mark = self.enter();
         let this = self.this;
         if !matches!(node.kind(), "arrow_function" | "method_definition") {
@@ -698,6 +945,8 @@ impl<'a> Walker<'a> {
                 .named_children(&mut c)
                 .filter(|p| {
                     matches!(p.kind(), "required_parameter" | "optional_parameter")
+                        && p.child_by_field_name("pattern")
+                            .is_none_or(|n| n.kind() != "this")
                 })
                 .collect();
             for (i, p) in params.into_iter().enumerate() {
@@ -710,7 +959,15 @@ impl<'a> Walker<'a> {
                         let ty = self.ty(t, 0);
                         self.of(ty)
                     }
-                    None if default != TS_NONE => default,
+                    // `(x = new A())` is no declaration the type propagation
+                    // reads.
+                    None if default != TS_NONE => match &self.values[default as usize] {
+                        Value::New(ty, _) => {
+                            let ty = ty.clone();
+                            self.of(ty)
+                        }
+                        _ => default,
+                    },
                     None => self.given(given, i as u32),
                 };
                 match pattern.named_child(0) {
@@ -729,7 +986,7 @@ impl<'a> Walker<'a> {
         let value = match body {
             Some(b) if b.kind() == "statement_block" => {
                 self.declare(b, false);
-                self.children(b);
+                self.statements(b);
                 TS_NONE
             }
             Some(b) => self.visit(b),
@@ -741,26 +998,53 @@ impl<'a> Walker<'a> {
         };
         let mut c = node.walk();
         let marks: Vec<&str> = node.children(&mut c).map(|k| k.kind()).collect();
-        let result = match written {
-            Some(t) if t.kind() == "type_annotation" => {
-                let ty = self.return_type(node);
-                self.of(ty)
-            }
-            // `x is A`, `asserts x`.
+        let known = (returned != TS_NONE)
+            .then(|| match &self.values[returned as usize] {
+                Value::Of(ty) | Value::New(ty, _) => Some(ty.clone()),
+                _ => None,
+            })
+            .flatten();
+        let generic = node.child_by_field_name("type_parameters").is_some();
+        let (is_async, yields) = (marks.contains(&"async"), marks.contains(&"*"));
+        let v = match written {
             Some(_) => {
-                self.this = this;
-                self.leave(mark);
-                return self.push(Value::Guard);
+                let ty = self.signature(node);
+                self.push(Value::Of(ty))
             }
-            None if marks.contains(&"*") => TS_NONE,
-            None if marks.contains(&"async") => {
-                self.off(returned, Value::Promised(returned))
+            None if yields => self.push(Value::Function(TS_NONE)),
+            None if is_async => {
+                let v = self.off(returned, Value::Promised(returned));
+                self.push(Value::Function(v))
             }
-            None => returned,
+            None => self.push(Value::Function(returned)),
         };
         self.this = this;
         self.leave(mark);
-        self.push(Value::Function(result))
+        self.enter_tests(outer, node);
+        self.inferred = known
+            .filter(|_| written.is_none() && !generic && !yields)
+            .map(|ty| match is_async {
+                true => TsType::Named("Promise".to_string(), vec![ty]),
+                false => ty,
+            })
+            .map(|ty| TsType::Function(Box::new(ty), Vec::new()));
+        v
+    }
+
+    /// The value of the variable or field `node`, a function given what its
+    /// written type says.
+    fn typed_value(&mut self, node: Node<'a>) -> u32 {
+        let Some(v) = node.child_by_field_name("value") else {
+            return TS_NONE;
+        };
+        match node.child_by_field_name("type") {
+            Some(t) if matches!(v.kind(), "arrow_function" | "function_expression") => {
+                let ty = self.ty(t, 0);
+                let of = self.of(ty);
+                self.function(v, Some((of, TS_NONE)))
+            }
+            _ => self.visit(v),
+        }
     }
 
     fn given(&mut self, given: Option<(u32, u32)>, index: u32) -> u32 {
@@ -860,6 +1144,9 @@ impl<'a> Walker<'a> {
             | "import_statement" => TS_NONE,
             "identifier" => {
                 let name = self.text(node);
+                if let Some(v) = self.of_tested(name).next().filter(|v| *v != TS_NONE) {
+                    return v;
+                }
                 match self.locals.get(name) {
                     Some(v) => *v,
                     None if name == "undefined" => self.push(Value::Null),
@@ -874,6 +1161,14 @@ impl<'a> Walker<'a> {
             }
             "this" => self.this,
             "member_expression" => {
+                if !self.tested.is_empty()
+                    && let Some(v) = self
+                        .of_tested(self.text(node))
+                        .next()
+                        .filter(|v| *v != TS_NONE)
+                {
+                    return v;
+                }
                 let on = self.field(node, "object");
                 let name = node.child_by_field_name("property");
                 let name = name.map_or("", |n| self.text(n));
@@ -931,15 +1226,46 @@ impl<'a> Walker<'a> {
             "array" => self.array(node),
             "ternary_expression" => {
                 self.field(node, "condition");
-                let a = self.field(node, "consequence");
-                let b = self.field(node, "alternative");
+                let test = node.child_by_field_name("condition");
+                let a = self.where_test(test, true, |w| w.field(node, "consequence"));
+                let b = self.where_test(test, false, |w| w.field(node, "alternative"));
                 self.either(a, b)
+            }
+            "if_statement" => {
+                self.field(node, "condition");
+                let test = node.child_by_field_name("condition");
+                self.where_test(test, true, |w| w.field(node, "consequence"));
+                self.where_test(test, false, |w| w.field(node, "alternative"));
+                TS_NONE
+            }
+            "while_statement" => {
+                self.enter_loop(node);
+                self.field(node, "condition");
+                let test = node.child_by_field_name("condition");
+                self.where_test(test, true, |w| w.field(node, "body"));
+                TS_NONE
+            }
+            "do_statement" => {
+                self.enter_loop(node);
+                self.children(node);
+                TS_NONE
+            }
+            "switch_statement" => {
+                self.switch(node);
+                TS_NONE
             }
             "binary_expression" => {
                 let a = self.field(node, "left");
-                let b = self.field(node, "right");
-                let op = node.child_by_field_name("operator");
-                match op.map(|o| o.kind()) {
+                let op = node.child_by_field_name("operator").map(|o| o.kind());
+                let left = node.child_by_field_name("left");
+                let b = match op {
+                    Some("&&") => self.where_test(left, true, |w| w.field(node, "right")),
+                    Some("||") => {
+                        self.where_test(left, false, |w| w.field(node, "right"))
+                    }
+                    _ => self.field(node, "right"),
+                };
+                match op {
                     Some("??" | "||") => self.either(a, b),
                     Some("&&") => b,
                     _ => TS_NONE,
@@ -959,9 +1285,30 @@ impl<'a> Walker<'a> {
             "arrow_function"
             | "function_expression"
             | "generator_function"
-            | "function_declaration"
-            | "generator_function_declaration"
             | "method_definition" => self.function(node, None),
+            "function_declaration" | "generator_function_declaration" => {
+                self.inferred = None;
+                let top = self.depth == 0;
+                let v = self.function(node, None);
+                if let Some(TsType::Function(ret, _)) = self.inferred.take()
+                    && top
+                    && let Some(name) = node.child_by_field_name("name")
+                {
+                    let name = self.text(name);
+                    let named = &mut self.out.values_named;
+                    match named.iter_mut().rfind(|(n, _)| n == name) {
+                        Some((_, TsType::Function(r, _))) if **r == TsType::Unknown => {
+                            *r = ret;
+                        }
+                        Some(_) => {}
+                        None => {
+                            let ty = TsType::Function(ret, Vec::new());
+                            named.push((name.to_string(), ty));
+                        }
+                    }
+                }
+                v
+            }
             "class"
             | "class_declaration"
             | "abstract_class_declaration"
@@ -981,19 +1328,13 @@ impl<'a> Walker<'a> {
                 self.for_in(node);
                 TS_NONE
             }
-            "statement_block" | "for_statement" | "switch_body" | "internal_module"
-            | "module" => {
+            "statement_block" | "for_statement" | "internal_module" | "module" => {
                 let mark = self.enter();
-                if node.kind() == "switch_body" {
-                    let mut c = node.walk();
-                    let cases: Vec<Node<'a>> = node.named_children(&mut c).collect();
-                    for k in cases {
-                        self.declare(k, false);
-                    }
-                } else {
-                    self.declare(node, false);
+                self.declare(node, false);
+                if node.kind() == "for_statement" {
+                    self.enter_loop(node);
                 }
-                self.children(node);
+                self.statements(node);
                 self.leave(mark);
                 TS_NONE
             }
@@ -1023,8 +1364,307 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// Reads the statements of a block: a test one of them leaves the block
+    /// by holds, or does not, in those after it.
+    fn statements(&mut self, block: Node<'a>) {
+        let mut c = block.walk();
+        let kids: Vec<Node<'a>> = block.named_children(&mut c).collect();
+        for k in kids {
+            self.visit(k);
+            let mut test = Some(k);
+            while let Some(k) = test.take().filter(|k| k.kind() == "if_statement") {
+                let branch = |name| k.child_by_field_name(name);
+                let Some(cond) = branch("condition") else {
+                    break;
+                };
+                let other = branch("alternative").and_then(|e| e.named_child(0));
+                let left = branch("consequence").is_some_and(leaves);
+                if !left && !other.is_some_and(leaves) {
+                    break;
+                }
+                let from = self.tested.len();
+                self.test(cond, !left);
+                self.forget_assigned(from, k);
+                test = other.filter(|_| left);
+            }
+        }
+    }
+
+    // ---- tests ----
+
+    /// The values the tests in force give `path`, innermost first.
+    fn of_tested(&self, path: &str) -> impl Iterator<Item = u32> {
+        let root = root_of(path);
+        self.tested
+            .iter()
+            .rev()
+            .filter(move |(p, v)| *p == path || *v == TS_NONE && *p == root)
+            .map(|(_, v)| *v)
+    }
+
+    /// Reads what `f` does where `cond` is `holds`.
+    fn where_test(
+        &mut self,
+        cond: Option<Node<'a>>,
+        holds: bool,
+        f: impl FnOnce(&mut Self) -> u32,
+    ) -> u32 {
+        let mark = self.tested.len();
+        if let Some(c) = cond {
+            self.test(c, holds);
+            if self.tested.len() > mark && may_assign(self.text(c)) {
+                self.forget_assigned(mark, c);
+            }
+        }
+        let v = f(self);
+        self.tested.truncate(mark);
+        v
+    }
+
+    /// Puts what `cond` says of the names in it in force.
+    fn test(&mut self, cond: Node<'a>, holds: bool) {
+        match cond.kind() {
+            "parenthesized_expression" => {
+                if let Some(k) = cond.named_child(0) {
+                    self.test(k, holds);
+                }
+            }
+            "unary_expression" => {
+                if let Some(k) = cond.child_by_field_name("argument")
+                    && self.text(cond).starts_with('!')
+                {
+                    self.test(k, !holds);
+                }
+            }
+            "binary_expression" => {
+                let part = |name| cond.child_by_field_name(name);
+                let (Some(l), Some(op), Some(r)) =
+                    (part("left"), part("operator"), part("right"))
+                else {
+                    return;
+                };
+                match op.kind() {
+                    "&&" if holds => {
+                        self.test(l, true);
+                        self.test(r, true);
+                    }
+                    "||" if !holds => {
+                        self.test(l, false);
+                        self.test(r, false);
+                    }
+                    "instanceof"
+                        if matches!(r.kind(), "identifier" | "member_expression") =>
+                    {
+                        let name = self.text(r);
+                        if !self.locals.contains_key(root_of(name)) {
+                            let ty = self.named(name, Vec::new());
+                            self.say(l, TsTest::Is(ty), holds);
+                        }
+                    }
+                    "===" | "==" => self.equals(l, r, holds),
+                    "!==" | "!=" => self.equals(l, r, !holds),
+                    _ => {}
+                }
+            }
+            "call_expression" => {
+                let args = cond.child_by_field_name("arguments");
+                let (Some(func), Some(arg)) = (
+                    cond.child_by_field_name("function"),
+                    args.and_then(|a| a.named_child(0)),
+                ) else {
+                    return;
+                };
+                if !is_path(arg) || !is_path(func) {
+                    return;
+                }
+                if self.text(func) == "Array.isArray" {
+                    self.say(arg, TsTest::Array, holds);
+                } else {
+                    let by = self.visit(func);
+                    if by != TS_NONE {
+                        self.say(arg, TsTest::Passes(by), holds);
+                    }
+                }
+            }
+            "member_expression" => {
+                if let Some((on, name)) = self.member_of(cond) {
+                    self.say(on, TsTest::Truthy(name), holds);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `l === r`.
+    fn equals(&mut self, l: Node<'a>, r: Node<'a>, holds: bool) {
+        let said = |n: Node| {
+            matches!(n.kind(), "string" | "number" | "true" | "false") || is_path(n)
+        };
+        let (l, r) = match l.kind() {
+            "string" | "number" | "true" | "false" => (r, l),
+            _ => (l, r),
+        };
+        match l.kind() {
+            "unary_expression" if r.kind() == "string" => {
+                let on = l.child_by_field_name("argument");
+                if let Some(on) = on.filter(|_| self.text(l).starts_with("typeof")) {
+                    let ty = self.text(r).trim_matches(['"', '\'']).to_string();
+                    self.say(on, TsTest::Typeof(ty), holds);
+                }
+            }
+            "member_expression" if said(r) => {
+                if let Some((on, name)) = self.member_of(l) {
+                    let to = match r.kind() {
+                        "member_expression" => self.text(r).to_string(),
+                        "identifier" | "this" => return,
+                        _ => literal(self.text(r)),
+                    };
+                    self.say(on, TsTest::Member(name, to), holds);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The path and the member of `x.kind`, not of `this.kind`.
+    fn member_of(&self, node: Node<'a>) -> Option<(Node<'a>, String)> {
+        let on = node.child_by_field_name("object")?;
+        let name = node.child_by_field_name("property")?;
+        (on.kind() != "this").then(|| (on, self.text(name).to_string()))
+    }
+
+    fn say(&mut self, on: Node<'a>, test: TsTest, holds: bool) {
+        if !is_path(on) || on.kind() == "this" || self.tested.len() >= MAX_TESTS {
+            return;
+        }
+        let was = self.visit(on);
+        // Only a class says what a value nothing is known of is.
+        if was == TS_NONE && matches!(test, TsTest::Member(..) | TsTest::Truthy(_)) {
+            return;
+        }
+        let v = self.push(Value::Tested(was, Box::new(test), holds));
+        self.tested.push((self.text(on), v));
+    }
+
+    /// `path` is given another value.
+    fn forget(&mut self, path: &str, from: usize) {
+        for (p, v) in &mut self.tested[from..] {
+            if *v != TS_NONE && is_under(p, path) {
+                *p = "";
+            }
+        }
+    }
+
+    /// Whether the file assigns `path`, or what it is read off, within `span`.
+    fn assigns(&mut self, path: &str, span: std::ops::Range<usize>) -> bool {
+        let root = self.root;
+        let src = self.src;
+        let all = self.assigned.get_or_insert_with(|| assignments(root, src));
+        let from = all.partition_point(|(at, _)| (*at as usize) < span.start);
+        all[from..]
+            .iter()
+            .take_while(|(at, _)| (*at as usize) < span.end)
+            .any(|(_, p)| is_under(path, p))
+    }
+
+    /// Forgets the tests after the first `from` of what `within` assigns.
+    fn forget_assigned(&mut self, from: usize, within: Node<'a>) {
+        for i in from..self.tested.len() {
+            let (path, v) = self.tested[i];
+            if v != TS_NONE && !path.is_empty() && self.assigns(path, within.byte_range())
+            {
+                self.tested[i].0 = "";
+            }
+        }
+    }
+
+    /// A loop's body runs again after what it assigns.
+    fn enter_loop(&mut self, node: Node<'a>) {
+        self.forget_assigned(0, node);
+    }
+
+    /// The tests in force around the function `node`, which runs later: in it
+    /// hold those of names that are assigned nowhere.
+    fn leave_tests(&mut self, node: Node<'a>) -> Vec<(&'a str, u32)> {
+        if self.tested.is_empty() {
+            return Vec::new();
+        }
+        let outer = std::mem::take(&mut self.tested);
+        if matches!(node.kind(), "arrow_function" | "function_expression") {
+            let file = self.root.byte_range();
+            for (path, v) in &outer {
+                let kept = *v == TS_NONE
+                    || !path.is_empty()
+                        && root_of(path) == *path
+                        && !self.assigns(path, file.clone());
+                if kept {
+                    self.tested.push((*path, *v));
+                }
+            }
+        }
+        outer
+    }
+
+    fn enter_tests(&mut self, outer: Vec<(&'a str, u32)>, node: Node<'a>) {
+        self.tested = outer;
+        self.forget_assigned(0, node);
+    }
+
+    /// `switch (x.kind) { case 'a': … }`.
+    fn switch(&mut self, node: Node<'a>) {
+        self.field(node, "value");
+        let on = node
+            .child_by_field_name("value")
+            .and_then(|v| v.named_child(0));
+        let Some(body) = node.child_by_field_name("body") else {
+            return;
+        };
+        let mark = self.enter();
+        let mut c = body.walk();
+        let cases: Vec<Node<'a>> = body.named_children(&mut c).collect();
+        for k in &cases {
+            self.declare(*k, false);
+        }
+        // Whether the code before the case runs on into it.
+        let mut enters = false;
+        for k in &cases {
+            let from = self.tested.len();
+            if let Some(on) = on.filter(|_| !enters) {
+                match k.child_by_field_name("value") {
+                    Some(v) => self.equals(on, v, true),
+                    None => {
+                        for v in
+                            cases.iter().filter_map(|k| k.child_by_field_name("value"))
+                        {
+                            self.equals(on, v, false);
+                        }
+                    }
+                }
+            }
+            let mut c = k.walk();
+            let kids: Vec<Node<'a>> = k.named_children(&mut c).collect();
+            let last = kids.iter().rfind(|k| k.kind() != "comment");
+            enters = !last.is_some_and(|l| leaves(*l));
+            for s in kids {
+                self.visit(s);
+            }
+            self.tested.truncate(from);
+        }
+        self.leave(mark);
+    }
+
     /// `x = v`: a local without a written type may hold either from here on.
     fn reassign(&mut self, left: Node<'a>, v: u32) {
+        if !self.tested.is_empty()
+            && matches!(
+                left.kind(),
+                "identifier"
+                    | "member_expression"
+                    | "shorthand_property_identifier_pattern"
+            )
+        {
+            self.forget(self.text(left), 0);
+        }
         match left.kind() {
             "identifier" => {
                 let name = self.text(left);
@@ -1121,6 +1761,7 @@ impl<'a> Walker<'a> {
             .collect();
         let mut given = Vec::new();
         for (i, a) in kids.into_iter().enumerate() {
+            self.object(a, callee, false, i);
             let v = match a.kind() {
                 "arrow_function" | "function_expression" => {
                     self.function(a, Some((callee, i as u32)))
@@ -1149,8 +1790,43 @@ impl<'a> Walker<'a> {
                 | Value::New(..)
                 | Value::Null
                 | Value::Function(_)
-                | Value::Guard
         )
+    }
+
+    /// Records the literals of `arg`, argument `at` of a call of `callee`.
+    fn object(&mut self, arg: Node<'a>, callee: u32, constructed: bool, at: usize) {
+        if callee == TS_NONE || !matches!(arg.kind(), "object" | "array") {
+            return;
+        }
+        let mut c = arg.walk();
+        let element = arg.kind() == "array";
+        let objects: Vec<Node<'a>> = match element {
+            true => arg.named_children(&mut c).collect(),
+            false => vec![arg],
+        };
+        for o in objects.into_iter().filter(|o| o.kind() == "object") {
+            let mut c = o.walk();
+            let members: Vec<u32> = o
+                .named_children(&mut c)
+                .filter_map(|m| match m.kind() {
+                    "method_definition" => Some(m),
+                    "pair" => m.child_by_field_name("value").filter(|v| {
+                        matches!(v.kind(), "arrow_function" | "function_expression")
+                    }),
+                    _ => None,
+                })
+                .map(|m| m.start_byte() as u32)
+                .collect();
+            if !members.is_empty() {
+                self.out.objects.push(TsObject {
+                    callee,
+                    constructed,
+                    arg: at as u32,
+                    element,
+                    members,
+                });
+            }
+        }
     }
 
     fn new_expression(&mut self, node: Node<'a>) -> u32 {
@@ -1158,7 +1834,15 @@ impl<'a> Walker<'a> {
         if let Some(args) = node.child_by_field_name("arguments") {
             let mut c = args.walk();
             let kids: Vec<Node<'a>> = args.named_children(&mut c).collect();
+            let class = node.child_by_field_name("constructor");
             for (i, k) in kids.into_iter().enumerate() {
+                if matches!(k.kind(), "object" | "array")
+                    && let Some(class) =
+                        class.filter(|c| is_path(*c) && c.kind() != "this")
+                {
+                    let class = self.visit(class);
+                    self.object(k, class, true, i);
+                }
                 let v = self.visit(k);
                 if i == 0 {
                     first = v;
@@ -1178,7 +1862,7 @@ impl<'a> Walker<'a> {
             return TS_NONE;
         }
         let args = node.child_by_field_name("type_arguments");
-        let args = args.map_or_else(Vec::new, |a| self.types(a, 0));
+        let args = args.map_or_else(inferred, |a| self.types(a, 0));
         match self.named(name, args) {
             TsType::Unknown => TS_NONE,
             ty => self.push(Value::New(ty, first)),
@@ -1216,7 +1900,9 @@ impl<'a> Walker<'a> {
             self.field(node, "value");
             return;
         }
-        let value = self.field(node, "value");
+        self.inferred = None;
+        let value = self.typed_value(node);
+        let inferred = self.inferred.take();
         let Some(pattern) = node.child_by_field_name("name") else {
             return;
         };
@@ -1234,7 +1920,14 @@ impl<'a> Walker<'a> {
                     && pattern.kind() == "identifier"
                     && let Some(v) = node.child_by_field_name("value")
                 {
-                    let ty = self.value_type(v);
+                    let mut ty = self.value_type(v);
+                    if let (TsType::Function(ret, _), Some(TsType::Function(r, _))) =
+                        (&mut ty, inferred)
+                        && matches!(v.kind(), "arrow_function" | "function_expression")
+                        && **ret == TsType::Unknown
+                    {
+                        *ret = r;
+                    }
                     if !matches!(&ty, TsType::Unknown | TsType::Primitive) {
                         let named = (self.text(pattern).to_string(), ty);
                         self.out.values_named.push(named);
@@ -1252,6 +1945,7 @@ impl<'a> Walker<'a> {
     fn for_in(&mut self, node: Node<'a>) {
         let mark = self.enter();
         let right = self.field(node, "right");
+        self.enter_loop(node);
         let mut c = node.walk();
         let marks: Vec<&str> = node.children(&mut c).map(|k| k.kind()).collect();
         let mut v = if marks.contains(&"of") {
@@ -1272,5 +1966,146 @@ impl<'a> Walker<'a> {
         }
         self.field(node, "body");
         self.leave(mark);
+    }
+}
+
+/// The type arguments of a `new C()` that writes none: they are inferred.
+fn inferred() -> Vec<TsType> {
+    vec![TsType::Unknown]
+}
+
+/// A literal as [`TsType::Literal`] holds it.
+fn literal(text: &str) -> String {
+    match text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+        Some(t) => format!("'{t}'"),
+        None => text.to_string(),
+    }
+}
+
+/// Whether `next` is an overload of the function `last` that gives the same;
+/// what the two are given is then the call's to choose.
+fn overloads(last: &mut TsType, next: &TsType) -> bool {
+    match (last, next) {
+        (TsType::Function(a, given), TsType::Function(b, other)) if a == b => {
+            if given != other {
+                given.clear();
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Whether `node` is a name or members read off one: `x`, `this.a.b`.
+fn is_path(node: Node) -> bool {
+    let mut n = node;
+    while n.kind() == "member_expression" {
+        match n.child_by_field_name("object") {
+            Some(o) => n = o,
+            None => return false,
+        }
+    }
+    matches!(n.kind(), "identifier" | "this")
+}
+
+/// Whether `text` may hold an assignment.
+fn may_assign(text: &str) -> bool {
+    let b = text.as_bytes();
+    (1..b.len()).any(|i| {
+        b[i] == b'='
+            && !matches!(b[i - 1], b'=' | b'!' | b'<' | b'>')
+            && !matches!(b.get(i + 1), Some(b'=' | b'>'))
+    })
+}
+
+fn root_of(path: &str) -> &str {
+    path.split(['.', '?', '[', '!'])
+        .next()
+        .unwrap_or(path)
+        .trim()
+}
+
+/// Whether `path` is `of` or read off it.
+fn is_under(path: &str, of: &str) -> bool {
+    path.strip_prefix(of)
+        .is_some_and(|r| r.is_empty() || r.starts_with(['.', '?', '[', '!']))
+}
+
+/// Whether nothing after the statement `n` runs next.
+fn leaves(n: Node) -> bool {
+    let mut n = n;
+    loop {
+        match n.kind() {
+            "return_statement" | "throw_statement" | "break_statement"
+            | "continue_statement" => return true,
+            "statement_block" => {
+                let mut c = n.walk();
+                match n
+                    .named_children(&mut c)
+                    .filter(|k| k.kind() != "comment")
+                    .last()
+                {
+                    Some(last) => n = last,
+                    None => return false,
+                }
+            }
+            "if_statement" => {
+                let other = n
+                    .child_by_field_name("alternative")
+                    .and_then(|e| e.named_child(0));
+                let (Some(then), Some(other)) =
+                    (n.child_by_field_name("consequence"), other)
+                else {
+                    return false;
+                };
+                if !leaves(then) {
+                    return false;
+                }
+                n = other;
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// What the file assigns, by place.
+fn assignments<'a>(root: Node<'a>, src: &'a [u8]) -> Vec<(u32, &'a str)> {
+    let mut out = Vec::new();
+    let mut c = root.walk();
+    loop {
+        let n = c.node();
+        let left = match n.kind() {
+            "assignment_expression" | "augmented_assignment_expression" => {
+                n.child_by_field_name("left")
+            }
+            "for_in_statement" if n.child_by_field_name("kind").is_none() => {
+                n.child_by_field_name("left")
+            }
+            _ => None,
+        };
+        let mut stack: Vec<Node> = left.into_iter().collect();
+        while let Some(l) = stack.pop() {
+            match l.kind() {
+                "identifier"
+                | "member_expression"
+                | "shorthand_property_identifier_pattern" => {
+                    let text = std::str::from_utf8(&src[l.byte_range()]).unwrap_or("");
+                    out.push((n.start_byte() as u32, text));
+                }
+                _ => {
+                    let mut c = l.walk();
+                    stack.extend(l.named_children(&mut c));
+                }
+            }
+        }
+        if c.goto_first_child() {
+            continue;
+        }
+        while !c.goto_next_sibling() {
+            if !c.goto_parent() {
+                out.sort_by_key(|(at, _)| *at);
+                return out;
+            }
+        }
     }
 }

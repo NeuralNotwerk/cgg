@@ -1352,7 +1352,9 @@ pub struct MemberValue {
 /// through struct fields, names ([`FileFacts::ns_calls`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NsCall {
-    /// The callable's qualified name (`A.B.f`, `A.B.C.constructor`).
+    /// The callable's qualified name (`A.B.f`, `A.B.C.constructor`). Of a
+    /// value that is one of several TypeScript types (`x: A | B`), the names
+    /// of each one's, a line each.
     pub qn: String,
     /// The definitions of it the call can reach, as `(file, start byte)`.
     /// Empty when the name is no callable the call can reach: a member the
@@ -1371,6 +1373,11 @@ impl NsCall {
             defs,
             doubtful: false,
         }
+    }
+
+    /// The callables' qualified names.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.qn.split('\n')
     }
 }
 

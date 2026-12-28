@@ -1940,7 +1940,7 @@ pub fn link_file_in(
                 .filter_map(|(_, start)| defs_at.get(start))
                 .flatten()
                 .map(|&i| (i, &facts.definitions[i as usize]))
-                .filter(|(_, d)| by_place || d.qualified_name == ns.qn)
+                .filter(|(_, d)| by_place || ns.names().any(|n| d.qualified_name == n))
                 .collect()
         });
         let ns_hidden = facts.ns_hidden.contains_key(&ri);
@@ -3749,7 +3749,9 @@ pub fn link_file_in(
                         ) && facts.ns_calls.contains_key(&ri)
                         || clang_overloads(&facts.language, &candidates))
                     && (looked_up
-                        || by_place && facts.ns_calls.contains_key(&ri)
+                        // The types of one TypeScript union.
+                        || (by_place || facts.language == "typescript")
+                            && facts.ns_calls.contains_key(&ri)
                         || rest
                             .iter()
                             .all(|(_, d)| d.qualified_name == first.qualified_name)) =>

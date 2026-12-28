@@ -5575,6 +5575,7 @@ pub fn resolve(
                         // narrowed below as every overload set is.
                         module_certain = cids.len() == 1
                             || lang == "typescript"
+                                && !ns.qn.contains('\n')
                                 && cids.iter().all(|c| {
                                     graph.callables.get(c).is_some_and(|n| {
                                         n.attributes.iter().any(|a| a == "abstract")

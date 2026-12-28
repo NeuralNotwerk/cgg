@@ -1229,7 +1229,7 @@ impl<'a> ModuleIndex<'a> {
         true
     }
 
-    /// The callables named `qn` that start at one of `defs`.
+    /// The callables named `qn` ([`NsCall::qn`]) that start at one of `defs`.
     pub(crate) fn definitions_at(
         &self,
         qn: &str,
@@ -1242,7 +1242,8 @@ impl<'a> ModuleIndex<'a> {
                     out.push(*id);
                 }
             }
-            for id in self.by_file_qn.get(&(*file, qn)).into_iter().flatten() {
+            let named = |n| self.by_file_qn.get(&(*file, n)).into_iter().flatten();
+            for id in qn.split('\n').flat_map(named) {
                 if self.start_of.get(id).is_some_and(|(s, _)| s == start)
                     && !out.contains(id)
                 {
