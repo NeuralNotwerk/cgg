@@ -156,6 +156,44 @@ fn imported_names(f: &FileFacts) -> Vec<ImportedName> {
     out
 }
 
+/// The type of the object each call of a method that stores a parameter is
+/// made on, by the file, where the call starts and the method: `self`, or a
+/// class as the file names it.
+type Received<'a> = HashMap<(FileId, u32, &'a str), &'a str>;
+
+fn received(all: &[FileFacts]) -> Received<'_> {
+    let python = || all.iter().filter_map(|f| Some((f, f.py.as_ref()?)));
+    let storing: HashSet<&str> = python()
+        .flat_map(|(_, p)| &p.param_fields)
+        .map(|p| p.method.as_str())
+        .filter(|m| *m != "__init__")
+        .collect();
+    let mut out = HashMap::new();
+    if storing.is_empty() {
+        return out;
+    }
+    for (f, p) in python() {
+        let calls: HashSet<(u32, &str)> = p
+            .handed
+            .iter()
+            .filter(|h| storing.contains(h.method.as_str()))
+            .map(|h| (h.call_byte, h.method.as_str()))
+            .collect();
+        if calls.is_empty() {
+            continue;
+        }
+        for r in &f.references {
+            let class = last(&r.receiver_hint).starts_with(|c: char| c.is_uppercase());
+            if (class || r.receiver_hint == "self")
+                && calls.contains(&(r.site_byte, r.name.as_str()))
+            {
+                out.insert((f.file, r.site_byte, r.name.as_str()), &*r.receiver_hint);
+            }
+        }
+    }
+    out
+}
+
 impl KeyedIndex {
     pub fn build(all: &[FileFacts]) -> Self {
         let mut ix = KeyedIndex::default();
@@ -188,7 +226,9 @@ impl KeyedIndex {
         let stores = python()
             .filter_map(|f| f.py.as_ref())
             .any(|p| !p.param_fields.is_empty());
+        let received = received(all);
         if stores {
+            names.extend(received.values().map(|r| head(r)));
             for p in python().filter_map(|f| f.py.as_ref()) {
                 for h in &p.handed {
                     names.extend([head(&h.value), head(&h.class)]);
@@ -273,13 +313,14 @@ impl KeyedIndex {
             ix.modules.push(m);
         }
         if stores {
-            ix.store(all);
+            ix.store(all, &received);
         }
         ix
     }
 
-    /// Fills [`Self::stored`] from the constructor calls of the tree.
-    fn store(&mut self, all: &[FileFacts]) {
+    /// Fills [`Self::stored`] from the constructor calls of the tree, and
+    /// the calls of `received`.
+    fn store(&mut self, all: &[FileFacts], received: &Received) {
         let mut stored: HashMap<(usize, String, String), Vec<(usize, u32)>> =
             HashMap::new();
         for (at, m) in self.modules.iter().enumerate() {
@@ -298,16 +339,23 @@ impl KeyedIndex {
             };
             let mut locals: Option<crate::scope::FileLocals> = None;
             for h in &p.handed {
-                let Some((home, class)) = self
-                    .class(at, &h.class, 0)
-                    .and_then(|(m, c)| self.storing_class(m, &c, 0))
+                let (class, method) = match h.method.as_str() {
+                    "" => (self.class(at, &h.class, 0), "__init__"),
+                    m => match received.get(&(f.file, h.call_byte, m)) {
+                        Some(&"self") => (Some((at, h.owner.clone())), m),
+                        Some(class) => (self.class(at, class, 0), m),
+                        None => continue,
+                    },
+                };
+                let Some((home, class)) =
+                    class.and_then(|(m, c)| self.storing_class(m, &c, method, 0))
                 else {
                     continue;
                 };
                 let slots: Vec<&ParamField> = self.modules[home]
                     .param_fields
                     .iter()
-                    .filter(|s| s.class_qn == class)
+                    .filter(|s| s.class_qn == class && s.method == method)
                     .filter(|s| {
                         if h.keyword.is_empty() {
                             s.index == Some(h.index)
@@ -506,14 +554,20 @@ impl KeyedIndex {
         })
     }
 
-    /// The class of `class` and its bases whose `__init__` stores a
+    /// The class of `class` and its bases whose `method` stores a
     /// parameter.
-    fn storing_class(&self, at: usize, class: &str, hops: u8) -> Option<(usize, String)> {
+    fn storing_class(
+        &self,
+        at: usize,
+        class: &str,
+        method: &str,
+        hops: u8,
+    ) -> Option<(usize, String)> {
         self.in_bases(at, class, hops, &|m, c| {
             self.modules[m]
                 .param_fields
                 .iter()
-                .any(|p| p.class_qn == c)
+                .any(|p| p.class_qn == c && p.method == method)
                 .then(|| (m, c.to_string()))
         })
     }

@@ -39,9 +39,13 @@ pub fn collect(tree: &Tree, src: &[u8]) -> PyValues {
         fields: Vec::new(),
         comprehensions: HashMap::new(),
         assigned: BTreeSet::new(),
+        patched: BTreeSet::new(),
         checks: HashMap::new(),
         checked: HashSet::new(),
         writes: HashMap::new(),
+        set: HashMap::new(),
+        lambdas: HashMap::new(),
+        returns: Vec::new(),
     };
     let root = tree.root_node();
     let block = w.block(PY_NONE, root, false);
@@ -77,6 +81,10 @@ struct Scope<'t> {
     narrowed: HashSet<&'t str>,
     /// Names of a `global` statement.
     global: HashSet<&'t str>,
+    /// The type parameters of a class: `class Box[T]`.
+    params: Vec<&'t str>,
+    /// What a classmethod of no declared result returns, and where.
+    returns: Option<Vec<(Node<'t>, At)>>,
 }
 
 #[derive(Clone)]
@@ -104,6 +112,10 @@ enum To<'t> {
     Import(String, String),
     /// An expression, how its value gets here, and the part of it.
     From(Node<'t>, How, Vec<u32>),
+    /// `x += y`, by the `x` before it.
+    Augmented(Node<'t>),
+    /// `case A() as x`, by the pattern.
+    Matched(Node<'t>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -145,19 +157,42 @@ struct Walker<'t> {
     /// The scope of each comprehension, by its node.
     comprehensions: HashMap<usize, u32>,
     assigned: BTreeSet<&'t str>,
+    patched: BTreeSet<&'t str>,
     /// By the scope that holds statements, and the name.
     checks: HashMap<(u32, &'t str), Vec<Check<'t>>>,
     /// Where a name was read as what a check tells.
     checked: HashSet<u32>,
     /// Where checked names of a declared type are given values.
     writes: HashMap<(u32, &'t str), Vec<u32>>,
+    /// Where attributes are given values, by the scope that holds the
+    /// statements and what is written there (`self.x`).
+    set: HashMap<(u32, &'t str), Vec<u32>>,
+    /// What gives a lambda its parameters: `map(lambda x: …, xs)`.
+    lambdas: HashMap<usize, Vec<Node<'t>>>,
+    /// What classmethods of no declared result return.
+    returns: Vec<(u32, Vec<(Node<'t>, At)>)>,
 }
 
-/// `isinstance(name, class)`, and where it holds.
+/// What a test tells of a value where it is true.
+#[derive(Clone, Copy)]
+enum Tells<'t> {
+    /// `isinstance(x, class)`
+    Is(Node<'t>),
+    /// `issubclass(x, class)`
+    Below(Node<'t>),
+    /// `is_a(x)`, by the function.
+    Asked(Node<'t>),
+    /// `case A():`, by the pattern.
+    Fits(Node<'t>),
+}
+
+/// A test of a name or an attribute, and where what it tells holds.
 #[derive(Clone, Copy)]
 struct Check<'t> {
     at: u32,
-    class: Node<'t>,
+    tells: Tells<'t>,
+    /// It is of that class there, or it is not.
+    is: bool,
     scope: u32,
     start: u32,
     end: u32,
@@ -186,6 +221,8 @@ impl<'t> Walker<'t> {
             bound: HashMap::new(),
             narrowed: HashSet::new(),
             global: HashSet::new(),
+            params: Vec::new(),
+            returns: None,
         });
         self.scopes.len() as u32 - 1
     }
@@ -214,20 +251,14 @@ impl<'t> Walker<'t> {
     fn bind(&mut self, name: &'t str, scope: u32, binding: Binding<'t>) {
         let s = &mut self.scopes[scope as usize];
         if s.global.contains(name) {
-            let unread = Binding {
-                at: 0,
-                block: 0,
-                scope: 0,
-                to: To::Unknown,
-            };
-            self.scopes[0].bound.entry(name).or_default().push(unread);
+            self.scopes[0].bound.entry(name).or_default().push(binding);
             return;
         }
         s.bound.entry(name).or_default().push(binding);
     }
 
     /// The checks that hold where `n` is true (`is`), or where it is not.
-    fn tells(&self, n: Node<'t>, is: bool, out: &mut Vec<(Node<'t>, Node<'t>)>) {
+    fn tells(&self, n: Node<'t>, is: bool, out: &mut Vec<(Node<'t>, Tells<'t>, bool)>) {
         match n.kind() {
             "parenthesized_expression" => {
                 if let Some(e) = n.named_child(0) {
@@ -251,19 +282,25 @@ impl<'t> Walker<'t> {
                     }
                 }
             }
-            "call" if is => {
+            "call" => {
                 let function = n.child_by_field_name("function");
                 let given = n.child_by_field_name("arguments");
-                if let (Some(f), Some(given)) = (function, given)
-                    && self.text(f) == "isinstance"
-                    && let (Some(of), Some(class), None) = (
-                        given.named_child(0),
-                        given.named_child(1),
-                        given.named_child(2),
-                    )
-                    && of.kind() == "identifier"
-                {
-                    out.push((of, class));
+                let (Some(f), Some(given)) = (function, given) else {
+                    return;
+                };
+                let Some(of) = given.named_child(0).filter(|of| self.is_path(*of)) else {
+                    return;
+                };
+                let tells = match (self.text(f), given.named_child(1)) {
+                    ("isinstance", Some(class)) => Tells::Is(class),
+                    ("issubclass", Some(class)) => Tells::Below(class),
+                    (name, None) if tells_a_class(name) && self.is_path(f) => {
+                        Tells::Asked(f)
+                    }
+                    _ => return,
+                };
+                if given.named_child(2).is_none() {
+                    out.push((of, tells, is));
                 }
             }
             _ => {}
@@ -275,18 +312,44 @@ impl<'t> Walker<'t> {
     fn holds(&mut self, test: Node<'t>, is: bool, scope: u32, start: usize, end: usize) {
         let mut found = Vec::new();
         self.tells(test, is, &mut found);
-        let holder = self.holder(scope);
-        for (name, class) in found {
-            let check = Check {
-                at: name.start_byte() as u32,
-                class,
-                scope,
-                start: start as u32,
-                end: end as u32,
-            };
-            let of = self.checks.entry((holder, self.text(name))).or_default();
-            of.push(check);
+        for (of, tells, is) in found {
+            self.checks_of(of, tells, is, scope, start, end);
         }
+    }
+
+    fn checks_of(
+        &mut self,
+        of: Node<'t>,
+        tells: Tells<'t>,
+        is: bool,
+        scope: u32,
+        start: usize,
+        end: usize,
+    ) {
+        let check = Check {
+            at: of.start_byte() as u32,
+            tells,
+            is,
+            scope,
+            start: start as u32,
+            end: end as u32,
+        };
+        let key = (self.holder(scope), self.text(of));
+        self.checks.entry(key).or_default().push(check);
+    }
+
+    /// `a` or `a.b.c`.
+    fn is_path(&self, mut n: Node) -> bool {
+        if n.end_byte() - n.start_byte() > MAX_NARROWED {
+            return false;
+        }
+        while n.kind() == "attribute" {
+            match n.child_by_field_name("object") {
+                Some(on) => n = on,
+                None => return false,
+            }
+        }
+        n.kind() == "identifier"
     }
 
     /// The checks a statement or an expression makes of names.
@@ -300,21 +363,20 @@ impl<'t> Walker<'t> {
                     return;
                 };
                 self.holds(test, true, scope, body.start_byte(), body.end_byte());
-                if n.kind() != "if_statement" {
-                    return;
-                }
-                match (field("alternative"), n.parent()) {
-                    (Some(other), _) if other.kind() == "else_clause" => {
-                        self.holds(
-                            test,
-                            false,
-                            scope,
-                            other.start_byte(),
-                            other.end_byte(),
-                        );
+                let (end, around) = (n.end_byte(), n.parent());
+                match n.kind() {
+                    "elif_clause" => {
+                        // The clauses after it.
+                        let last = around.map_or(end, |p| p.end_byte());
+                        self.holds(test, false, scope, end, last);
                     }
-                    (None, Some(around)) if leaves(body) => {
-                        self.holds(test, false, scope, n.end_byte(), around.end_byte());
+                    "if_statement" => {
+                        if let Some(other) = field("alternative") {
+                            self.holds(test, false, scope, other.start_byte(), end);
+                        }
+                        if let Some(around) = around.filter(|_| leaves(body)) {
+                            self.holds(test, false, scope, end, around.end_byte());
+                        }
                     }
                     _ => {}
                 }
@@ -345,53 +407,266 @@ impl<'t> Walker<'t> {
                     self.holds(test, true, scope, body.start_byte(), body.end_byte());
                 }
             }
+            "match_statement" => {
+                let mut c = n.walk();
+                let mut subjects = n.children_by_field_name("subject", &mut c);
+                let subject = subjects.next().filter(|s| self.is_path(*s));
+                let (Some(of), None, Some(body)) =
+                    (subject, subjects.next(), field("body"))
+                else {
+                    return;
+                };
+                let mut c = body.walk();
+                for case in body.named_children(&mut c) {
+                    let mut c = case.walk();
+                    let mut patterns = case
+                        .named_children(&mut c)
+                        .filter(|n| n.kind() == "case_pattern");
+                    let (Some(p), None) = (patterns.next(), patterns.next()) else {
+                        continue;
+                    };
+                    let tells = Tells::Fits(p);
+                    self.checks_of(of, tells, true, scope, p.end_byte(), case.end_byte());
+                    if case.child_by_field_name("guard").is_none() && takes_all(p) {
+                        let end = n.end_byte();
+                        self.checks_of(of, tells, false, scope, case.end_byte(), end);
+                    }
+                }
+            }
             _ => {}
         }
     }
 
-    /// The class an `isinstance` told of `name`, bound in `scope`, where it
-    /// is read, if it still holds what it held.
-    fn told(&self, name: &'t str, scope: u32, at: At, pos: u32) -> Option<PyType> {
-        let checks = self.checks.get(&(self.holder(at.scope), name))?;
-        let before = checks.partition_point(|c| c.start <= pos);
-        let near = checks[..before].iter().rev().take(MAX_CHECKS);
-        let check = near
-            .filter(|c| c.start <= pos && pos < c.end)
-            .max_by_key(|c| (c.start, c.at))?;
-        let s = &self.scopes[scope as usize];
-        // Another's name, a comprehension's or a parameter's.
-        if self.blocks[s.block as usize].start > check.at {
-            return None;
-        }
+    /// Whether what is written `path` may be given another value between a
+    /// check at `from` and a read at `pos`. `scope`: where its first name is
+    /// bound.
+    fn stale(&self, path: &'t str, scope: u32, from: u32, at: At, pos: u32) -> bool {
         // A loop that begins after the check may come back with another.
         let mut again = pos;
         let mut block = at.block;
         while block != PY_NONE {
             let b = &self.blocks[block as usize];
-            if b.repeats && b.start > check.at {
+            if b.repeats && b.start > from {
                 again = again.max(b.end);
             }
             block = b.parent;
         }
-        let stale = |w: u32| w > check.at && w <= again;
-        let written = match self.writes.get(&(scope, name)) {
+        let stale = |w: u32| w > from && w <= again;
+        let name = path.split('.').next().unwrap_or(path);
+        let given = match self.writes.get(&(scope, name)) {
             Some(writes) => writes.iter().any(|w| stale(*w)),
-            None => s.bound[name]
-                .iter()
-                .any(|b| stale(b.at) || b.at == 0 && matches!(b.to, To::Unknown)),
+            None => self.scopes[scope as usize]
+                .bound
+                .get(name)
+                .into_iter()
+                .flatten()
+                .any(|b| {
+                    stale(b.at) || scope != 0 && b.at == 0 && matches!(b.to, To::Unknown)
+                }),
         };
-        if written {
-            return None;
-        }
-        let one = |n: Node| self.annotation(n, check.scope);
-        let class = check.class;
-        Some(match class.kind() {
-            "tuple" => {
-                let mut c = class.walk();
-                PyType::Union(class.named_children(&mut c).map(one).collect())
+        let holder = self.holder(at.scope);
+        given
+            || path
+                .match_indices('.')
+                .map(|(i, _)| i)
+                .chain([path.len()])
+                .any(|i| {
+                    let set = self.set.get(&(holder, &path[..i]));
+                    set.is_some_and(|w| w.iter().any(|w| stale(*w)))
+                })
+    }
+
+    /// What the tests before a read of `path` tell of it, if it still holds
+    /// what it held: a value of the class it is, or the classes it is not.
+    fn told(
+        &mut self,
+        r: &mut Reader,
+        path: &'t str,
+        scope: u32,
+        at: At,
+        pos: u32,
+    ) -> Result<u32, Vec<u32>> {
+        let mut not = Vec::new();
+        let Some(checks) = self.checks.get(&(self.holder(at.scope), path)) else {
+            return Err(not);
+        };
+        let before = checks.partition_point(|c| c.start <= pos);
+        let near = checks[..before].iter().rev().take(MAX_CHECKS);
+        let mut near: Vec<Check> = near.filter(|c| pos < c.end).copied().collect();
+        near.sort_by_key(|c| std::cmp::Reverse((c.start, c.at)));
+        for check in near {
+            // Another's name, a comprehension's or a parameter's.
+            let bound = self.scopes[scope as usize].block;
+            if self.blocks[bound as usize].start > check.at
+                || self.stale(path, scope, check.at, at, pos)
+            {
+                continue;
             }
-            _ => one(class),
-        })
+            let class = |w: &Self, class: Node<'t>| match class.kind() {
+                "tuple" => {
+                    let mut c = class.walk();
+                    let of = class.named_children(&mut c);
+                    PyType::Union(of.map(|n| w.annotation(n, check.scope)).collect())
+                }
+                _ => w.annotation(class, check.scope),
+            };
+            let of = match check.tells {
+                Tells::Is(c) => PyValue::Of(class(self, c)),
+                Tells::Below(c) => {
+                    PyValue::Of(PyType::Named("type".into(), vec![class(self, c)]))
+                }
+                Tells::Fits(p) => match self.matched(p, check.scope) {
+                    PyType::Unknown => continue,
+                    ty => PyValue::Of(ty),
+                },
+                Tells::Asked(f) => {
+                    let block = self.scopes[check.scope as usize].block;
+                    let scope = check.scope;
+                    match self.read(r, f, At { scope, block }) {
+                        PY_NONE => continue,
+                        f => PyValue::Asked(f, check.is),
+                    }
+                }
+            };
+            let of = self.put(of);
+            match check.is {
+                true => return Ok(of),
+                false => not.push(of),
+            }
+        }
+        Err(not)
+    }
+
+    /// The class what a pattern takes is of.
+    fn matched(&self, p: Node<'t>, scope: u32) -> PyType {
+        match p.kind() {
+            "case_pattern" if p.named_child_count() == 1 => p
+                .named_child(0)
+                .map_or(PyType::Unknown, |p| self.matched(p, scope)),
+            "as_pattern" => p
+                .named_child(0)
+                .map_or(PyType::Unknown, |p| self.matched(p, scope)),
+            "class_pattern" => p
+                .named_child(0)
+                .map_or(PyType::Unknown, |n| self.annotation(n, scope)),
+            "union_pattern" => {
+                let mut c = p.walk();
+                let of = p.named_children(&mut c).map(|p| self.matched(p, scope));
+                let of: Vec<PyType> = of.collect();
+                match of.contains(&PyType::Unknown) {
+                    true => PyType::Unknown,
+                    false => PyType::Union(of),
+                }
+            }
+            "none" => PyType::Null,
+            _ => PyType::Unknown,
+        }
+    }
+
+    /// Binds the names a pattern takes parts of the value under.
+    fn capture(&mut self, p: Node<'t>, scope: u32, block: u32) {
+        match p.kind() {
+            "as_pattern" => {
+                let mut c = p.walk();
+                for child in p.named_children(&mut c) {
+                    match child.kind() {
+                        "identifier" => {
+                            let of = p.named_child(0).unwrap_or(p);
+                            let binding = Binding {
+                                at: child.start_byte() as u32,
+                                block,
+                                scope,
+                                to: To::Matched(of),
+                            };
+                            let holder = self.holder(scope);
+                            self.bind(self.text(child), holder, binding);
+                        }
+                        _ => self.capture(child, scope, block),
+                    }
+                }
+            }
+            // `case name:`; `case module.name:` compares.
+            "dotted_name" if p.named_child_count() == 1 => {
+                self.bind_names(p, scope, block)
+            }
+            "dotted_name" => {}
+            "class_pattern" | "keyword_pattern" => {
+                let mut c = p.walk();
+                for child in p.named_children(&mut c).skip(1) {
+                    self.capture(child, scope, block);
+                }
+            }
+            "identifier" => self.bind_names(p, scope, block),
+            _ => {
+                let mut c = p.walk();
+                for child in p.named_children(&mut c) {
+                    self.capture(child, scope, block);
+                }
+            }
+        }
+    }
+
+    /// Notes what gives the parameters of the lambda a call is passed:
+    /// `map(lambda x: …, xs)`, `sorted(xs, key=lambda x: …)`.
+    fn feeds(&mut self, call: Node<'t>, scope: u32) {
+        let (Some(f), Some(args)) = (
+            call.child_by_field_name("function"),
+            call.child_by_field_name("arguments"),
+        ) else {
+            return;
+        };
+        let (name, on) = match f.kind() {
+            "identifier" => (self.text(f), None),
+            "attribute" => match f.child_by_field_name("attribute") {
+                Some(a) => (self.text(a), f.child_by_field_name("object")),
+                None => return,
+            },
+            _ => return,
+        };
+        let known = match on {
+            None => matches!(name, "map" | "filter" | "sorted" | "min" | "max"),
+            Some(_) => name == "sort",
+        };
+        if !known {
+            return;
+        }
+        let mut c = args.walk();
+        let mut key = None;
+        let mut given = Vec::new();
+        for a in args.named_children(&mut c).take(MAX_ARGS) {
+            match a.kind() {
+                "comment" => {}
+                "keyword_argument" => {
+                    let named = a.child_by_field_name("name");
+                    if named.is_some_and(|n| self.text(n) == "key") {
+                        key = a.child_by_field_name("value");
+                    }
+                }
+                "list_splat" | "dictionary_splat" => return,
+                _ => given.push(a),
+            }
+        }
+        let (lambda, of) = match (name, on) {
+            ("map" | "filter", _) if given.len() > 1 => (Some(given[0]), &given[1..]),
+            ("sort", Some(on)) if given.is_empty() => {
+                given.push(on);
+                (key, &given[..])
+            }
+            ("sorted" | "min" | "max", _) if given.len() == 1 => (key, &given[..]),
+            _ => return,
+        };
+        let Some(lambda) = lambda.filter(|l| l.kind() == "lambda") else {
+            return;
+        };
+        // A function of the program's own.
+        let mut at = scope;
+        while on.is_none() && at != PY_NONE {
+            if self.scopes[at as usize].bound.contains_key(name) {
+                return;
+            }
+            at = self.scopes[at as usize].parent;
+        }
+        self.lambdas.insert(lambda.id(), of.to_vec());
     }
 
     fn visit(&mut self, n: Node<'t>, scope: u32, block: u32) {
@@ -427,6 +702,24 @@ impl<'t> Walker<'t> {
                 if let Some(p) = n.child_by_field_name("parameters") {
                     self.children(p, scope, block);
                     self.bind_names(p, own, inner);
+                    let given = self.lambdas.remove(&n.id()).unwrap_or_default();
+                    for (i, of) in given.into_iter().enumerate() {
+                        let Some(p) = p.named_child(i as u32) else {
+                            break;
+                        };
+                        if p.kind() != "identifier" {
+                            break;
+                        }
+                        let binding = Binding {
+                            at: p.start_byte() as u32,
+                            block: inner,
+                            scope,
+                            to: To::From(of, How::Element, Vec::new()),
+                        };
+                        let name = self.text(p);
+                        let bound = &mut self.scopes[own as usize].bound;
+                        bound.insert(name, vec![binding]);
+                    }
                 }
                 if let Some(b) = n.child_by_field_name("body") {
                     self.visit(b, own, inner);
@@ -498,7 +791,7 @@ impl<'t> Walker<'t> {
                 let mut c = n.walk();
                 for child in n.named_children(&mut c) {
                     match child.kind() {
-                        "case_pattern" => self.bind_names(child, scope, inner),
+                        "case_pattern" => self.capture(child, scope, inner),
                         _ => self.visit(child, scope, inner),
                     }
                 }
@@ -538,6 +831,33 @@ impl<'t> Walker<'t> {
                 }
             }
             "assignment" => self.assignment(n, scope, block),
+            "augmented_assignment" => {
+                self.children(n, scope, block);
+                let left = n.child_by_field_name("left");
+                if let Some(left) = left.filter(|l| l.kind() == "identifier") {
+                    let binding = Binding {
+                        at: n.end_byte() as u32,
+                        block,
+                        scope,
+                        to: To::Augmented(left),
+                    };
+                    let holder = self.holder(scope);
+                    self.bind(self.text(left), holder, binding);
+                }
+            }
+            "return_statement" | "yield" => {
+                let holder = self.holder(scope);
+                let s = &mut self.scopes[holder as usize];
+                match n.named_child(0).filter(|_| n.kind() == "return_statement") {
+                    Some(v) => {
+                        if let Some(r) = &mut s.returns {
+                            r.push((v, At { scope, block }));
+                        }
+                    }
+                    None => s.returns = None,
+                }
+                self.children(n, scope, block);
+            }
             "named_expression" => {
                 let (Some(name), Some(value)) = (
                     n.child_by_field_name("name"),
@@ -584,6 +904,7 @@ impl<'t> Walker<'t> {
             }
             "type_alias_statement" => {}
             "call" => {
+                self.feeds(n, scope);
                 if let Some(f) = n.child_by_field_name("function") {
                     if f.kind() == "attribute" {
                         self.calls.push(Call {
@@ -653,7 +974,8 @@ impl<'t> Walker<'t> {
         };
         let is_static = decorators.iter().any(|d| d == "staticmethod")
             && !matches!(name, "__new__" | "__init_subclass__");
-        let of_class = decorators.iter().any(|d| d == "classmethod")
+        let classmethod = decorators.iter().any(|d| d == "classmethod");
+        let of_class = classmethod
             || matches!(name, "__new__" | "__init_subclass__" | "__class_getitem__");
         let mut to = To::Unknown;
         if class.is_some() || scope == 0 {
@@ -688,6 +1010,9 @@ impl<'t> Walker<'t> {
         };
         let inner = self.block(block, n, false);
         let own = self.scope(scope, ScopeKind::Function, inner);
+        if classmethod && recorded && n.child_by_field_name("return_type").is_none() {
+            self.scopes[own as usize].returns = Some(Vec::new());
+        }
         let mut first = class.filter(|_| !is_static);
         if let Some(params) = n.child_by_field_name("parameters") {
             let mut c = params.walk();
@@ -743,6 +1068,11 @@ impl<'t> Walker<'t> {
             }
         }
         self.children(body, own, inner);
+        if let Some(r) = self.scopes[own as usize].returns.take()
+            && !r.is_empty()
+        {
+            self.returns.push((this as u32 - 1, r));
+        }
         if recorded && class.is_some() && matches!(name, "__enter__" | "__aenter__") {
             let this = &mut self.out.functions[this - 1];
             this.returns_self =
@@ -763,6 +1093,19 @@ impl<'t> Walker<'t> {
             Some(c) => format!("{}.{name}", self.out.classes[c as usize].path),
             None => name.to_string(),
         };
+        let mut params = Vec::new();
+        if let Some(p) = n.child_by_field_name("type_parameters") {
+            let mut c = p.walk();
+            for mut p in p.named_children(&mut c) {
+                while p.kind() != "identifier" {
+                    match p.named_child(0) {
+                        Some(inner) => p = inner,
+                        None => break,
+                    }
+                }
+                params.push(self.text(p));
+            }
+        }
         let mut bases = Vec::new();
         if let Some(args) = n.child_by_field_name("superclasses") {
             let mut c = args.walk();
@@ -770,7 +1113,9 @@ impl<'t> Walker<'t> {
                 match a.kind() {
                     "keyword_argument" | "comment" => {}
                     "identifier" | "attribute" | "subscript" => {
-                        bases.push(self.annotation(a, scope))
+                        let mut base = self.annotation(a, scope);
+                        parameters(&mut base, &params);
+                        bases.push(base)
                     }
                     _ => bases.push(PyType::Unknown),
                 }
@@ -783,6 +1128,7 @@ impl<'t> Walker<'t> {
             outer,
             local,
             bases,
+            params: params.iter().map(|p| p.to_string()).collect(),
             fields: Vec::new(),
         });
         self.bind(
@@ -798,6 +1144,7 @@ impl<'t> Walker<'t> {
         if let Some(body) = n.child_by_field_name("body") {
             let inner = self.block(block, body, false);
             let own = self.scope(scope, ScopeKind::Class(at), inner);
+            self.scopes[own as usize].params = params;
             self.children(body, own, inner);
         }
     }
@@ -936,6 +1283,21 @@ impl<'t> Walker<'t> {
                     return;
                 };
                 let name = self.text(name);
+                if self.is_path(left) {
+                    let key = (self.holder(scope), self.text(left));
+                    self.set.entry(key).or_default().push(at);
+                }
+                if self.is_path(on) {
+                    let first = self.text(on).split('.').next().unwrap_or_default();
+                    let root = self.binder(first, At { scope, block });
+                    let bound = &self.scopes[root as usize].bound;
+                    if bound
+                        .get(first)
+                        .is_some_and(|b| b.iter().any(|b| matches!(b.to, To::Import(..))))
+                    {
+                        self.patched.insert(name);
+                    }
+                }
                 let on = (on.kind() == "identifier").then(|| self.text(on));
                 match on.and_then(|on| self.this(on, scope)) {
                     Some(class) => self.fields.push(FieldOf {
@@ -1041,6 +1403,10 @@ impl<'t> Walker<'t> {
                 let mut innermost = true;
                 while at != PY_NONE && at != 0 {
                     let s = &self.scopes[at as usize];
+                    if s.params.contains(&head) {
+                        parameters(ty, &s.params);
+                        return;
+                    }
                     if let Some(b) = s.bound.get(head) {
                         match (s.kind, b.last().map(|b| &b.to)) {
                             (ScopeKind::Class(_), Some(To::Class(c))) if innermost => {
@@ -1110,6 +1476,18 @@ impl<'t> Walker<'t> {
             open: HashSet::new(),
             depth: 0,
         };
+        for (of, returns) in std::mem::take(&mut self.returns) {
+            // `return cls()`, or a local that holds one.
+            let built = returns.into_iter().all(|(n, at)| {
+                let v = self.read(&mut r, n, at);
+                let on = match self.out.values.get(v as usize) {
+                    Some(PyValue::Call(on, _)) => self.out.values.get(*on as usize),
+                    _ => None,
+                };
+                matches!(on, Some(PyValue::Class(_)))
+            });
+            self.out.functions[of as usize].returns_self = built;
+        }
         for f in std::mem::take(&mut self.fields) {
             let is = match f.to {
                 To::Written(t) => PyHeld::Written(t),
@@ -1176,6 +1554,9 @@ impl<'t> Walker<'t> {
             };
             let v = self.read(&mut r, on, at);
             let v_on = match self.out.values.get(v as usize) {
+                // A value of the module, perhaps another's.
+                Some(PyValue::Name(n)) if self.is_held(n) => v,
+                Some(PyValue::Import(_, orig)) if !orig.is_empty() => v,
                 // What these are is read where they are resolved by name.
                 None
                 | Some(
@@ -1197,7 +1578,21 @@ impl<'t> Walker<'t> {
         }
         self.out.sites.sort_by_key(|s| s.site_byte);
         self.out.assigned = self.assigned.iter().map(|n| n.to_string()).collect();
+        self.out.patched = self.patched.iter().map(|n| n.to_string()).collect();
         self.out
+    }
+
+    /// Whether a name of the module may hold a value: not a class or
+    /// function it declares, nor a module.
+    fn is_held(&self, name: &str) -> bool {
+        let bound = self.scopes[0].bound.get(name);
+        bound.is_none_or(|b| {
+            b.iter().all(|b| match &b.to {
+                To::Class(_) | To::Function(_) => false,
+                To::Import(_, orig) => !orig.is_empty(),
+                _ => true,
+            })
+        })
     }
 
     fn is_null(&self, v: u32) -> bool {
@@ -1235,6 +1630,18 @@ impl<'t> Walker<'t> {
             To::Import(spec, orig) => {
                 self.put(PyValue::Import(spec.clone(), orig.clone()))
             }
+            To::Matched(p) => match self.matched(*p, b.scope) {
+                PyType::Unknown => PY_NONE,
+                ty => self.put(PyValue::Of(ty)),
+            },
+            To::Augmented(n) => {
+                let at = At {
+                    scope: b.scope,
+                    block: b.block,
+                };
+                let v = self.read(r, *n, at);
+                self.off(v, PyValue::Augmented)
+            }
             To::From(n, how, path) => {
                 let at = At {
                     scope: b.scope,
@@ -1263,8 +1670,24 @@ impl<'t> Walker<'t> {
         let mut inline = true;
         while scope != PY_NONE {
             let s = &self.scopes[scope as usize];
+            if scope != 0 && inline && s.global.contains(name) {
+                // What the function itself put there before.
+                let own = self.scopes[0].bound.get(name).into_iter().flatten();
+                let own: Vec<Binding> = own
+                    .filter(|b| self.holder(b.scope) == scope)
+                    .cloned()
+                    .collect();
+                if let Some(b) = self.reaching(&own, at.block, pos) {
+                    let b = b.clone();
+                    return self.bound_to(r, &b);
+                }
+            }
             if scope == 0 || s.global.contains(name) {
-                return self.put(PyValue::Name(name.to_string()));
+                let of = PyValue::Name(name.to_string());
+                if !self.is_tested(name, at.scope) || !self.is_held(name) {
+                    return self.put(of);
+                }
+                return self.tested(r, name, 0, at, pos, |w, _| w.put(of));
             }
             let skip = matches!(s.kind, ScopeKind::Class(_)) && scope != at.scope;
             if skip || !s.bound.contains_key(name) {
@@ -1273,46 +1696,87 @@ impl<'t> Walker<'t> {
                 continue;
             }
             if self.is_tested(name, at.scope) {
-                let told = inline.then(|| self.told(name, scope, at, pos)).flatten();
-                return match told {
-                    Some(ty) => {
-                        self.checked.insert(pos);
-                        self.put(PyValue::Of(ty))
-                    }
-                    None => PY_NONE,
-                };
-            }
-            let bindings = &s.bound[name];
-            let one = match inline {
-                true => self.reaching(bindings, at.block, pos),
-                false => None,
-            };
-            if let Some(b) = one {
-                let b = b.clone();
-                return self.bound_to(r, &b);
-            }
-            if bindings.len() > MAX_BINDINGS {
-                return PY_NONE;
-            }
-            let bindings = bindings.clone();
-            let mut any = Vec::with_capacity(bindings.len());
-            for b in &bindings {
-                match self.bound_to(r, b) {
-                    PY_NONE => {
-                        any.clear();
-                        break;
-                    }
-                    v if self.is_null(v) => {}
-                    v => any.push(v),
+                if !inline {
+                    let v = self.held(r, name, scope, inline, at, pos);
+                    return self.off(v, |v| PyValue::Except(v, Vec::new()));
                 }
+                return self.tested(r, name, scope, at, pos, |w, r| {
+                    w.held(r, name, scope, inline, at, pos)
+                });
             }
-            return match any.as_slice() {
-                [] => PY_NONE,
-                [one] => *one,
-                _ => self.put(PyValue::Either(any)),
-            };
+            return self.held(r, name, scope, inline, at, pos);
         }
         PY_NONE
+    }
+
+    /// What a tested name or attribute is: what the tests before `pos` tell,
+    /// or `else_` without the classes they ruled out.
+    fn tested(
+        &mut self,
+        r: &mut Reader,
+        path: &'t str,
+        scope: u32,
+        at: At,
+        pos: u32,
+        else_: impl FnOnce(&mut Self, &mut Reader) -> u32,
+    ) -> u32 {
+        match self.told(r, path, scope, at, pos) {
+            Ok(v) => {
+                self.checked.insert(pos);
+                v
+            }
+            Err(not) => {
+                let v = else_(self, r);
+                self.off(v, |v| PyValue::Except(v, not))
+            }
+        }
+    }
+
+    /// What a name `scope` binds is where it is read.
+    fn held(
+        &mut self,
+        r: &mut Reader,
+        name: &'t str,
+        scope: u32,
+        inline: bool,
+        at: At,
+        pos: u32,
+    ) -> u32 {
+        let bindings = &self.scopes[scope as usize].bound[name];
+        let one = match inline {
+            true => self.reaching(bindings, at.block, pos),
+            false => None,
+        };
+        if let Some(b) = one {
+            let b = b.clone();
+            return self.bound_to(r, &b);
+        }
+        if bindings.len() > MAX_BINDINGS {
+            return PY_NONE;
+        }
+        let bindings = bindings.clone();
+        let mut any = Vec::with_capacity(bindings.len());
+        let mut augmented = false;
+        for b in &bindings {
+            if matches!(b.to, To::Augmented(_)) {
+                augmented = true;
+                continue;
+            }
+            match self.bound_to(r, b) {
+                PY_NONE => return PY_NONE,
+                v if self.is_null(v) => {}
+                v => any.push(v),
+            }
+        }
+        let v = match any.as_slice() {
+            [] => return PY_NONE,
+            [one] => *one,
+            _ => self.put(PyValue::Either(any)),
+        };
+        match augmented {
+            true => self.put(PyValue::Augmented(v)),
+            false => v,
+        }
     }
 
     /// The one binding a read at `pos` sees, where only one can be. They
@@ -1341,7 +1805,7 @@ impl<'t> Walker<'t> {
         }
         bindings
             .get(next)
-            .is_none_or(|b| b.at >= end)
+            .is_none_or(|b| b.at > end)
             .then_some(last)
     }
 
@@ -1391,10 +1855,19 @@ impl<'t> Walker<'t> {
                 let (Some(on), Some(name)) = (field("object"), field("attribute")) else {
                     return PY_NONE;
                 };
-                if self.is_narrowed(n, at) {
-                    return PY_NONE;
-                }
                 let name = self.text(name).to_string();
+                if self.is_narrowed(n, at) {
+                    if !self.is_path(n) {
+                        return PY_NONE;
+                    }
+                    let path = self.text(n);
+                    let scope = self.binder(path.split('.').next().unwrap_or(path), at);
+                    let pos = n.start_byte() as u32;
+                    return self.tested(r, path, scope, at, pos, |w, r| {
+                        let on = w.read(r, on, at);
+                        w.off(on, |on| PyValue::Member(on, name))
+                    });
+                }
                 let on = self.read(r, on, at);
                 self.off(on, |on| PyValue::Member(on, name))
             }
@@ -1510,6 +1983,24 @@ impl<'t> Walker<'t> {
         }
     }
 
+    /// The scope that binds a name read in `at`.
+    fn binder(&self, name: &str, at: At) -> u32 {
+        let mut scope = at.scope;
+        while scope != 0 {
+            let s = &self.scopes[scope as usize];
+            if s.global.contains(name) {
+                return 0;
+            }
+            if s.bound.contains_key(name)
+                && (scope == at.scope || !matches!(s.kind, ScopeKind::Class(_)))
+            {
+                return scope;
+            }
+            scope = s.parent;
+        }
+        0
+    }
+
     /// Whether the function tests what class this attribute is of.
     fn is_narrowed(&self, n: Node, at: At) -> bool {
         if n.end_byte() - n.start_byte() > MAX_NARROWED {
@@ -1530,6 +2021,13 @@ impl<'t> Walker<'t> {
     }
 
     fn either(&mut self, r: &mut Reader, a: Node<'t>, b: Node<'t>, at: At) -> u32 {
+        // `xs or []` has no elements but those of `xs`.
+        if is_empty(b) {
+            return self.read(r, a, at);
+        }
+        if is_empty(a) {
+            return self.read(r, b, at);
+        }
         let (a, b) = (self.read(r, a, at), self.read(r, b, at));
         match (self.is_null(a), self.is_null(b)) {
             (true, _) => b,
@@ -1553,6 +2051,16 @@ impl<'t> Walker<'t> {
                     None => return PY_NONE,
                 },
                 "comment" => continue,
+                "list_splat" => match e.named_child(0) {
+                    Some(v) => match self.read(r, v, at) {
+                        PY_NONE => return PY_NONE,
+                        v => {
+                            of.push(self.put(PyValue::Element(v)));
+                            continue;
+                        }
+                    },
+                    None => return PY_NONE,
+                },
                 _ => e,
             };
             match self.read(r, e, at) {
@@ -1609,10 +2117,23 @@ impl<'t> Walker<'t> {
             let ty = self.annotation(ty, at.scope);
             return self.put(PyValue::Of(ty));
         }
+        // `Box[A]()`, or a call of what a dictionary holds.
+        let made = match f.kind() {
+            "subscript"
+                if f.child_by_field_name("value")
+                    .is_some_and(|v| self.is_path(v)) =>
+            {
+                self.annotation(f, at.scope)
+            }
+            _ => PyType::Unknown,
+        };
         let callee = self.read(r, f, at);
-        if callee == PY_NONE {
+        if callee == PY_NONE && made == PyType::Unknown {
             return PY_NONE;
         }
+        // `d.get(k, [])` gives nothing but what `d` holds.
+        let defaults = matches!(f.kind(), "attribute")
+            && last.is_some_and(|l| matches!(self.text(l), "get" | "pop" | "setdefault"));
         let mut given = Vec::new();
         if args.kind() != "argument_list" {
             given.push(self.read(r, args, at));
@@ -1629,11 +2150,16 @@ impl<'t> Walker<'t> {
                         Some(v) => self.read(r, v, at),
                         None => PY_NONE,
                     },
+                    _ if defaults && is_empty(a) => self.put(PyValue::Null),
                     _ => self.read(r, a, at),
                 });
             }
         }
-        self.put(PyValue::Call(callee, given))
+        let v = self.put(PyValue::Call(callee, given));
+        match made {
+            PyType::Unknown => v,
+            ty => self.put(PyValue::Made(ty, v)),
+        }
     }
 }
 
@@ -1660,6 +2186,45 @@ fn leaves(body: Node) -> bool {
                 | "break_statement"
         )
     })
+}
+
+/// `[]`, `{}` or `()`
+fn is_empty(n: Node) -> bool {
+    matches!(n.kind(), "list" | "dictionary" | "tuple") && n.named_child_count() == 0
+}
+
+/// Whether a `case` takes every value of the class it names.
+fn takes_all(p: Node) -> bool {
+    match p.kind() {
+        "case_pattern" | "as_pattern" => p.named_child(0).is_some_and(takes_all),
+        "class_pattern" => p.named_child_count() == 1,
+        "union_pattern" => {
+            let mut c = p.walk();
+            p.named_children(&mut c).all(takes_all)
+        }
+        "none" => true,
+        _ => false,
+    }
+}
+
+/// Marks the type parameters `ty` names: `'T`.
+fn parameters(ty: &mut PyType, params: &[&str]) {
+    match ty {
+        PyType::Named(name, args) => {
+            if params.contains(&name.as_str()) {
+                name.insert(0, '\'');
+            }
+            for a in args {
+                parameters(a, params);
+            }
+        }
+        PyType::Union(of) | PyType::List(of) => {
+            for a in of {
+                parameters(a, params);
+            }
+        }
+        PyType::Unknown | PyType::Null | PyType::Ellipsis => {}
+    }
 }
 
 fn unread<'t>(scope: u32, block: u32) -> Binding<'t> {

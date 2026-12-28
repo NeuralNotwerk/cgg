@@ -658,10 +658,10 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// `self.check = check` where `check` is a parameter of the
-    /// `__init__` around it.
+    /// `self.check = check` where `check` is a parameter of the method
+    /// around it.
     fn note_param_field(&mut self, left: Node, field: &str, param: &str) {
-        if self.scope.last().is_none_or(|s| s != "__init__")
+        if self.scope_is_class.last() != Some(&false)
             || self.scope_is_class.iter().rev().nth(1) != Some(&true)
         {
             return;
@@ -708,6 +708,7 @@ impl<'a> Walker<'a> {
                     .unwrap_or_default();
                 self.py.param_fields.push(cgg_core::ParamField {
                     class_qn: self.scope[..self.scope.len() - 1].join("."),
+                    method: self.scope.last().cloned().unwrap_or_default(),
                     field: field.to_string(),
                     param: param.to_string(),
                     index: by_place.then_some(place),
@@ -728,7 +729,18 @@ impl<'a> Walker<'a> {
         ) else {
             return;
         };
-        if constructor_type(func, self.source).is_none() || !is_dotted(func) {
+        let builds = is_dotted(func) && constructor_type(func, self.source).is_some();
+        let method = match func.child_by_field_name("attribute") {
+            Some(m) if !builds => self.text(m).to_string(),
+            _ if builds => String::new(),
+            _ => return,
+        };
+        let mut c = args.walk();
+        // Nothing here names a function.
+        if !args.named_children(&mut c).any(|a| match a.kind() {
+            "keyword_argument" => a.child_by_field_name("value").is_some_and(is_dotted),
+            _ => is_dotted(a),
+        }) {
             return;
         }
         let owner = self
@@ -758,7 +770,12 @@ impl<'a> Walker<'a> {
                 continue;
             };
             self.py.handed.push(cgg_core::HandedFunction {
-                class: self.text(func).to_string(),
+                class: match builds {
+                    true => self.text(func).to_string(),
+                    false => String::new(),
+                },
+                method: method.clone(),
+                call_byte: call.start_byte() as u32,
                 keyword,
                 index: i as u32,
                 value: self.text(value).to_string(),
@@ -2383,9 +2400,17 @@ fn keep_nameable(py: &mut cgg_core::PyFacts, facts: &FileFacts) {
     };
     py.entry_calls.retain(|(_, _, e)| known(e));
     py.entry_names.retain(|n| known(&n.entry));
+    let own: BTreeSet<&str> = facts
+        .definitions
+        .iter()
+        .map(|d| d.simple_name.as_str())
+        .collect();
     py.handed.retain(|h| {
         let v = head(&h.value);
-        (v == "self" && h.value != "self") || named.contains(v.as_str())
+        match h.value.strip_prefix("self.") {
+            Some(name) => h.method.is_empty() || own.contains(name),
+            None => v != "self" && named.contains(v.as_str()),
+        }
     });
 }
 

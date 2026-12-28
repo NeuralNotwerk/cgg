@@ -3669,9 +3669,9 @@ pub struct PyFacts {
     pub entry_calls: Vec<(u32, u32, String)>,
     /// Names bound to an entry of a dict.
     pub entry_names: Vec<EntryName>,
-    /// Fields an `__init__` stores one of its parameters in.
+    /// Fields a method stores one of its parameters in.
     pub param_fields: Vec<ParamField>,
-    /// Functions named in a constructor's arguments.
+    /// Functions named in the arguments of a constructor or a method.
     pub handed: Vec<HandedFunction>,
     /// Which functions a call through a dict entry or a stored parameter
     /// reaches. Filled by the resolver.
@@ -3694,10 +3694,12 @@ pub struct EntryName {
     pub end_byte: u32,
 }
 
-/// `self.check = check` in an `__init__` taking `check`.
+/// `self.check = check` in a method taking `check`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParamField {
     pub class_qn: String,
+    /// The method: `__init__`, or one called later.
+    pub method: String,
     pub field: String,
     pub param: String,
     /// Its place among the parameters, `self` not counted; `None` when it
@@ -3707,12 +3709,15 @@ pub struct ParamField {
     pub default: String,
 }
 
-/// One argument of a constructor call that may name a function:
-/// `Runner(do_check, other=self.on_other)`.
+/// One argument of a call that may name a function:
+/// `Runner(do_check, other=self.on_other)`, `runner.on(do_check)`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandedFunction {
-    /// The class as written (`Runner`, `jobs.Runner`).
+    /// The class as written (`Runner`, `jobs.Runner`); empty for a method.
     pub class: String,
+    /// The method called on an object, and where the call starts.
+    pub method: String,
+    pub call_byte: u32,
     /// The parameter it is passed for: by name, or by place.
     pub keyword: String,
     pub index: u32,
