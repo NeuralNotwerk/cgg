@@ -335,8 +335,8 @@ impl<'a> ScalaWalker<'a> {
             "instance_expression" => {
                 self.record_construction(node);
                 let mut c = node.walk();
-                let has_body = node.children(&mut c).any(|n| n.kind() == "template_body");
-                if has_body {
+                let body = node.children(&mut c).find(|n| n.kind() == "template_body");
+                if let Some(body) = body {
                     let mut c = node.walk();
                     let bases: Vec<String> = node
                         .named_children(&mut c)
@@ -345,6 +345,8 @@ impl<'a> ScalaWalker<'a> {
                         })
                         .map(|n| self.text(n).to_string())
                         .collect();
+                    let types = bases.iter().flat_map(|b| super::attrs::base_types_in(b));
+                    super::record_anonymous_body(self.facts, body, types.collect());
                     crate::member_values::record(
                         "scala",
                         node,

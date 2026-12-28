@@ -480,6 +480,9 @@ pub(crate) struct QualifiedHierarchy {
     method_bases: HashMap<(FileId, u32), Vec<String>>,
     /// The methods of anonymous class bodies.
     anonymous: HashSet<(FileId, u32)>,
+    /// Those that take nothing from the class around them: a member of a
+    /// recorded body ([`cgg_core::facts::AnonymousBody`]), or Java's.
+    bodies: HashSet<(FileId, u32)>,
     #[allow(clippy::type_complexity)]
     memo: RefCell<HashMap<String, HashMap<String, Rc<Vec<String>>>>>,
 }
@@ -1293,9 +1296,7 @@ impl Ctx<'_> {
         // A class is not its own base, but an anonymous class body may
         // extend the class it stands in (`interface F { F X = new F() {…}; }`,
         // the body of an enum constant).
-        let anonymous =
-            !strict_java && matches!(names.language.as_str(), "java" | "apex");
-        if !anonymous {
+        if strict_java {
             out.retain(|k| k != owner);
         }
         out
@@ -1962,8 +1963,12 @@ struct Read {
     langs: HashMap<String, LangTable>,
     def_keys: HashMap<(FileId, u32), String>,
     method_bases: HashMap<(FileId, u32), Vec<String>>,
-    /// The methods of anonymous class bodies.
+    /// The methods of anonymous class bodies, as the bases a method record
+    /// carries tell them.
     anonymous: HashSet<(FileId, u32)>,
+    /// The members of the recorded bodies
+    /// ([`cgg_core::facts::AnonymousBody`]).
+    bodies: HashSet<(FileId, u32)>,
     links: HashMap<String, HashMap<String, Vec<(String, bool)>>>,
     outside: HashMap<FileId, HashSet<String>>,
     /// JS/TS: a base as a file writes it, where the class it names is
@@ -1984,6 +1989,10 @@ impl Read {
         // whether the class record of the owner writes those bases).
         type MethodRaw = (FileId, u32, String, String, usize, Vec<String>, bool);
         let mut method_raws: Vec<MethodRaw> = Vec::new();
+        // The same of a recorded body's members; the owner key is empty at
+        // the top level.
+        type BodyRaw<'a> = (FileId, u32, String, String, usize, &'a [String]);
+        let mut body_raws: Vec<BodyRaw> = Vec::new();
         let mut all_names: Vec<Option<FileNames>> = Vec::with_capacity(facts.len());
 
         for (idx, f) in facts.iter().enumerate() {
@@ -2108,7 +2117,13 @@ impl Read {
                     });
                 }
             }
+            let bodies: HashMap<u32, &[String]> = f
+                .anonymous_bodies
+                .iter()
+                .flat_map(|b| b.members.iter().map(|m| (*m, b.bases.as_slice())))
+                .collect();
             for d in &f.definitions {
+                let body = bodies.get(&d.start_byte).copied();
                 // A Spock feature's name can hold dots of its own.
                 let quoted = d
                     .qualified_name
@@ -2118,6 +2133,10 @@ impl Read {
                 let Some(prefix) = quoted.or_else(|| {
                     crate::names::split_last_segment(&d.qualified_name).map(|(p, _)| p)
                 }) else {
+                    if let Some(b) = body {
+                        let ns = names.namespace_of("");
+                        body_raws.push((f.file, d.start_byte, String::new(), ns, idx, b));
+                    }
                     continue;
                 };
                 let php_namespace = (f.language == "php")
@@ -2133,18 +2152,26 @@ impl Read {
                 } else {
                     php_namespace.as_deref()
                 };
-                let Some(key) = owner_key(&names, prefix, package) else {
+                let key = owner_key(&names, prefix, package);
+                let ns = || match package {
+                    Some(p) => p.to_string(),
+                    None => names.namespace_of(key.as_deref().unwrap_or(prefix)),
+                };
+                if let Some(b) = body {
+                    let key = key.clone().unwrap_or_default();
+                    body_raws.push((f.file, d.start_byte, key, ns(), idx, b));
+                }
+                let Some(key) = &key else {
                     continue;
                 };
-                declare(table, &key);
+                declare(table, key);
                 def_keys.insert((f.file, d.start_byte), key.clone());
-                if d.base_types.is_empty() {
+                // An unnamed class's bases are not those of the class it is
+                // written in.
+                if d.base_types.is_empty() || body == Some(&d.base_types[..]) && !exact {
                     continue;
                 }
-                let ns = match package {
-                    Some(p) => p.to_string(),
-                    None => names.namespace_of(&key),
-                };
+                let (key, ns) = (key.clone(), ns());
                 if exact && recorded.contains_key(&key) {
                     // A body whose bases its owner's class record does not
                     // write is an anonymous class's.
@@ -2364,6 +2391,28 @@ impl Read {
                 method_bases.insert((file, start), v);
             }
         }
+        let mut bodies: HashSet<(FileId, u32)> = HashSet::new();
+        for (file, start, key, ns, idx, written) in body_raws {
+            bodies.insert((file, start));
+            let Some(names) = all_names[idx].as_ref() else {
+                continue;
+            };
+            let ctx = Ctx {
+                table: &langs[&names.language],
+                modules: &modules,
+                files: &all_names,
+                prev: prev.get(&names.language).unwrap_or(&empty),
+            };
+            let mut v: Vec<String> = Vec::new();
+            for w in written {
+                for k in ctx.resolve(names, &key, &ns, w, false) {
+                    if !v.contains(&k) {
+                        v.push(k);
+                    }
+                }
+            }
+            method_bases.insert((file, start), v);
+        }
         for (lang, table) in langs.iter_mut() {
             if let Some(b) = prev.remove(lang) {
                 table.bases = b;
@@ -2377,6 +2426,7 @@ impl Read {
             def_keys,
             method_bases,
             anonymous,
+            bodies,
             links,
             outside,
             renamed,
@@ -2388,18 +2438,34 @@ impl Read {
 
 impl QualifiedHierarchy {
     /// Whether the definition at `start` is a method of an anonymous class
-    /// body (Java's).
+    /// body.
     pub(crate) fn in_anonymous_class(&self, file: FileId, start: u32) -> bool {
         self.anonymous.contains(&(file, start))
     }
 
+    /// Whether it is and its class's bases are its own alone, not the class
+    /// around it's too.
+    pub(crate) fn has_own_bases(&self, file: FileId, start: u32) -> bool {
+        self.bodies.contains(&(file, start))
+    }
+
     pub(crate) fn build(facts: &[FileFacts]) -> Self {
         let read = Read::of(facts, None);
+        let java: HashSet<FileId> = facts
+            .iter()
+            .filter(|f| f.language == "java")
+            .map(|f| f.file)
+            .collect();
+        let mut bodies = read.bodies;
+        bodies.extend(read.anonymous.iter().filter(|(f, _)| java.contains(f)));
+        let mut anonymous = read.anonymous;
+        anonymous.extend(&bodies);
         QualifiedHierarchy {
             langs: read.langs,
             def_keys: read.def_keys,
             method_bases: read.method_bases,
-            anonymous: read.anonymous,
+            anonymous,
+            bodies,
             memo: RefCell::default(),
         }
     }

@@ -378,6 +378,33 @@ pub(crate) fn record_class_bases(
     });
 }
 
+/// Records the body of a type without a name
+/// ([`cgg_core::facts::AnonymousBody`]): `body`'s own members, each by its
+/// node or, for a property, by the function it holds.
+pub(crate) fn record_anonymous_body(
+    facts: &mut cgg_core::FileFacts,
+    body: tree_sitter::Node,
+    bases: Vec<String>,
+) {
+    if bases.is_empty() {
+        return;
+    }
+    let mut members: Vec<u32> = Vec::new();
+    for m in body.named_children(&mut body.walk()) {
+        members.push(m.start_byte() as u32);
+        if m.kind() == "pair"
+            && let Some(v) = m.child_by_field_name("value")
+        {
+            members.push(v.start_byte() as u32);
+        }
+    }
+    if !members.is_empty() {
+        facts
+            .anonymous_bodies
+            .push(cgg_core::facts::AnonymousBody { bases, members });
+    }
+}
+
 /// The typed fields of the class `owner` (`(name, type)`, types already
 /// read by [`field_type`]), recorded as local types `<prefix><name>` of
 /// each method of the class from `first_def` on: one per method, keyed by

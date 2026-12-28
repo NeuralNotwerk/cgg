@@ -239,6 +239,10 @@ pub(crate) struct ClassHierarchy {
     /// (language, class) for every class declared in the tree: a class
     /// record, or the owner of a method definition.
     declared: std::collections::HashSet<(String, String)>,
+    /// (file, def start) -> the bases the anonymous class body the
+    /// definition is a member of is written with. The class around it,
+    /// which its qualified name gives, does not have them.
+    unnamed: HashMap<(cgg_core::FileId, u32), Vec<String>>,
     /// Memoized [`ClassHierarchy::ancestors`]: dead-code asks for the same
     /// class's chain once per finding and per unresolved site.
     /// Keyed language → class, so a hit allocates nothing.
@@ -268,6 +272,20 @@ impl ClassHierarchy {
         let mut bases: HashMap<(String, String), Vec<String>> = HashMap::new();
         let mut declared: std::collections::HashSet<(String, String)> =
             std::collections::HashSet::new();
+        let mut unnamed: HashMap<(cgg_core::FileId, u32), Vec<String>> = HashMap::new();
+        for f in facts {
+            for b in &f.anonymous_bodies {
+                unnamed.extend(b.members.iter().map(|m| ((f.file, *m), b.bases.clone())));
+            }
+            if f.language == "java"
+                && let Some(l) = links
+            {
+                let own = f.definitions.iter();
+                let own = own.filter(|d| l.in_anonymous_class(f.file, d.start_byte));
+                unnamed
+                    .extend(own.map(|d| ((f.file, d.start_byte), d.base_types.clone())));
+            }
+        }
         let mut add =
             |lang: &str, file: cgg_core::FileId, owner: &str, list: &[String]| {
                 let slot = bases
@@ -325,6 +343,7 @@ impl ClassHierarchy {
                 declared.insert((f.language.clone(), owner.to_string()));
                 if !d.base_types.is_empty()
                     && !CLASS_RECORDS_ARE_EXACT.contains(&f.language.as_str())
+                    && unnamed.get(&(f.file, d.start_byte)) != Some(&d.base_types)
                 {
                     add(&f.language, f.file, owner, &d.base_types);
                 }
@@ -336,8 +355,19 @@ impl ClassHierarchy {
         ClassHierarchy {
             bases,
             declared,
+            unnamed,
             memo: Default::default(),
         }
+    }
+
+    /// The bases of the anonymous class body the definition at
+    /// `(file, start)` is a member of, as written.
+    pub(crate) fn unnamed_bases(
+        &self,
+        file: cgg_core::FileId,
+        start: u32,
+    ) -> Option<&[String]> {
+        self.unnamed.get(&(file, start)).map(Vec::as_slice)
     }
 
     /// The ancestors of `owner`, breadth first, bounded (depth 8) and
@@ -477,18 +507,26 @@ pub fn inheritance_fanout_named(
         }
         let lang = f.language.as_str();
         for d in &f.definitions {
-            if !wanted(lang, &d.simple_name) || !is_override_candidate(lang, d) {
+            let own_bases = hierarchy.has_own_bases(f.file, d.start_byte);
+            if !wanted(lang, &d.simple_name)
+                || !(is_override_candidate(lang, d)
+                    || own_bases && is_anonymous_member(d))
+            {
                 continue;
             }
             let Some(&child) = by_span.get(&(f.file, d.start_byte)) else {
                 continue;
             };
-            let Some(owner) = hierarchy.def_key(f.file, d.start_byte) else {
-                continue;
+            // The class's ancestors, or the bases an anonymous class body
+            // is written with and theirs.
+            let mut up: Vec<String> = if own_bases {
+                Vec::new()
+            } else {
+                let Some(owner) = hierarchy.def_key(f.file, d.start_byte) else {
+                    continue;
+                };
+                hierarchy.ancestors(lang, owner).to_vec()
             };
-            // The class's ancestors, plus — for a Java anonymous class
-            // body — the anonymous class's base and its ancestors.
-            let mut up: Vec<String> = hierarchy.ancestors(lang, owner).to_vec();
             for a in hierarchy.method_ancestors(lang, f.file, d.start_byte) {
                 if !up.contains(&a) {
                     up.push(a);
@@ -681,6 +719,19 @@ pub(crate) fn is_override_candidate(language: &str, d: &DefRecord) -> bool {
     }
     owner_from_qn(&d.qualified_name)
         .is_some_and(|o| looks_like_type(language, type_stem(o)))
+}
+
+/// [`is_override_candidate`] for a member of an anonymous class body,
+/// whose qualified name may say nothing of a type (`go` in a Kotlin
+/// top-level `object : Job { override fun go() … }`).
+fn is_anonymous_member(d: &DefRecord) -> bool {
+    matches!(
+        d.variant,
+        DefVariant::FreeFunction
+            | DefVariant::InherentMethod
+            | DefVariant::TraitMethod
+            | DefVariant::Property
+    )
 }
 
 fn walk_bases(

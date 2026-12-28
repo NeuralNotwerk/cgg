@@ -416,6 +416,9 @@ pub(crate) struct JsWalker<'a> {
     /// How many entries of `scope` are TypeScript namespaces, not classes.
     /// Always the outermost: a namespace never sits inside a class.
     ns_depth: usize,
+    /// TypeScript: the type the function around the walk is written to
+    /// return, when it names one.
+    returns: Option<String>,
     /// `extends`/`implements` of the enclosing class, innermost last.
     bases: Vec<Vec<String>>,
     /// Names a `let`/`var` declared from a construction (`let t = new
@@ -546,6 +549,7 @@ impl<'a> JsWalker<'a> {
             facts,
             scope: Vec::new(),
             ns_depth: 0,
+            returns: None,
             bases: Vec::new(),
             constructed_mutable: std::collections::HashSet::new(),
             registrar_aliases: std::collections::HashMap::new(),
@@ -939,6 +943,32 @@ impl<'a> JsWalker<'a> {
     }
 
     pub(crate) fn walk(&mut self, node: Node) {
+        if self.facts.language != "typescript" {
+            return self.walk_node(node);
+        }
+        self.record_typed_object(node);
+        // A `return` belongs to the innermost function.
+        if !matches!(
+            node.kind(),
+            "arrow_function"
+                | "function_expression"
+                | "function_declaration"
+                | "method_definition"
+                | "generator_function"
+                | "generator_function_declaration"
+        ) {
+            return self.walk_node(node);
+        }
+        let own = node
+            .child_by_field_name("return_type")
+            .and_then(|t| t.named_child(0))
+            .and_then(|t| self.nominal_type(t));
+        let outer = std::mem::replace(&mut self.returns, own);
+        self.walk_node(node);
+        self.returns = outer;
+    }
+
+    fn walk_node(&mut self, node: Node) {
         self.names.note(node, self.source);
         if node.kind() == "program" && node.parent().is_none() {
             self.registrar_aliases =
@@ -988,6 +1018,10 @@ impl<'a> JsWalker<'a> {
                     self.record_this_fields(node, first_def);
                     self.scope.pop();
                 } else {
+                    if let Some(body) = node.child_by_field_name("body") {
+                        let bases = self.bases.last().cloned().unwrap_or_default();
+                        super::record_anonymous_body(self.facts, body, bases);
+                    }
                     self.walk_children(node);
                 }
                 self.bases.pop();
@@ -1791,6 +1825,49 @@ impl<'a> JsWalker<'a> {
             declared_return: self.return_annotation(node),
             ..Default::default()
         });
+    }
+
+    /// TypeScript: records an object literal the source writes a type for:
+    /// its variable's or field's (`const j: Job = { … }`), a cast's
+    /// (`{ … } as Job`, `satisfies Job`) or, for one that is returned, its
+    /// function's.
+    fn record_typed_object(&mut self, node: Node) {
+        let annotated = |n: Node, field: &str| {
+            n.child_by_field_name(field)
+                .and_then(|t| t.named_child(0))
+                .and_then(|t| self.nominal_type(t))
+        };
+        let (object, ty) = match node.kind() {
+            "variable_declarator" | "public_field_definition" => {
+                (node.child_by_field_name("value"), annotated(node, "type"))
+            }
+            "arrow_function" => (
+                node.child_by_field_name("body"),
+                annotated(node, "return_type"),
+            ),
+            "as_expression" | "satisfies_expression" => (
+                node.named_child(0),
+                node.named_child(1).and_then(|t| self.nominal_type(t)),
+            ),
+            "return_statement" => (node.named_child(0), self.returns.clone()),
+            _ => return,
+        };
+        let mut object = object;
+        while let Some(o) = object.filter(|o| o.kind() == "parenthesized_expression") {
+            object = o.named_child(0);
+        }
+        if let (Some(o), Some(ty)) = (object.filter(|o| o.kind() == "object"), ty) {
+            super::record_anonymous_body(self.facts, o, vec![ty]);
+        }
+    }
+
+    /// The type `ty` when it names one (`Job`, `ns.Job`, `Job<T>`).
+    fn nominal_type(&self, ty: Node) -> Option<String> {
+        matches!(
+            ty.kind(),
+            "type_identifier" | "nested_type_identifier" | "generic_type"
+        )
+        .then(|| self.text(ty).to_string())
     }
 
     /// A TypeScript function's return type annotation as written, without

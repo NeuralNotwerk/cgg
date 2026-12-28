@@ -423,12 +423,24 @@ impl<'a> KtWalker<'a, '_> {
                 // `object : PagingSource<…>() { override fun load… }`: the
                 // members implement the expression's supertypes, not the
                 // bases of the class it is written in.
-                self.bases.push(kotlin_bases(node, self.source));
+                let bases = kotlin_bases(node, self.source);
+                if let Some(body) = child_of_kind(node, "class_body") {
+                    super::record_anonymous_body(self.facts, body, bases.clone());
+                }
+                self.bases.push(bases);
                 self.implicit.push(String::new());
                 self.walk_children(node);
                 self.implicit.pop();
                 self.bases.pop();
                 return;
+            }
+            // `RED { override fun parse() … }`: a subclass of the enum.
+            "enum_entry" => {
+                if let (Some(body), Some(e)) =
+                    (child_of_kind(node, "class_body"), self.scope.last())
+                {
+                    super::record_anonymous_body(self.facts, body, vec![e.clone()]);
+                }
             }
             "type_alias" => {
                 self.record_type_alias(node);
@@ -1412,6 +1424,11 @@ fn constructor_attributes(class: Node, source: &[u8]) -> Vec<String> {
         }
     }
     out
+}
+
+fn child_of_kind<'t>(node: Node<'t>, kind: &str) -> Option<Node<'t>> {
+    let mut c = node.walk();
+    node.named_children(&mut c).find(|n| n.kind() == kind)
 }
 
 /// Supertypes of a class or object declaration, in declaration order.

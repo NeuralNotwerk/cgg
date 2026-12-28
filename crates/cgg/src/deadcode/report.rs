@@ -229,6 +229,9 @@ pub fn render_text(
                     cgg_core::deadcode::Evidence::ImplementsExternalContract {
                         contract,
                     } if !contract.is_empty() => format!("{}:{contract}", e.slug()),
+                    cgg_core::deadcode::Evidence::OverridesOutsideMember { base } => {
+                        format!("{}:{base}", e.slug())
+                    }
                     cgg_core::deadcode::Evidence::UnrecognisedFrameworkAnnotation {
                         annotation,
                         ..

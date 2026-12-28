@@ -2083,21 +2083,25 @@ fn outside_contract_members(
         if node.synthetic || !langs.contains(lang) {
             continue;
         }
-        let Some(owner) = owner_of(node) else {
+        let unnamed = hierarchy.unnamed_bases(node.file, node.start_byte);
+        let owner = owner_of(node);
+        if owner.is_none() && unnamed.is_none() {
             continue;
-        };
+        }
         let name = node.simple_name.as_str();
         let mut ancestors: Vec<String> = Vec::new();
-        for b in own_bases
-            .get(&(node.file, node.start_byte))
-            .copied()
+        for b in unnamed
+            .or_else(|| own_bases.get(&(node.file, node.start_byte)).copied())
             .unwrap_or_default()
         {
             let b = crate::dispatch::type_stem(b);
             ancestors.push(b.to_string());
             ancestors.extend(hierarchy.ancestors(lang, b).iter().cloned());
         }
-        ancestors.extend(hierarchy.ancestors(lang, owner).iter().cloned());
+        // An anonymous class has none of the bases of the class around it.
+        if let Some(owner) = owner.filter(|_| unnamed.is_none()) {
+            ancestors.extend(hierarchy.ancestors(lang, owner).iter().cloned());
+        }
         let mut contract: Option<&str> = None;
         for a in ancestors.iter() {
             if hierarchy.declares(lang, a) {
