@@ -173,6 +173,28 @@ fn table_functions(graph: &Graph, facts: &[FileFacts]) -> Vec<u32> {
         .collect()
 }
 
+/// The Go methods something outside the tree may call, having a value of
+/// their type (`svc.Run(&program{})`), and what has it. What only a test
+/// hands over is not read.
+fn held_by_dependency(
+    graph: &Graph,
+    facts: &[FileFacts],
+    contracts: &Contracts<'_>,
+) -> std::collections::HashMap<CallableId, String> {
+    let held = facts
+        .iter()
+        .filter(|f| {
+            let file = graph.files.get(&f.file);
+            file.is_none_or(|r| r.test_role.is_none())
+        })
+        .filter_map(|f| f.go.as_deref())
+        .flat_map(|g| &g.held);
+    contracts
+        .go
+        .as_ref()
+        .map_or_else(Default::default, |sets| sets.held(graph, held))
+}
+
 /// Callee -> how many of its call sites lie in unreachable code (edges
 /// [`liveness_adjacency`] leaves out).
 fn unreachable_sites(
@@ -967,6 +989,14 @@ pub fn analyze(
 
     // --- Liveness: production roots, then production + test ----------------
     let tables = table_functions(graph, facts);
+    let held = held_by_dependency(graph, facts, &contracts);
+    let held_at: Vec<u32> = graph
+        .callables
+        .keys()
+        .enumerate()
+        .filter(|(_, id)| held.contains_key(*id))
+        .map(|(i, _)| i as u32)
+        .collect();
     let with_tables = |roots: &[u32]| {
         let mut seeds = roots.to_vec();
         seeds.extend(&tables);
@@ -977,6 +1007,7 @@ pub fn analyze(
     let accessors = properties::used_accessors(graph, facts);
     let with_accessors = |mut seeds: Vec<u32>| {
         seeds.extend(&accessors);
+        seeds.extend(&held_at);
         seeds.sort_unstable();
         seeds.dedup();
         seeds
@@ -990,7 +1021,7 @@ pub fn analyze(
     // Root coverage is measured from production roots and the tests the
     // built-in rules recognise — not from every test a framework harness
     // enters (see `RootSet::coverage_test`), nor from accessors a name in
-    // the source may run.
+    // the source may run or methods a dependency may call.
     let live_cov = {
         let mut seeds = root_set.production.clone();
         seeds.extend(&root_set.coverage_test);
@@ -1239,6 +1270,9 @@ pub fn analyze(
                     .map_or("default export", |(o, _)| o)
                     .to_string(),
             });
+        }
+        if let Some(by) = held.get(&nd.id) {
+            ev.push(Evidence::HeldByPassedObject { object: by.clone() });
         }
         if let Some(m) = nd.attributes.iter().find_map(|a| a.strip_prefix("macro:")) {
             ev.push(Evidence::MacroGenerated {

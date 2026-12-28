@@ -272,6 +272,7 @@ impl<'a> Types<'a> {
         names: &HashSet<&str>,
     ) -> Vec<(usize, NsCall)> {
         let mut out = Vec::new();
+        let generic = f.csharp.as_ref().map_or(&[][..], |c| &c.generic_calls);
         for (i, r) in f.references.iter().enumerate() {
             if !names.contains(r.name.as_str())
                 || r.value_ref
@@ -279,6 +280,7 @@ impl<'a> Types<'a> {
                 || r.constructs
                 || r.loose_self
                 || f.ns_calls.contains_key(&i)
+                || generic.binary_search(&r.site_byte).is_ok()
             {
                 continue;
             }

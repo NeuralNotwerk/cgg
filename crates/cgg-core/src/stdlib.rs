@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
+pub mod csharp_types;
 pub mod sql_text;
 pub use sql_text::{
     SQL_CONTEXT_VERBS, SQL_DRIVER_CURSOR_NAMES, SQL_DRIVER_HANDOVER_METHODS,
@@ -3598,6 +3599,59 @@ pub const GO_GENERIC_PACKAGES: &[&str] = &[
     "iter",
     "maps",
     "slices",
+];
+
+/// Go standard packages that take any value and call, of its methods, only
+/// those of the interfaces in [`GO_STDLIB_INTERFACES`] (`fmt.Println(v)`,
+/// `json.Marshal(v)`). Any other package may take an interface of its own.
+pub const GO_VALUE_PACKAGES: &[&str] = &[
+    "bytes",
+    "cmp",
+    "container/heap",
+    "container/list",
+    "context",
+    "database/sql",
+    "encoding/base64",
+    "encoding/binary",
+    "encoding/csv",
+    "encoding/gob",
+    "encoding/hex",
+    "encoding/json",
+    "encoding/xml",
+    "errors",
+    "fmt",
+    "log",
+    "log/slog",
+    "maps",
+    "os",
+    "reflect",
+    "slices",
+    "sort",
+    "strings",
+    "sync",
+    "sync/atomic",
+    "testing",
+    "unsafe",
+];
+
+/// How a value of a generic type gives one of its type arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GoGives {
+    /// The result of the method.
+    Result,
+    /// The first and the second variable of `range`.
+    First,
+    Second,
+}
+
+/// Go's standard generic types whose members give a type argument:
+/// `(package, type or type.method, how, which argument)`.
+pub const GO_GENERIC_MEMBERS: &[(&str, &str, GoGives, usize)] = &[
+    ("iter", "Seq", GoGives::First, 0),
+    ("iter", "Seq2", GoGives::First, 0),
+    ("iter", "Seq2", GoGives::Second, 1),
+    ("sync/atomic", "Pointer.Load", GoGives::Result, 0),
+    ("sync/atomic", "Pointer.Swap", GoGives::Result, 0),
 ];
 
 /// Go's predeclared functions: `x := make(…)`, `p := new(T)` call no

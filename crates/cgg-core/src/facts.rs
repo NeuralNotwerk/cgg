@@ -2166,6 +2166,9 @@ pub struct FileFacts {
     /// Go: the types and values the source writes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub go: Option<Box<GoFacts>>,
+    /// C#: what the file declares, and the values it calls methods on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub csharp: Option<Box<crate::csharp::CsFacts>>,
     /// In-tree classes the file imports under another name, as (name,
     /// class path), sorted: Kotlin and Groovy `import a.b.Foo as Bar`. Set
     /// by the resolver, which knows what the tree declares.
@@ -2676,6 +2679,68 @@ pub struct GoFacts {
     pub underlying: Vec<(String, GoType)>,
     /// Package-level variables of a written-out type.
     pub vars: Vec<(String, GoType)>,
+    /// Those made by a generic function given its type arguments.
+    pub made: Vec<(String, GoExpr)>,
+    /// The generic functions, by where they start; under `--dead-code`,
+    /// every function and method.
+    pub generics: Vec<(u32, GoGeneric)>,
+    /// The values written where a type is given for them, for
+    /// `--dead-code`: what a dependency holds, it may call.
+    pub handed: Vec<GoHanded>,
+    /// The types of the tree a dependency has a value of, read off
+    /// [`Self::handed`] by type propagation.
+    #[serde(skip)]
+    pub held: Vec<GoHeld>,
+    /// The constraints of a generic type's parameters, when one says what
+    /// a value of it can do.
+    pub constraints: Vec<(String, Vec<GoType>)>,
+}
+
+/// A type of the tree of which something outside it has a value.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GoHeld {
+    /// What has it: an interface (`zapcore.Encoder`, by its import path), or
+    /// a function and the parameter's position.
+    pub by: String,
+    pub slot: u32,
+    /// It takes any value, and calls only what the standard library's
+    /// interfaces name (`fmt.Println`).
+    pub any: bool,
+    /// The type's package directory and name.
+    pub dir: String,
+    pub name: String,
+    /// A struct with exported fields: more often data than behaviour.
+    pub data: bool,
+    /// It embeds a type outside the tree, whose methods are its too.
+    pub open: bool,
+}
+
+/// A Go value and where it goes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoHanded {
+    pub to: GoSlot,
+    pub value: GoExpr,
+    pub site_byte: u32,
+}
+
+/// What a Go value is written into.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GoSlot {
+    /// The parameter of this position of the function called.
+    Arg(GoExpr, u32),
+    /// A variable, field or element.
+    Place(GoExpr),
+}
+
+/// What a call of a generic Go function gives its type parameters.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoGeneric {
+    /// How many type parameters it has: none, under `--dead-code`, for a
+    /// function that is not generic.
+    pub count: u32,
+    /// Its parameters' types; a variadic one is its element's.
+    pub params: Vec<GoType>,
+    pub variadic: bool,
 }
 
 /// A Go type as written, pointers dropped.
@@ -2683,8 +2748,14 @@ pub struct GoFacts {
 pub enum GoType {
     /// `T`, `pkg.T`.
     Named(String),
-    /// `T[X]`: what its members give may be `X`.
-    Inst(String),
+    /// `T[X]`, with what it is given: what its members give may be `X`.
+    Inst(String, Vec<GoType>),
+    /// The type parameter of this position of the generic type or function
+    /// a declaration belongs to.
+    Param(u32),
+    /// In the body of a method: the type parameter of this position of its
+    /// receiver's type.
+    Own(String, u32),
     /// A slice or an array.
     List(Box<GoType>),
     Map(Box<(GoType, GoType)>),
@@ -2693,7 +2764,7 @@ pub enum GoType {
     Func(Vec<GoType>),
     Struct(Vec<(String, GoType)>),
     Interface,
-    /// A predeclared type, a type parameter, or none that is read.
+    /// A predeclared type, or none that is read.
     #[default]
     Unknown,
 }
@@ -2718,8 +2789,13 @@ pub enum GoStep {
     Field(String),
     /// The result of this index of a call.
     Call(u32),
+    /// The arguments of the call that follows, of a function reached by its
+    /// name alone, which may be generic; `xs...` is `xs[i]`.
+    Infer(Vec<Option<GoExpr>>),
     /// `x[i]`.
     Index,
+    /// `F[X]` with what is written there, or an element of `F`.
+    Inst(Vec<GoType>),
     /// The first and the second variable of `range x`.
     RangeFirst,
     RangeSecond,
@@ -3942,6 +4018,7 @@ impl FileFacts {
             member_aliases: Vec::new(),
             value_copies: Vec::new(),
             go: None,
+            csharp: None,
             renamed_classes: Vec::new(),
             operator_uses: Vec::new(),
             kotlin: None,

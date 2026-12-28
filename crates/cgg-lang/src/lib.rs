@@ -21,6 +21,7 @@ pub mod closure_names;
 pub mod closure_types;
 pub mod constructed_locals;
 pub mod cs_project;
+pub mod cs_values;
 pub mod csharp_di;
 pub mod deploy;
 pub mod detect;
