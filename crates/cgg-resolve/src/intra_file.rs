@@ -2039,11 +2039,27 @@ pub fn link_file_in(
             || ns_hidden
             || rref.not_def.is_some()
             || rust_modules.is_some()
-            || cpp.is_some()
-                && (matches!(rref.receiver_hint.as_str(), "" | "this")
-                    || cpp_rooted.contains(&(rref.site_byte, rref.name.as_str())))
+            || cpp.is_some() && cpp_rooted.contains(&(rref.site_byte, rref.name.as_str()))
         {
             None
+        } else if let Some(scope) = cpp
+            && matches!(rref.receiver_hint.as_str(), "" | "this")
+        {
+            // Without a `using` of one function, what C++ lookup finds is of
+            // a class around the caller or a base of one, or no member.
+            src.filter(|_| !rref.dot_call && cpp_using.iter().all(|u| u.directive))
+                .and_then(|caller| scope.classes_seen(caller))
+                .and_then(|classes| {
+                    let id = |i: usize| def_ids[&(facts.file, i as u32)];
+                    crowds.of_classes(
+                        &rref.name,
+                        by_name,
+                        &nesting.parent,
+                        &classes,
+                        scope,
+                        id,
+                    )
+                })
         } else {
             match rref.receiver_hint.as_str() {
                 "" => match member_scope(&facts.language) {
@@ -2088,8 +2104,8 @@ pub fn link_file_in(
                 rh => crowds.of_owner(&rref.name, by_name, &nesting.parent, rh),
             }
         };
-        // Whether some of the name's definitions were left aside.
-        let left_aside = few.as_ref().is_some_and(|f| f.len() < by_name.len());
+        // How many of the name's definitions were left aside.
+        let mut left_aside = few.as_ref().map_or(0, |f| by_name.len() - f.len());
         let mut candidates: Vec<(u32, &DefRecord)> = few
             .as_deref()
             .unwrap_or(by_name)
@@ -2464,6 +2480,10 @@ pub fn link_file_in(
                 Some((scope.rooted(&rref.receiver_hint, &cpp_using, &ids), false))
             } else if let Some(caller) = src {
                 match rref.receiver_hint.as_str() {
+                    // Any member may answer.
+                    "this" if left_aside > 0 && scope.of_this(caller, &ids).is_none() => {
+                        None
+                    }
                     "this" => scope
                         .of_this(caller, &ids)
                         .or_else(|| Some(scope.members(&ids)).filter(|m| !m.is_empty()))
@@ -2494,6 +2514,14 @@ pub fn link_file_in(
                 member_doubt = doubt;
                 looked_up = true;
             }
+        }
+        if left_aside > 0
+            && !looked_up
+            && cpp.is_some()
+            && matches!(rref.receiver_hint.as_str(), "" | "this")
+        {
+            again = Some((ri, rref, macro_body, true));
+            continue;
         }
         if !looked_up
             && rref.receiver_hint.is_empty()
@@ -2580,7 +2608,7 @@ pub fn link_file_in(
                 false
             });
             // One left aside is out of scope.
-            if left_aside
+            if left_aside > 0
                 && (scope == MemberScope::Delegating || typeless || rref.loose_self)
             {
                 doubt = true;
@@ -2608,7 +2636,7 @@ pub fn link_file_in(
                     })
                     .copied()
                     .collect();
-                if left_aside && in_scope.is_empty() {
+                if left_aside > 0 && in_scope.is_empty() {
                     again = Some((ri, rref, macro_body, true));
                     continue;
                 }
@@ -2669,6 +2697,9 @@ pub fn link_file_in(
             }
             member_doubt = doubt;
             methods_out_of_scope += (before - candidates.len()) as u32;
+            // They are out of scope, and what is left is what judging all of
+            // them leaves.
+            methods_out_of_scope += std::mem::take(&mut left_aside) as u32;
         }
 
         // Perl resolves a bare sub name in the calling package only:
@@ -3242,7 +3273,7 @@ pub fn link_file_in(
                     .copied()
                     .filter(|(_, d)| owner_from_qn(&d.qualified_name) == Some(owner))
                     .collect();
-                if left_aside && strict.is_empty() {
+                if left_aside > 0 && strict.is_empty() {
                     again = Some((ri, rref, macro_body, true));
                     continue;
                 }
@@ -3305,7 +3336,7 @@ pub fn link_file_in(
                 .copied()
                 .filter(|(_, d)| owner_from_qn(&d.qualified_name) == Some(rh))
                 .collect();
-            if left_aside && strict.is_empty() {
+            if left_aside > 0 && strict.is_empty() {
                 again = Some((ri, rref, macro_body, true));
                 continue;
             }
@@ -3779,7 +3810,7 @@ pub fn link_file_in(
             // hold another by now.
             member_doubt = true;
         }
-        if left_aside && candidates.is_empty() {
+        if left_aside > 0 && candidates.is_empty() {
             again = Some((ri, rref, macro_body, true));
             continue;
         }

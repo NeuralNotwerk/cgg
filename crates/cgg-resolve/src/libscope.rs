@@ -5175,7 +5175,7 @@ impl PhpIndex {
     }
 
     /// The FQN of the class a PHP method belongs to.
-    fn owner_fqn(&self, n: &cgg_core::graph::CallableNode) -> Option<String> {
+    pub(crate) fn owner_fqn(&self, n: &cgg_core::graph::CallableNode) -> Option<String> {
         let (owner, _) = n.qualified_name.split_once("::")?;
         Some(self.own_class(n.file, n.start_byte, owner))
     }

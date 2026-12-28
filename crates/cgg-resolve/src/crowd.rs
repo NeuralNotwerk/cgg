@@ -97,7 +97,13 @@ struct Crowd<'f> {
 pub(crate) struct Crowds<'f> {
     facts: &'f FileFacts,
     names: HashMap<&'f str, Option<Crowd<'f>>>,
+    /// C++: by the class each is a member of; `None` for a name lookup does
+    /// not read.
+    classes: HashMap<&'f str, Option<ByClass>>,
 }
+
+/// The members of each class, by its bare name, and what is no member.
+type ByClass = (HashMap<String, Vec<usize>>, Vec<usize>);
 
 /// Languages whose calls through a receiver go to the members of the owner
 /// the receiver names whenever there are any, with every rule applied before
@@ -126,7 +132,48 @@ impl<'f> Crowds<'f> {
         Crowds {
             facts,
             names: HashMap::new(),
+            classes: HashMap::new(),
         }
+    }
+
+    /// The candidates that are members of one of `classes`, or of none, in
+    /// order.
+    pub(crate) fn of_classes(
+        &mut self,
+        name: &str,
+        all: &[usize],
+        parent: &[Option<usize>],
+        classes: &[String],
+        scope: crate::cpp_scope::CppScope<'_>,
+        id: impl Fn(usize) -> cgg_core::CallableId,
+    ) -> Option<Vec<usize>> {
+        self.get(name, all, parent)?;
+        let facts = self.facts;
+        let key = facts.definitions[all[0]].simple_name.as_str();
+        let (by_class, free) = self
+            .classes
+            .entry(key)
+            .or_insert_with(|| {
+                let mut out = ByClass::default();
+                for &i in all {
+                    if scope.is_no_plain_name(id(i)) {
+                        return None;
+                    }
+                    match scope.class_of_member(id(i)) {
+                        Some(c) => out.0.entry(c.to_string()).or_default().push(i),
+                        None => out.1.push(i),
+                    }
+                }
+                Some(out)
+            })
+            .as_ref()?;
+        let mut out = free.clone();
+        for c in classes {
+            out.extend(by_class.get(c).into_iter().flatten());
+        }
+        out.sort_unstable();
+        out.dedup();
+        (!out.is_empty()).then_some(out)
     }
 
     /// `None` where a rule compares the name's candidates with each other
@@ -210,7 +257,13 @@ impl<'f> Crowd<'f> {
         let class_wide = matches!(facts.language.as_str(), "scala" | "kotlin");
         for &i in all {
             let d = &facts.definitions[i];
-            if d.is_nested_fn() || facts.local_functions.contains_key(&d.start_byte) {
+            if d.is_nested_fn()
+                || facts.local_functions.contains_key(&d.start_byte)
+                || matches!(
+                    d.variant,
+                    DefVariant::NamedClosure | DefVariant::NamedLambda
+                )
+            {
                 return None;
             }
             let qn = d.qualified_name.as_str();

@@ -633,6 +633,7 @@ fn overrides_below(
     derived_by_base: &HashMap<(String, String), Vec<String>>,
 ) -> Vec<CallableId> {
     let mut out: Vec<CallableId> = Vec::new();
+    let mut listed: std::collections::HashSet<CallableId> = Default::default();
     let mut seen: std::collections::HashSet<&str> = owners.iter().copied().collect();
     let mut frontier: Vec<&str> = owners.to_vec();
     for _ in 0..8 {
@@ -652,7 +653,7 @@ fn overrides_below(
                     method.to_string(),
                 )) {
                     for c in v {
-                        if !out.contains(c) {
+                        if listed.insert(*c) {
                             out.push(*c);
                         }
                     }
@@ -7373,7 +7374,7 @@ pub fn resolve(
             {
                 continue;
             }
-            for o in d.overrides {
+            for &o in d.overrides.iter() {
                 if o == src || !present.insert((src, o, site)) {
                     continue;
                 }
@@ -7454,10 +7455,11 @@ pub fn resolve(
                 out.demoted.push(b.key);
             }
             let overrides = if bodies.len() + b.overrides.len() <= fanout_cap {
-                b.overrides
+                b.overrides.as_slice()
             } else {
-                Vec::new()
+                &[]
             };
+            let overrides = overrides.iter().copied();
             for to in bodies.iter().map(|n| n.id).chain(overrides) {
                 if bodies.is_empty()
                     || to == src
@@ -7616,7 +7618,7 @@ fn add_side_recorded_bases(
 struct SelfCallDoubt {
     key: (CallableId, CallableId, u32),
     site_line: u32,
-    overrides: Vec<CallableId>,
+    overrides: std::rc::Rc<Vec<CallableId>>,
 }
 
 /// Whether a member is dispatched on the run-time type, read from its
@@ -7750,6 +7752,9 @@ fn self_call_doubts<'e>(
         .filter(|c| c.kind != CallableKind::Constructor)
         .map(|c| (c.file, c.qualified_name.as_str()))
         .collect();
+    // The overrides below each calling class of each callee, and whether the
+    // callee is dispatched to them: the same for every call of one class.
+    let mut below = HashMap::new();
     for e in edges {
         if e.confidence != Confidence::High || !matches!(e.via, Via::Direct) {
             continue;
@@ -7799,49 +7804,67 @@ fn self_call_doubts<'e>(
         {
             continue;
         }
-        let overrides: Vec<CallableId> = overrides_seen_from(
-            graph,
-            src.file,
-            overrides_below(lang, &[own], name, by_owner_method, derived_by_base),
-        )
-        .into_iter()
-        .filter(|c| *c != e.dst)
-        // Not one of a class whose base is another class of the name.
-        .filter(|c| {
-            links.is_none_or(|links| {
-                graph
-                    .callables
-                    .get(c)
-                    .and_then(|n| class_kinship(links, cs, n, src))
-                    != Some(Kinship::Unrelated)
-            })
-        })
-        .filter(|c| {
-            lang != "php"
-                || graph
-                    .callables
-                    .get(c)
-                    .is_some_and(|n| phpix.overrides(src, dst, n))
-        })
-        .filter(|c| {
-            lang != "perl"
-                || graph
-                    .callables
-                    .get(c)
-                    .is_some_and(|n| perl_derives(&perl_isa, &n.qualified_name, cur))
-        })
-        // Objective-C methods are named by their first keyword; only the
-        // same selector overrides.
-        .filter(|c| {
-            lang != "objc"
-                || graph.callables.get(c).is_none_or(|n| {
-                    cgg_core::objc::same_selector(&n.signature_hint, &dst.signature_hint)
+        let class = (
+            (
+                src.file,
+                lang,
+                crate::names::split_last_segment(cur).map(|(p, _)| p),
+            ),
+            links.and_then(|l| l.def_key(src.file, src.start_byte)),
+            (lang == "php").then(|| phpix.owner_fqn(src)),
+            e.dst,
+        );
+        let of_class = || {
+            let overrides: Vec<CallableId> = overrides_seen_from(
+                graph,
+                src.file,
+                overrides_below(lang, &[own], name, by_owner_method, derived_by_base),
+            )
+            .into_iter()
+            .filter(|c| *c != e.dst)
+            // Not one of a class whose base is another class of the name.
+            .filter(|c| {
+                links.is_none_or(|links| {
+                    graph
+                        .callables
+                        .get(c)
+                        .and_then(|n| class_kinship(links, cs, n, src))
+                        != Some(Kinship::Unrelated)
                 })
-        })
-        .collect();
-        // PHP: `PhpIndex` read what is dispatched, and whether an inherited
-        // member is the one its order of bases reaches.
-        if lang != "php" && !dispatched_member(graph, dst, &overrides) {
+            })
+            .filter(|c| {
+                lang != "php"
+                    || graph
+                        .callables
+                        .get(c)
+                        .is_some_and(|n| phpix.overrides(src, dst, n))
+            })
+            .filter(|c| {
+                lang != "perl"
+                    || graph
+                        .callables
+                        .get(c)
+                        .is_some_and(|n| perl_derives(&perl_isa, &n.qualified_name, cur))
+            })
+            // Objective-C methods are named by their first keyword; only the
+            // same selector overrides.
+            .filter(|c| {
+                lang != "objc"
+                    || graph.callables.get(c).is_none_or(|n| {
+                        cgg_core::objc::same_selector(
+                            &n.signature_hint,
+                            &dst.signature_hint,
+                        )
+                    })
+            })
+            .collect();
+            // PHP: `PhpIndex` read what is dispatched, and whether an inherited
+            // member is the one its order of bases reaches.
+            let dispatched = lang == "php" || dispatched_member(graph, dst, &overrides);
+            (std::rc::Rc::new(overrides), dispatched)
+        };
+        let (overrides, dispatched) = below.entry(class).or_insert_with(of_class).clone();
+        if !dispatched {
             continue;
         }
         let kin = || links.and_then(|l| class_kinship(l, cs, src, dst));
@@ -7891,7 +7914,7 @@ struct LeftBelow<'f> {
     receiver: &'f str,
     arity: Option<u32>,
     /// Every override below the calling class.
-    overrides: Vec<CallableId>,
+    overrides: std::rc::Rc<Vec<CallableId>>,
 }
 
 /// The calls on the calling object bound to a method of a class derived from
@@ -7906,7 +7929,11 @@ fn calls_left_below<'f, 'e>(
     derived_by_base: &HashMap<(String, String), Vec<String>>,
 ) -> Vec<LeftBelow<'f>> {
     let mut left: Vec<LeftBelow<'f>> = Vec::new();
-    let mut below: HashMap<(&str, &str, &str), Vec<CallableId>> = HashMap::new();
+    type Below = (
+        std::collections::HashSet<CallableId>,
+        std::rc::Rc<Vec<CallableId>>,
+    );
+    let mut below: HashMap<(&str, &str, &str, FileId), Below> = HashMap::new();
     for e in edges.filter(|e| matches!(e.via, Via::Direct)) {
         let (Some(src), Some(dst)) =
             (graph.callables.get(&e.src), graph.callables.get(&e.dst))
@@ -7934,10 +7961,16 @@ fn calls_left_below<'f, 'e>(
         {
             continue;
         }
-        let overrides = below.entry((lang, own, name)).or_insert_with(|| {
-            overrides_below(lang, &[own], name, by_owner_method, derived_by_base)
-        });
-        if !overrides.contains(&e.dst) {
+        let of_class = || {
+            let all =
+                overrides_below(lang, &[own], name, by_owner_method, derived_by_base);
+            let set = all.iter().copied().collect();
+            (set, overrides_seen_from(graph, src.file, all).into())
+        };
+        let (all, seen) = below
+            .entry((lang, own, name, src.file))
+            .or_insert_with(of_class);
+        if !all.contains(&e.dst) {
             continue;
         }
         left.push(LeftBelow {
@@ -7947,7 +7980,7 @@ fn calls_left_below<'f, 'e>(
             name: name.to_string(),
             receiver: "",
             arity: None,
-            overrides: overrides_seen_from(graph, src.file, overrides.clone()),
+            overrides: seen.clone(),
         });
     }
     if left.is_empty() {

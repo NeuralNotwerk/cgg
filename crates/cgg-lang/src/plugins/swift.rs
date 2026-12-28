@@ -256,7 +256,15 @@ impl<'a> SwiftWalker<'a> {
             self.property_fields(prop, &params, &mut fields);
         }
         let owner = self.scope.join(".");
-        super::record_member_fields(self.facts, first_def, &owner, ".", "self.", &fields);
+        super::record_member_fields(
+            self.facts,
+            self.source,
+            first_def,
+            &owner,
+            ".",
+            "self.",
+            &fields,
+        );
     }
 
     /// The properties `prop` declares, each with its type.
@@ -385,8 +393,24 @@ impl<'a> SwiftWalker<'a> {
             }
             if of_lost[i] {
                 let [read, lost] = &fields[i];
-                super::record_member_fields(self.facts, 0, owner, ".", "self.", lost);
-                super::record_method_fields(self.facts, 0, owner, ".", "self.", read);
+                super::record_member_fields(
+                    self.facts,
+                    self.source,
+                    0,
+                    owner,
+                    ".",
+                    "self.",
+                    lost,
+                );
+                super::record_method_fields(
+                    self.facts,
+                    self.source,
+                    0,
+                    owner,
+                    ".",
+                    "self.",
+                    read,
+                );
             }
         }
     }

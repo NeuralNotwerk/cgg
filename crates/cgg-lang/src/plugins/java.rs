@@ -974,7 +974,15 @@ impl<'a> JavaWalker<'a> {
             }
         }
         let owner = self.scope.join(".");
-        super::record_member_fields(self.facts, first_def, &owner, ".", "this.", &fields);
+        super::record_member_fields(
+            self.facts,
+            self.source,
+            first_def,
+            &owner,
+            ".",
+            "this.",
+            &fields,
+        );
     }
 
     /// A type as written without its type arguments: `new Box<>()` and

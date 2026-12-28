@@ -465,6 +465,43 @@ impl CppScope<'_> {
         })
     }
 
+    /// Whether a name `c` answers to is none [`Self::lookup`] reads: a
+    /// macro's, a constructor's, or one the grammar misread.
+    pub(crate) fn is_no_plain_name(&self, c: CallableId) -> bool {
+        self.node(c).is_none_or(|n| {
+            n.attributes.iter().any(|a| a == "macro")
+                || n.kind == CallableKind::Constructor
+                || misread_name(&n.qualified_name)
+                || scope_of(&n.qualified_name)
+                    .is_some_and(|o| cpp_class_name(o) == n.simple_name)
+        })
+    }
+
+    /// The bare name of the class `c` is a member of.
+    pub(crate) fn class_of_member(&self, c: CallableId) -> Option<&str> {
+        self.member_of(c).map(cpp_class_name)
+    }
+
+    /// The classes, by bare name, whose members [`Self::lookup`] and
+    /// [`Self::of_this`] can find from `caller`: those around it and their
+    /// bases. `None` in a function a macro defines, whose class it writes.
+    pub(crate) fn classes_seen(&self, caller: CallableId) -> Option<Vec<String>> {
+        let from = self.node(caller)?;
+        if macro_arguments(from).is_some() {
+            return None;
+        }
+        let mut out = Vec::new();
+        for path in std::iter::successors(Some(self.scope_path(from)), |p| scope_of(p)) {
+            let class = cpp_class_name(path);
+            out.push(class.to_string());
+            self.walk_bases(class, |t| {
+                out.push(t.to_string());
+                Vec::new()
+            });
+        }
+        Some(out)
+    }
+
     pub(crate) fn members(&self, cids: &[CallableId]) -> Vec<CallableId> {
         let member = |c: &CallableId| self.member_of(*c).is_some();
         cids.iter().copied().filter(member).collect()
@@ -832,17 +869,7 @@ impl CppScope<'_> {
         cids: &[CallableId],
     ) -> Option<Found> {
         let from = self.node(call.caller)?;
-        if cids.is_empty()
-            || cids.iter().any(|c| {
-                self.node(*c).is_none_or(|n| {
-                    n.attributes.iter().any(|a| a == "macro")
-                        || n.kind == CallableKind::Constructor
-                        || misread_name(&n.qualified_name)
-                        || scope_of(&n.qualified_name)
-                            .is_some_and(|o| cpp_class_name(o) == n.simple_name)
-                })
-            })
-        {
+        if cids.is_empty() || cids.iter().any(|c| self.is_no_plain_name(*c)) {
             return None;
         }
         let name = self.node(cids[0])?.simple_name.as_str();

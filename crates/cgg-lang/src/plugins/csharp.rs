@@ -1031,7 +1031,15 @@ impl<'a> Walker<'a> {
             .map(|s| s.name())
             .collect::<Vec<_>>()
             .join(".");
-        super::record_member_fields(self.facts, first_def, &owner, ".", "this.", &fields);
+        super::record_member_fields(
+            self.facts,
+            self.source,
+            first_def,
+            &owner,
+            ".",
+            "this.",
+            &fields,
+        );
     }
 
     /// The variable a construct other than a declaration statement binds
