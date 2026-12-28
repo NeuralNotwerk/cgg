@@ -29,6 +29,7 @@ mod crate_scope;
 pub mod cross_file;
 mod cs_types;
 pub mod cs_values;
+mod dart_extensions;
 pub mod deadcode;
 pub mod descriptor;
 pub mod dispatch;

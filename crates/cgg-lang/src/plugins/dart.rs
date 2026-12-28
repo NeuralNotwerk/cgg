@@ -44,8 +44,15 @@ impl LanguagePlugin for DartPlugin {
             scope: Vec::new(),
             bases: Vec::new(),
             extension_on: None,
+            types: Vec::new(),
+            flow: Default::default(),
+            returns: Vec::new(),
         };
         w.walk(tree.root_node());
+        w.facts.promotions = w.flow.finish();
+        if ctx.deadcode_signals {
+            facts.property_uses = super::dart_properties::collect(tree, source);
+        }
         // The package this file belongs to (`pubspec.yaml` `name:`), and
         // the directory it is rooted at: `package:<name>/x.dart` is
         // `<root>/lib/x.dart`.
@@ -76,6 +83,23 @@ struct DartWalker<'a> {
     bases: Vec<Vec<String>>,
     /// The type the `extension` around the node is on.
     extension_on: Option<String>,
+    /// The type declarations around the node, innermost last.
+    types: Vec<TypeAround>,
+    flow: super::dart_flow::Flow,
+    /// What each function around the node gives back, innermost last; empty
+    /// where nothing says it.
+    returns: Vec<String>,
+}
+
+/// What the constructors of a type are read by.
+#[derive(Default)]
+struct TypeAround {
+    /// The superclass as `extends` writes it, without type arguments.
+    superclass: Option<String>,
+    is_enum: bool,
+    /// The name of its primary constructor, the type's own where that is
+    /// unnamed.
+    primary: Option<String>,
 }
 
 impl<'a> DartWalker<'a> {
@@ -93,16 +117,10 @@ impl<'a> DartWalker<'a> {
     /// The name of the type `node` declares ([`FileFacts::declared_types`]).
     fn record_declared_type(&mut self, node: Node) {
         let mut c = node.walk();
-        let name = node.child_by_field_name("name").or_else(|| {
-            // `class A = B with M;` and a `typedef` name it in no field.
-            let named = node.named_children(&mut c).find(|n| {
-                matches!(n.kind(), "mixin_application_class" | "type_identifier")
-            })?;
-            if named.kind() == "type_identifier" {
-                Some(named)
-            } else {
-                named.named_child(0)
-            }
+        let name = declared_name(node).or_else(|| {
+            // A `typedef` names it in no field.
+            node.named_children(&mut c)
+                .find(|n| n.kind() == "type_identifier")
         });
         if let Some(name) = name.map(|n| self.text(n).trim().to_string())
             && !name.is_empty()
@@ -112,6 +130,18 @@ impl<'a> DartWalker<'a> {
     }
 
     fn walk(&mut self, node: Node) {
+        let again = self.flow.enter(node, self.source, self.facts);
+        let returns = self.enter_function(node);
+        self.walk_node(node);
+        if returns {
+            self.returns.pop();
+        }
+        if again {
+            self.flow.leave();
+        }
+    }
+
+    fn walk_node(&mut self, node: Node) {
         crate::closure_types::record("dart", node, self.source, self.facts);
         if self.reference_sites {
             self.capture_value_positions(node);
@@ -126,95 +156,20 @@ impl<'a> DartWalker<'a> {
         ) {
             self.record_declared_type(node);
         }
-        if matches!(
-            node.kind(),
-            "enum_declaration" | "extension_type_declaration" | "extension_declaration"
-        ) {
+        if node.kind() == "extension_declaration" {
             let name = node.child_by_field_name("name");
             let name = name.map_or("", |n| self.text(n)).to_string();
             let src = self.source;
             crate::member_values::record("dart", node, src, name, &[], self.facts);
         }
         match node.kind() {
-            // A mixin owns its members as a class does.
-            "class_declaration" | "mixin_declaration" => {
-                let name = node
-                    .child_by_field_name("name")
-                    .map(|n| self.text(n).to_string())
-                    .unwrap_or_default();
-                let primary = self.primary_constructor(node);
-                // `extends A with M implements I`: superclass, mixins and
-                // interfaces, which a call typed to any of them reaches.
-                let mut bases = super::attrs::base_types(node, self.source);
-                if let Some(p) = &primary {
-                    bases.extend(p.bases(self.source));
-                }
-                // `mixin M on B`: the grammar leaves the `on` types as bare
-                // `type` children, in no clause node.
-                if node.kind() == "mixin_declaration" {
-                    let mut after_on = false;
-                    let mut c = node.walk();
-                    for child in node.children(&mut c) {
-                        match child.kind() {
-                            "on" => after_on = true,
-                            "type" if after_on => {
-                                let t = self.text(child).trim().to_string();
-                                if !t.is_empty() && !bases.contains(&t) {
-                                    bases.push(t);
-                                }
-                            }
-                            "," => {}
-                            _ => after_on = false,
-                        }
-                    }
-                }
-                super::record_class_bases(self.facts, node, &name, &bases);
-                let (src, owner) = (self.source, name.clone());
-                crate::member_values::record(
-                    "dart", node, src, owner, &bases, self.facts,
-                );
-                if let Some(p) = &primary
-                    && let Some(scope) = self.facts.member_scopes.last_mut()
-                {
-                    let at = p.params.start as u32;
-                    scope
-                        .values
-                        .extend(p.fields(src).into_iter().map(|(name, _)| {
-                            cgg_core::facts::MemberValue {
-                                name,
-                                start_byte: at,
-                                end_byte: at,
-                                ..Default::default()
-                            }
-                        }));
-                }
-                self.bases.push(bases);
-                if !name.is_empty() {
-                    self.scope.push(name);
-                    let first_def = self.facts.definitions.len();
-                    // `class X._(…)` declares the constructor `X._`.
-                    if let Some(p) = &primary
-                        && let Some(named) = p.name(self.source)
-                    {
-                        let named = named.to_string();
-                        self.record_def(&named, node, DefVariant::InherentMethod);
-                        if let Some(d) = self.facts.definitions.last_mut() {
-                            // Its parameters, not the class's body.
-                            d.end_byte = p.params.end as u32;
-                            d.end_line = d.start_line
-                                + self.source[node.start_byte()..p.params.end]
-                                    .iter()
-                                    .filter(|b| **b == b'\n')
-                                    .count() as u32;
-                        }
-                    }
-                    self.walk_children(node);
-                    self.record_fields(node, primary.as_ref(), first_def);
-                    self.scope.pop();
-                } else {
-                    self.walk_children(node);
-                }
-                self.bases.pop();
+            // A mixin, an enum and an extension type own their members as a
+            // class does.
+            "class_declaration"
+            | "mixin_declaration"
+            | "enum_declaration"
+            | "extension_type_declaration" => {
+                self.walk_type(node);
                 return;
             }
             // `double area();` in a class body: an abstract member (a
@@ -240,7 +195,7 @@ impl<'a> DartWalker<'a> {
                     }
                     return;
                 }
-                // `Sub.named();`, `const Sub.c() : x = 1;`: a constructor
+                // `Sub(this.a);`, `const Sub.c() : x = 1;`: a constructor
                 // whose whole work is its initializers. Without it a call
                 // of it read as one of a base's member of the name.
                 if let Some(name) = self.bodiless_constructor_name(node) {
@@ -269,17 +224,30 @@ impl<'a> DartWalker<'a> {
                     for item in list.named_children(&mut lc) {
                         if item.child_by_field_name("name").is_some() {
                             self.record_top_level_type(item, ty);
+                            self.shorthand_value(item, ty);
                         }
                     }
                 }
                 self.walk_children(node);
                 return;
             }
-            // `Db get store => …` at the top of the file is read like one.
-            "getter_declaration" => {
+            // `Db get store => …` at the top of the file is read like one,
+            // and what its body calls is called by it.
+            "getter_declaration"
+            | "setter_declaration"
+            | "external_getter_declaration"
+            | "external_setter_declaration"
+            | "external_function_declaration" => {
                 if let Some(sig) = node.child_by_field_name("signature") {
-                    let ty = sig.child_by_field_name("return_type");
-                    self.record_top_level_type(sig, ty);
+                    if sig.kind() == "getter_signature" {
+                        let ty = sig.child_by_field_name("return_type");
+                        self.record_top_level_type(sig, ty);
+                    }
+                    let name = sig.child_by_field_name("name");
+                    let name = name.map_or("", |n| self.text(n)).to_string();
+                    if !name.is_empty() {
+                        self.record_def(&name, node, DefVariant::FreeFunction);
+                    }
                 }
                 self.walk_children(node);
                 return;
@@ -415,12 +383,389 @@ impl<'a> DartWalker<'a> {
             "const_object_expression"
             | "new_expression"
             | "initializer_list_entry"
+            | "redirection"
             | "redirecting_factory_constructor_signature" => {
-                self.record_named_construction(node);
+                self.record_construction(node);
             }
             _ => {}
         }
         self.walk_children(node);
+    }
+
+    /// A class, mixin, enum or extension type and its members.
+    fn walk_type(&mut self, node: Node) {
+        let name = declared_name(node)
+            .map(|n| self.text(n).to_string())
+            .unwrap_or_default();
+        let is_enum = node.kind() == "enum_declaration";
+        let primary = self.primary_constructor(node);
+        // `extends A with M implements I`: superclass, mixins and
+        // interfaces, which a call typed to any of them reaches.
+        let mut c = node.walk();
+        let application = node
+            .named_children(&mut c)
+            .find(|n| n.kind() == "mixin_application_class");
+        let bases = match application {
+            // `class A = B with M;`.
+            Some(a) => self.applied_bases(a),
+            None => {
+                let mut bases = super::attrs::base_types(node, self.source);
+                if let Some(p) = &primary {
+                    bases.extend(p.bases(self.source));
+                }
+                bases
+            }
+        };
+        let mut bases = mixins_first(bases, &self.mixins_of(node, primary.as_ref()));
+        // `mixin M on B`, `extension type E(…) implements B`: the grammar
+        // leaves these as bare `type` children, in no clause node.
+        let opens = match node.kind() {
+            "mixin_declaration" => "on",
+            "extension_type_declaration" => "implements",
+            _ => "",
+        };
+        if !opens.is_empty() {
+            let mut listed = false;
+            let mut c = node.walk();
+            for child in node.children(&mut c) {
+                match child.kind() {
+                    k if k == opens => listed = true,
+                    "type" if listed => {
+                        let t = self.text(child).trim().to_string();
+                        if !t.is_empty() && !bases.contains(&t) {
+                            bases.push(t);
+                        }
+                    }
+                    "," => {}
+                    _ => listed = false,
+                }
+            }
+        }
+        super::record_class_bases(self.facts, node, &name, &bases);
+        let (src, owner) = (self.source, name.clone());
+        crate::member_values::record("dart", node, src, owner, &bases, self.facts);
+        if let Some(p) = &primary
+            && let Some(scope) = self.facts.member_scopes.last_mut()
+        {
+            let at = p.params.start as u32;
+            scope
+                .values
+                .extend(p.fields(src).into_iter().map(|(name, _)| {
+                    cgg_core::facts::MemberValue {
+                        name,
+                        start_byte: at,
+                        end_byte: at,
+                        ..Default::default()
+                    }
+                }));
+        }
+        if name.is_empty() {
+            self.bases.push(bases);
+            self.walk_children(node);
+            self.bases.pop();
+            return;
+        }
+        // `class X._(…)` declares the constructor `X._`, `class X(…)` the
+        // unnamed one. An extension type's header only says what it wraps.
+        let header = primary.as_ref().map(|p| {
+            let named = p.name(self.source).filter(|n| *n != "new");
+            (named.unwrap_or(&name).to_string(), p.params.end)
+        });
+        self.types.push(TypeAround {
+            superclass: self.superclass_of(node, primary.as_ref()),
+            is_enum,
+            primary: header.as_ref().map(|(n, _)| n.clone()),
+        });
+        self.bases.push(bases);
+        self.scope.push(name.clone());
+        let first_def = self.facts.definitions.len();
+        // An enum's is called by its constants alone, and one with a body
+        // (`this {…}`) is recorded where the body stands.
+        if let Some((named, end)) = header
+            && !is_enum
+            && !self.primary_has_body(node)
+        {
+            self.record_def(&named, node, DefVariant::InherentMethod);
+            if let Some(d) = self.facts.definitions.last_mut() {
+                // Its parameters, not the class's body.
+                d.end_byte = end as u32;
+                d.end_line = d.start_line
+                    + self.source[node.start_byte()..end]
+                        .iter()
+                        .filter(|b| **b == b'\n')
+                        .count() as u32;
+            }
+        }
+        self.walk_children(node);
+        self.record_fields(node, primary.as_ref(), first_def);
+        if is_enum {
+            self.record_enum_constants(node, &name);
+        } else if node.kind() != "mixin_declaration"
+            // `class A = B with M;` lends B's constructors.
+            && application.is_none()
+            && !self.facts.definitions[first_def..]
+                .iter()
+                .any(|d| d.simple_name == name)
+        {
+            self.facts.silent_constructors.push(name);
+        }
+        self.scope.pop();
+        self.bases.pop();
+        self.types.pop();
+    }
+
+    /// The bases of the mixin application `class A = B with M implements I`.
+    fn applied_bases(&self, application: Node) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack = vec![application];
+        while let Some(n) = stack.pop() {
+            if n.kind() == "type" {
+                let t = self.text(n).trim().to_string();
+                if !t.is_empty() && !out.contains(&t) {
+                    out.push(t);
+                }
+                continue;
+            }
+            let mut c = n.walk();
+            let kids: Vec<Node> = n.named_children(&mut c).collect();
+            stack.extend(kids.into_iter().rev());
+        }
+        out
+    }
+
+    /// The mixins `node` applies, as written.
+    fn mixins_of(
+        &self,
+        node: Node,
+        primary: Option<&super::dart_headers::Primary>,
+    ) -> Vec<String> {
+        // A class without a body has its clauses blanked.
+        if let Some(clauses) = primary.and_then(|p| p.clauses(self.source)) {
+            return super::dart_headers::mixins(clauses);
+        }
+        let mut stack = vec![node];
+        while let Some(n) = stack.pop() {
+            let mut c = n.walk();
+            for k in n.named_children(&mut c) {
+                match k.kind() {
+                    "mixins" => return super::dart_headers::mixins(self.text(k)),
+                    "superclass" | "mixin_application_class" | "mixin_application" => {
+                        stack.push(k)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    /// The class `node` extends, as written without type arguments.
+    fn superclass_of(
+        &self,
+        node: Node,
+        primary: Option<&super::dart_headers::Primary>,
+    ) -> Option<String> {
+        let mut c = node.walk();
+        let written = match node
+            .named_children(&mut c)
+            .find(|k| k.kind() == "superclass")
+        {
+            Some(s) => self.text(s),
+            None => primary?.clauses(self.source)?.trim_start(),
+        };
+        let base = written.strip_prefix("extends")?.trim_start();
+        let base: String = base
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+            .collect();
+        (!base.is_empty()).then_some(base)
+    }
+
+    /// Whether the body of `node` holds its primary constructor's
+    /// (`this {…}`, `this : …;`).
+    fn primary_has_body(&self, node: Node) -> bool {
+        let Some(body) = node.child_by_field_name("body") else {
+            return false;
+        };
+        let mut c = body.walk();
+        body.named_children(&mut c).any(|m| {
+            let rest = &self.source[m.start_byte()..m.end_byte()];
+            rest.strip_prefix(b"this")
+                .and_then(|r| r.trim_ascii_start().first())
+                .is_some_and(|b| matches!(b, b'{' | b':'))
+        })
+    }
+
+    /// `red` of `enum Color { red }`, a `Color`.
+    fn record_enum_constants(&mut self, node: Node, name: &str) {
+        let Some(body) = node.child_by_field_name("body") else {
+            return;
+        };
+        let mut c = body.walk();
+        for k in body.named_children(&mut c) {
+            if k.kind() != "enum_constant" {
+                continue;
+            }
+            let Some(constant) = k.child_by_field_name("name") else {
+                continue;
+            };
+            let field = self.text(constant).to_string();
+            self.facts.field_types.push(cgg_core::FieldType {
+                owner: name.to_string(),
+                field,
+                type_name: name.to_string(),
+            });
+        }
+    }
+
+    /// Notes what the function `node` gives back, and reads the `.make()` of
+    /// `Foo get a => .make();`. Whether `node` is one.
+    fn enter_function(&mut self, node: Node) -> bool {
+        match node.kind() {
+            "function_declaration"
+            | "method_declaration"
+            | "local_function_declaration"
+            | "getter_declaration" => {}
+            "function_expression" => {
+                self.returns.push(String::new());
+                return true;
+            }
+            "return_statement" => {
+                if let Some(v) = node.named_child(0)
+                    && let Some(ty) = self.returns.last().cloned()
+                {
+                    self.dot_shorthand(v, &ty, 0);
+                }
+                return false;
+            }
+            _ => return false,
+        }
+        // `method_signature` holds the function's or getter's own.
+        let mut c = node.walk();
+        let sig = node.child_by_field_name("signature").or_else(|| {
+            node.named_children(&mut c)
+                .find(|n| n.kind() == "function_signature")
+        });
+        let sig = sig.and_then(|s| {
+            if s.kind() == "method_signature" {
+                s.named_child(0)
+            } else {
+                Some(s)
+            }
+        });
+        let ty = sig.and_then(|s| s.child_by_field_name("return_type"));
+        let ty = ty.map_or("", |t| self.text(t)).to_string();
+        let mut c = node.walk();
+        let body = node
+            .named_children(&mut c)
+            .find(|n| n.kind() == "function_body");
+        let arrow = body.and_then(|b| b.named_child(b.named_child_count() as u32 - 1));
+        if let Some(value) = arrow.filter(|v| v.kind() != "block") {
+            self.dot_shorthand(value, &ty, 0);
+        }
+        self.returns.push(ty);
+        true
+    }
+
+    /// `.make(1)` as the value of `item`, declared as a `ty`.
+    fn shorthand_value(&mut self, item: Node, ty: Option<Node>) {
+        if let Some((ty, value)) = ty.zip(item.child_by_field_name("value")) {
+            let ty = self.text(ty).to_string();
+            self.dot_shorthand(value, &ty, 0);
+        }
+    }
+
+    /// `.make(1)` where a `ty` is expected is `ty.make(1)`, `.new(1)` its
+    /// unnamed constructor. `value` is the expression in that place.
+    fn dot_shorthand(&mut self, value: Node, ty: &str, depth: u8) {
+        if depth > 24 || ty.is_empty() {
+            return;
+        }
+        let mut n = value;
+        let mut called = false;
+        // The head of `.mk().next.go()`.
+        loop {
+            let next = match n.kind() {
+                "call_expression" => n.child_by_field_name("function"),
+                "instantiation_expression" => n.child_by_field_name("function"),
+                "member_expression" | "null_aware_member_expression" => {
+                    n.child_by_field_name("object")
+                }
+                "null_assertion_expression" => n.named_child(0),
+                "parenthesized_expression" => {
+                    if let Some(k) = n.named_child(0) {
+                        self.dot_shorthand(k, ty, depth + 1);
+                    }
+                    return;
+                }
+                "conditional_expression" => {
+                    for f in ["consequence", "alternative"] {
+                        if let Some(k) = n.child_by_field_name(f) {
+                            self.dot_shorthand(k, ty, depth + 1);
+                        }
+                    }
+                    return;
+                }
+                "if_null_expression" => {
+                    let mut c = n.walk();
+                    let sides: Vec<Node> = n.named_children(&mut c).collect();
+                    for k in sides {
+                        self.dot_shorthand(k, ty, depth + 1);
+                    }
+                    return;
+                }
+                "static_member_shorthand" => break,
+                _ => return,
+            };
+            called = n.kind() == "call_expression"
+                || n.kind() == "instantiation_expression" && called;
+            let Some(next) = next else { return };
+            n = next;
+        }
+        let mut c = n.walk();
+        let kids: Vec<Node> = n.named_children(&mut c).collect();
+        let Some(name) = kids.iter().rfind(|k| k.kind() == "identifier") else {
+            return;
+        };
+        // `const .of(1)` holds its arguments.
+        if !called && !kids.iter().any(|k| k.kind() == "arguments") {
+            return;
+        }
+        let ty = ty.trim();
+        let ty = ["Future<", "FutureOr<"]
+            .iter()
+            .find_map(|w| ty.trim_end_matches('?').strip_prefix(w)?.strip_suffix('>'))
+            .unwrap_or(ty);
+        let Some(ty) = super::field_type("dart", ty, &[]) else {
+            return;
+        };
+        let (receiver, name) = match self.text(*name) {
+            "new" => unnamed_constructor(&ty),
+            name => (ty, name.to_string()),
+        };
+        self.facts.references.push(RefRecord {
+            name,
+            receiver_hint: receiver,
+            site_line: (n.start_position().row as u32) + 1,
+            site_byte: n.start_byte() as u32,
+            ..Default::default()
+        });
+    }
+
+    /// The class `written` names, or `Future<Foo>` for a future of one, which
+    /// `await` opens.
+    fn value_type(&self, written: &str, params: &[String]) -> Option<String> {
+        let t = written.trim().trim_end_matches('?');
+        let of = ["Future<", "FutureOr<"]
+            .iter()
+            .find_map(|w| t.strip_prefix(w)?.strip_suffix('>'));
+        if let Some(of) = of
+            && !of.contains(['<', '.'])
+            && let Some(ty) = super::field_type("dart", of, params)
+        {
+            return Some(format!("Future<{ty}>"));
+        }
+        super::field_type("dart", t, params)
     }
 
     /// `Db x = …, y = …` in a function: the first name sits in the
@@ -430,6 +775,15 @@ impl<'a> DartWalker<'a> {
         let mut c = d.walk();
         let kids: Vec<Node> = d.named_children(&mut c).collect();
         let ty = kids.iter().copied().find(|k| k.kind() == "type");
+        if ty.is_some() {
+            for k in kids
+                .iter()
+                .filter(|k| k.kind() == "initialized_identifier")
+                .chain([&d])
+            {
+                self.shorthand_value(*k, ty);
+            }
+        }
         self.record_local_type(d, ty, statement);
         for k in kids
             .into_iter()
@@ -444,7 +798,7 @@ impl<'a> DartWalker<'a> {
     fn typed_variable(&self, item: Node, ty: Option<Node>) -> Option<(String, String)> {
         let name = item.child_by_field_name("name")?;
         let type_name = match ty {
-            Some(t) => super::field_type("dart", self.text(t), &[]),
+            Some(t) => self.value_type(self.text(t), &[]),
             None => crate::receiver::value_type(
                 "dart",
                 item.child_by_field_name("value")?,
@@ -660,8 +1014,8 @@ impl<'a> DartWalker<'a> {
         None
     }
 
-    /// The name of the named constructor a `declaration` without a body
-    /// declares; `None` for an unnamed one and for any other member.
+    /// The name of the constructor a `declaration` without a body declares,
+    /// the class's for an unnamed one; `None` for any other member.
     fn bodiless_constructor_name(&self, decl: Node) -> Option<String> {
         let mut c = decl.walk();
         let sig = decl.named_children(&mut c).find(|n| {
@@ -678,21 +1032,29 @@ impl<'a> DartWalker<'a> {
             .children_by_field_name("name", &mut c)
             .filter(|n| n.is_named())
             .collect();
+        // An enum's constructor is called by its constants alone.
+        if self.types.last().is_some_and(|t| t.is_enum) {
+            return None;
+        }
         let name = self.constructor_name(*names.last()?);
-        // `X()`, and `factory X()`, name the class alone.
-        (!name.is_empty() && name != "new" && self.scope.last() != Some(&name))
-            .then_some(name)
+        (!name.is_empty()).then_some(name)
     }
 
     /// The name of the constructor whose signature ends its name at `n`:
-    /// the class's where it is written `new(…)`, `factory(…)` or, a
-    /// primary constructor's body, `this {…}` (`dart_headers::rewrite`).
+    /// the class's where it is written `new(…)`, `X.new(…)` or
+    /// `factory(…)`, the primary constructor's where it is that one's body
+    /// (`this {…}`, `dart_headers::rewrite`).
     fn constructor_name(&self, n: Node) -> String {
         let text = self.text(n);
         let own = match text {
-            "factory" => true,
-            "new" => n.prev_sibling().is_none_or(|p| p.kind() != "."),
-            "t" => self.source[n.start_byte()..].starts_with(b"this"),
+            "factory" | "new" => true,
+            "t" if self.source[n.start_byte()..].starts_with(b"this") => {
+                let primary = self.types.last().and_then(|t| t.primary.clone());
+                if let Some(primary) = primary {
+                    return primary;
+                }
+                true
+            }
             _ => false,
         };
         match self.scope.last() {
@@ -766,7 +1128,7 @@ impl<'a> DartWalker<'a> {
         // Those of no type a class has, which hide a name outside the class.
         let mut untyped: Vec<String> = Vec::new();
         for (name, ty) in primary.map_or_else(Vec::new, |p| p.fields(self.source)) {
-            match super::field_type("dart", &ty, &params) {
+            match self.value_type(&ty, &params) {
                 Some(ty) => fields.push((name.clone(), ty)),
                 None => untyped.push(name.clone()),
             }
@@ -784,8 +1146,7 @@ impl<'a> DartWalker<'a> {
                 let mut dc = decl.walk();
                 let children: Vec<Node> = decl.named_children(&mut dc).collect();
                 let written = children.iter().find(|n| n.kind() == "type");
-                let ty = written
-                    .and_then(|t| super::field_type("dart", self.text(*t), &params));
+                let ty = written.and_then(|t| self.value_type(self.text(*t), &params));
                 let outside_types = written.is_some() && ty.is_none();
                 for list in &children {
                     if !matches!(
@@ -796,6 +1157,7 @@ impl<'a> DartWalker<'a> {
                     }
                     let mut lc = list.walk();
                     for item in list.named_children(&mut lc) {
+                        self.shorthand_value(item, written.copied());
                         let name = item.child_by_field_name("name").or_else(|| {
                             item.named_children(&mut item.walk())
                                 .find(|n| n.kind() == "identifier")
@@ -1029,14 +1391,14 @@ impl<'a> DartWalker<'a> {
         });
     }
 
-    /// A named constructor called without the shape of a call: `const
-    /// X.of(1)`, `new X.of(1)`, `: this.of(1)`, `: super.of(1)` and `factory
-    /// X() = Y.of;`.
-    fn record_named_construction(&mut self, node: Node) {
+    /// A constructor called without the shape of a call: `const X(1)`, `new
+    /// X.of(1)`, `: this.of(1)`, `: super(1)` and `factory X() = Y.of;`.
+    fn record_construction(&mut self, node: Node) {
         let (receiver, name) = match node.kind() {
-            "initializer_list_entry" => {
+            "initializer_list_entry" | "redirection" => {
                 let mut c = node.walk();
-                let kids: Vec<Node> = node.children(&mut c).collect();
+                let kids: Vec<Node> =
+                    node.children(&mut c).filter(|k| k.kind() != ":").collect();
                 match kids[..] {
                     [on, _, name, _]
                         if name.kind() == "identifier"
@@ -1044,23 +1406,38 @@ impl<'a> DartWalker<'a> {
                     {
                         (self.text(on).to_string(), self.text(name).to_string())
                     }
+                    [on, args] if args.kind() == "arguments" => {
+                        let class = match self.text(on) {
+                            "this" => self.scope.last().cloned(),
+                            "super" => {
+                                self.types.last().and_then(|t| t.superclass.clone())
+                            }
+                            _ => None,
+                        };
+                        match class {
+                            Some(class) => unnamed_constructor(&class),
+                            None => return,
+                        }
+                    }
                     _ => return,
                 }
             }
             "redirecting_factory_constructor_signature" => {
                 let target = node.child_by_field_name("target");
-                let Some((ty, name)) = target.and_then(|t| self.text(t).rsplit_once('.'))
-                else {
+                let Some(target) = target.map(|t| self.text(t)) else {
                     return;
                 };
-                if crate::receiver::dart_type_name(name) {
-                    return;
+                match target.rsplit_once('.') {
+                    Some((ty, name)) if !crate::receiver::dart_type_name(name) => {
+                        let ty = ty.split('<').next().unwrap_or(ty);
+                        (ty.trim().to_string(), name.trim().to_string())
+                    }
+                    _ => unnamed_constructor(target),
                 }
-                let ty = ty.split('<').next().unwrap_or(ty);
-                (ty.trim().to_string(), name.trim().to_string())
             }
             _ => match crate::receiver::dart_construction(node, self.source) {
-                Some((ty, Some(name))) => (ty, name),
+                Some((ty, Some(name))) if name != "new" => (ty, name),
+                Some((ty, _)) => unnamed_constructor(&ty),
                 _ => return,
             },
         };
@@ -1264,6 +1641,14 @@ impl<'a> DartWalker<'a> {
         if name.is_empty() {
             return;
         }
+        // `Foo.new(1)` is `Foo(1)`.
+        let (name, receiver) = if name == "new" && !typed_receiver {
+            chain = None;
+            let (prefix, class) = unnamed_constructor(&receiver);
+            (class, prefix)
+        } else {
+            (name, receiver)
+        };
 
         if let Some(chain) = chain.filter(|_| !typed_receiver) {
             let site = node.start_byte() as u32;
@@ -1280,6 +1665,42 @@ impl<'a> DartWalker<'a> {
             ..Default::default()
         });
     }
+}
+
+/// The unnamed constructor of the class written `path` as a call names it:
+/// receiver (an import's prefix) and name.
+fn unnamed_constructor(path: &str) -> (String, String) {
+    match path.trim().rsplit_once('.') {
+        Some((prefix, class)) => (prefix.to_string(), class.to_string()),
+        None => (String::new(), path.trim().to_string()),
+    }
+}
+
+/// The name of the class, mixin, enum or extension type `node` declares.
+fn declared_name(node: Node<'_>) -> Option<Node<'_>> {
+    if let Some(name) = node.child_by_field_name("name") {
+        // `extension type E<T>._(…)`.
+        return if name.kind() == "extension_type_name" {
+            name.named_child(0)
+        } else {
+            Some(name)
+        };
+    }
+    // `class A = B with M;`.
+    let mut c = node.walk();
+    node.named_children(&mut c)
+        .find(|n| n.kind() == "mixin_application_class")?
+        .named_child(0)
+}
+
+/// `bases` in the order Dart looks a member up: the mixins, the last one
+/// first, then the superclass and the interfaces.
+fn mixins_first(bases: Vec<String>, mixins: &[String]) -> Vec<String> {
+    let (mut mixed, rest): (Vec<String>, Vec<String>) =
+        bases.into_iter().partition(|b| mixins.contains(b));
+    mixed.reverse();
+    mixed.extend(rest);
+    mixed
 }
 
 /// The grammar reads `(x) => x.run()` as `((x) => x).run()`: the member

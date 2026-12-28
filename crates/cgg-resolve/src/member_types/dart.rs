@@ -7,8 +7,8 @@ use super::{Members, Settled, owner_of};
 use crate::scope::FileLocals;
 use crate::spans::SpanIndex;
 use crate::type_hints::{LocalIndex, collect_param_types, declared_as, def_type_params};
-use cgg_core::{DefRecord, DefVariant, FileFacts, ids::FileId};
-use std::collections::HashMap;
+use cgg_core::{DefRecord, DefVariant, FileFacts, ScopedType, ids::FileId};
+use std::collections::{HashMap, HashSet};
 
 /// A chain read through more declarations than this stays unknown.
 const MAX_STEPS: u8 = 8;
@@ -41,8 +41,13 @@ impl<'a> Globals<'a> {
                 let var = Global::Var(f, v.type_name.as_str());
                 by_name.entry(&v.var_name).or_default().push(var);
             }
+            // What a getter gives back stands among the variables, and a
+            // setter gives nothing.
+            let read: HashSet<&str> =
+                f.module_types.iter().map(|v| v.var_name.as_str()).collect();
             for d in &f.definitions {
                 if d.variant != DefVariant::InherentMethod
+                    && !read.contains(d.simple_name.as_str())
                     && d.qualified_name == d.simple_name
                     && !d.is_nested_fn()
                 {
@@ -60,6 +65,9 @@ pub(super) struct Scopes<'f> {
     locals: FileLocals,
     types: LocalIndex<'f>,
     spans: SpanIndex,
+    /// The types a name has over part of a scope: a typed closure
+    /// parameter's, a pattern's, a checked variable's.
+    scoped: HashMap<String, Vec<ScopedType>>,
 }
 
 impl<'f> Scopes<'f> {
@@ -68,8 +76,34 @@ impl<'f> Scopes<'f> {
             locals: FileLocals::build(f),
             types: LocalIndex::build(f),
             spans: SpanIndex::build(&f.definitions),
+            scoped: by_name(&f.scoped_types),
         }
     }
+
+    /// The type a pattern, a closure's parameter or a check gives `name` at
+    /// `site`, the innermost first.
+    fn scoped_at(&self, name: &str, site: u32) -> Option<&str> {
+        self.scoped
+            .get(name)?
+            .iter()
+            .filter(|t| t.start_byte <= site && site < t.end_byte)
+            .max_by_key(|t| t.start_byte)
+            .map(|t| t.type_name.as_str())
+    }
+
+    pub(super) fn promote(&mut self, promoted: &[ScopedType]) {
+        for (name, types) in by_name(promoted) {
+            self.scoped.entry(name).or_default().extend(types);
+        }
+    }
+}
+
+fn by_name(types: &[ScopedType]) -> HashMap<String, Vec<ScopedType>> {
+    let mut out: HashMap<String, Vec<ScopedType>> = HashMap::new();
+    for t in types {
+        out.entry(t.name.clone()).or_default().push(t.clone());
+    }
+    out
 }
 
 /// Where a chain is written.
@@ -97,6 +131,40 @@ fn future_of(ty: &str) -> Option<&str> {
     ty.strip_prefix("Future<")
         .or_else(|| ty.strip_prefix("FutureOr<"))?
         .strip_suffix('>')
+}
+
+/// `Foo` where the signature `sig` declares the parameter `name` a
+/// `Future<Foo>`.
+fn future_parameter<'s>(sig: &'s str, name: &str) -> Option<&'s str> {
+    let (_, params) = sig.split_once('(')?;
+    let mut rest = params;
+    while let Some(at) = rest.find("Future") {
+        let from = &rest[at..];
+        rest = &from["Future".len()..];
+        let Some(open) = from
+            .find('<')
+            .filter(|i| matches!(&from[..*i], "Future" | "FutureOr"))
+        else {
+            continue;
+        };
+        let Some((inner, after)) = from[open + 1..].split_once('>') else {
+            continue;
+        };
+        let after = after.trim_start_matches('?');
+        let end = after.trim_start();
+        let named = end
+            .strip_prefix(name)
+            .is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_'));
+        if named && end.len() < after.len() {
+            let inner = inner.trim().trim_end_matches('?');
+            let plain = inner.chars().all(|c| c.is_alphanumeric() || c == '_');
+            let class = super::names_type("dart", inner)
+                && inner.chars().count() > 1
+                && !cgg_core::stdlib::is_top_type("dart", inner);
+            return (plain && class).then_some(inner);
+        }
+    }
+    None
 }
 
 /// The type `await` yields for the `Future` the Dart function `d` is declared
@@ -185,7 +253,26 @@ impl<'a> Members<'a> {
             return Some(Head::Value(Settled::Type(at.owner?.to_string()), 1));
         }
         if name == "super" {
-            return None;
+            // `super.x`: a base's member, whatever the class itself declares.
+            let next = segments.get(1)?;
+            let member = next.strip_suffix("()").unwrap_or(next);
+            let m = self
+                .bases
+                .bases_of("dart", at.owner?)
+                .find_map(|b| self.member("dart", b, member))?;
+            return match &m.ty {
+                super::MemberType::Of(t) if !next.ends_with(')') || m.function => {
+                    Some(Head::Value(Settled::Type(t.clone()), 2))
+                }
+                _ => None,
+            };
+        }
+        if let Some((site, scopes)) = at.site
+            && !call
+            && let Some(ty) = scopes.scoped_at(name, site)
+        {
+            let ty = self.settled(f, ty);
+            return Some(Head::Value(ty, 1));
         }
         if let Some((site, scopes)) = at.site
             && let Some(b) = scopes.locals.binding_decl_at(name, site)
@@ -296,6 +383,10 @@ impl<'a> Members<'a> {
         if first != Some(b.decl) {
             return None;
         }
+        if let Some(ty) = future_parameter(&d.signature_hint, name) {
+            return (!self.outside(f, ty))
+                .then(|| Settled::Type(format!("Future<{ty}>")));
+        }
         let (_, _, ty) = collect_param_types(d, "dart")
             .into_iter()
             .find(|(_, n, _)| n == name)?;
@@ -333,6 +424,86 @@ impl<'a> Members<'a> {
         }
         // A class of the tree may stand behind an outside base.
         (!extended && !self.based_on.contains(ty.as_str())).then_some(ty)
+    }
+
+    /// The checks of `f` that give a variable the type checked for: it is a
+    /// local, a parameter or a private field, and what it is declared as is
+    /// not known to be anything but a supertype. A nested declaration of the
+    /// name ends the check's reach.
+    pub(super) fn dart_promotions(
+        &self,
+        f: &FileFacts,
+        scopes: &Scopes,
+    ) -> Vec<ScopedType> {
+        if f.promotions.is_empty() {
+            return Vec::new();
+        }
+        let mut declared: HashMap<&str, Vec<u32>> = HashMap::new();
+        for l in &f.locals {
+            declared.entry(&l.name).or_default().push(l.decl_byte);
+        }
+        for d in declared.values_mut() {
+            d.sort_unstable();
+        }
+        let mut out = Vec::new();
+        for p in &f.promotions {
+            let at = p.start_byte;
+            let bound = scopes.locals.binding_decl_at(&p.name, at);
+            let owner = Self::dart_owner(f, scopes, at);
+            if bound.is_none() && !(p.name.starts_with('_') && owner.is_some()) {
+                continue;
+            }
+            let place = Place {
+                site: Some((at, scopes)),
+                owner,
+            };
+            let segments = [p.name.as_str()];
+            let from = match self.dart_head(f, place, &segments, 0) {
+                Some(Head::Value(Settled::Type(ty), _)) => Some(ty),
+                _ => None,
+            };
+            let to = p.type_name.as_str();
+            // A check for a supertype, or for a type of another family.
+            if let Some(from) = &from
+                && self.types.contains(&("dart", from.as_str()))
+                && !self.dart_derives(to, from)
+            {
+                continue;
+            }
+            let end = declared
+                .get(p.name.as_str())
+                .and_then(|d| d.get(d.partition_point(|b| *b < at)))
+                .map_or(p.end_byte, |b| p.end_byte.min(*b));
+            if at < end {
+                out.push(ScopedType {
+                    end_byte: end,
+                    ..p.clone()
+                });
+            }
+        }
+        out
+    }
+
+    /// Whether the class `ty` has `base` among its ancestors, by name.
+    fn dart_derives(&self, ty: &str, base: &str) -> bool {
+        let mut frontier = vec![ty];
+        let mut seen: HashSet<&str> = HashSet::new();
+        for _ in 0..8 {
+            let mut next = Vec::new();
+            for t in frontier {
+                if !seen.insert(t) {
+                    continue;
+                }
+                for b in self.bases.bases_of("dart", t) {
+                    if b == base {
+                        return true;
+                    }
+                    next.push(b);
+                }
+            }
+            frontier = next;
+        }
+        false
     }
 
     /// Whether the plain name `name` at `at` is a top-level name of another

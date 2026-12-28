@@ -495,7 +495,11 @@ pub fn settle_type_members(
     }
     let _s = cgg_core::profile::span("resolve::member-types");
     let extensions = extension_members(facts);
-    type Edits = ([Vec<Option<String>>; 3], Vec<(usize, String)>);
+    type Edits = (
+        [Vec<Option<String>>; 3],
+        Vec<(usize, String)>,
+        Vec<cgg_core::ScopedType>,
+    );
     let edits: Vec<(usize, Edits)> = {
         let members = Members::build(graph, facts, aliases);
         facts
@@ -504,13 +508,24 @@ pub fn settle_type_members(
             .filter(|(_, f)| typed_by_value(&f.language))
             .map(|(i, f)| {
                 let typed = |ty: Settled| match ty {
+                    // Only `await` opens a `Future<Db>`.
+                    Settled::Type(ty) if f.language == "dart" && ty.contains('<') => {
+                        ty.split('<').next().map(str::to_string)
+                    }
                     Settled::Type(ty) => Some(members.named(&f.language, ty)),
                     Settled::Outside(ty) => Some(ty),
                     Settled::Unknown => None,
                 };
                 let settle = |ty: &str| typed(members.settled(f, ty));
                 let dart = f.language == "dart";
-                let scopes = dart.then(|| dart::Scopes::build(f));
+                let mut scopes = dart.then(|| dart::Scopes::build(f));
+                let promoted = scopes
+                    .as_ref()
+                    .map_or_else(Vec::new, |s| members.dart_promotions(f, s));
+                if let Some(s) = &mut scopes {
+                    s.promote(&promoted);
+                }
+                let scopes = scopes;
                 let at = |site: u32| dart::Place {
                     site: scopes.as_ref().map(|s| (site, s)),
                     owner: scopes
@@ -578,6 +593,12 @@ pub fn settle_type_members(
                             let chain =
                                 match chains.get(&(r.site_byte, plain.len() as u32)) {
                                     Some(c) if dart_chained(c) => c,
+                                    // `(await Db.open()).put()`.
+                                    Some(c) if c.contains(".await") => {
+                                        return members
+                                            .receiver(f, j, c, &extensions)
+                                            .map(|ty| (j, ty));
+                                    }
                                     Some(_) => return None,
                                     None if members.dart_from_elsewhere(
                                         f,
@@ -615,7 +636,7 @@ pub fn settle_type_members(
                         })
                         .collect(),
                 ];
-                (i, (types, receivers))
+                (i, (types, receivers, promoted))
             })
             .collect()
     };
@@ -633,8 +654,10 @@ pub fn settle_type_members(
             None => false,
         });
     }
-    for (i, ([locals, fields, modules], receivers)) in edits {
+    for (i, ([locals, fields, modules], receivers, promoted)) in edits {
         let f = &mut facts[i];
+        f.promotions = Vec::new();
+        f.scoped_types.extend(promoted);
         f.receiver_chains = Vec::new();
         apply(&mut f.local_types, locals, |t| &mut t.type_name);
         apply(&mut f.field_types, fields, |t| &mut t.type_name);

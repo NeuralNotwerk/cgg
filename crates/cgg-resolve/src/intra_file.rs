@@ -542,6 +542,45 @@ impl MemberReach {
         reached
     }
 
+    /// Those of `candidates` the nearest type declares that has one with a
+    /// body, from `owner` through its bases in the order they are recorded;
+    /// else the nearest declaration. None where a base another file may
+    /// declare is nearer.
+    fn nearest_members<'d>(
+        &self,
+        owner: &str,
+        candidates: &[(u32, &'d DefRecord)],
+    ) -> Vec<(u32, &'d DefRecord)> {
+        let mut abstracts = Vec::new();
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut frontier: Vec<&str> = vec![owner];
+        for _ in 0..8 {
+            let mut next: Vec<&str> = Vec::new();
+            for t in frontier {
+                if t.starts_with(ELSEWHERE) {
+                    return Vec::new();
+                }
+                if !seen.insert(t) {
+                    continue;
+                }
+                let (declared, own): (Vec<_>, Vec<_>) = candidates
+                    .iter()
+                    .copied()
+                    .filter(|(_, d)| owner_from_qn(&d.qualified_name) == Some(t))
+                    .partition(|(_, d)| d.attributes.iter().any(|a| a == "abstract"));
+                if !own.is_empty() {
+                    return own;
+                }
+                if abstracts.is_empty() {
+                    abstracts = declared;
+                }
+                next.extend(self.bases.get(t).into_iter().flatten().map(String::as_str));
+            }
+            frontier = next;
+        }
+        abstracts
+    }
+
     /// Whether a bare call at `site`, written in `callers` (innermost
     /// first), can name `d` unqualified. Anything that is not a member of
     /// a type or module (a free function, a constructor, which a
@@ -2927,16 +2966,14 @@ pub fn link_file_in(
             candidates.retain(|(_, d)| d.qualified_name == want);
         }
         // A bare call in a Dart method is first the enclosing class's
-        // member (implicit `this`).
+        // member (implicit `this`), then the nearest base's.
         if rh.is_empty() && facts.language == "dart" && candidates.len() > 1 {
             if let Some(owner) = enclosing
                 .and_then(|i| owner_from_qn(&facts.definitions[i].qualified_name))
             {
-                let members: Vec<(u32, &DefRecord)> = candidates
-                    .iter()
-                    .copied()
-                    .filter(|(_, d)| owner_from_qn(&d.qualified_name) == Some(owner))
-                    .collect();
+                let members = member_reach
+                    .get_or_insert_with(|| MemberReach::build(facts))
+                    .nearest_members(owner, &candidates);
                 if !members.is_empty() {
                     candidates = members;
                 }

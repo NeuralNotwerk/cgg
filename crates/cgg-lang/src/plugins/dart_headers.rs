@@ -169,9 +169,13 @@ impl Primary {
     /// The types a class with no body names as its bases, which the rewrite
     /// leaves out of the tree.
     pub(super) fn bases(&self, src: &[u8]) -> Vec<String> {
-        let clauses = self.semicolon.map(|end| &src[self.params.end..end]);
-        let text = clauses.and_then(|c| std::str::from_utf8(c).ok());
-        pieces(text.unwrap_or_default(), true)
+        pieces(self.clauses(src).unwrap_or_default(), true)
+    }
+
+    /// The `extends`, `with` and `implements` clauses of a class with no
+    /// body.
+    pub(super) fn clauses<'s>(&self, src: &'s [u8]) -> Option<&'s str> {
+        std::str::from_utf8(&src[self.params.end..self.semicolon?]).ok()
     }
 
     /// `(name, type)` of each parameter that declares a field (`final Db
@@ -197,6 +201,27 @@ impl Primary {
         }
         out
     }
+}
+
+/// The types the `with` clause in `clauses` names.
+pub(super) fn mixins(clauses: &str) -> Vec<String> {
+    let words = |w: &str| {
+        let at = clauses.match_indices(w).map(|(i, _)| i).find(|&i| {
+            let word =
+                |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+            !word(clauses[..i].chars().next_back())
+                && !word(clauses[i + w.len()..].chars().next())
+        })?;
+        Some((at, at + w.len()))
+    };
+    let Some((_, from)) = words("with") else {
+        return Vec::new();
+    };
+    let to = words("implements")
+        .map(|(at, _)| at)
+        .filter(|at| *at > from)
+        .unwrap_or(clauses.len());
+    pieces(&clauses[from..to], false)
 }
 
 /// `text` split at its commas outside every bracket, comments, annotations

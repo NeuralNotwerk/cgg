@@ -2708,6 +2708,8 @@ pub fn resolve(
         }
     }
     let dart_extensions = dart_extension_members(graph, facts);
+    let dart_takes =
+        crate::dart_extensions::DartExtensions::build(facts, &dart_extensions);
     let mut kotlin_extensions = KotlinExtensions {
         by_file: kotlin_ext_by_file,
         ids: kotlin_ext_ids,
@@ -4494,6 +4496,26 @@ pub fn resolve(
                     continue;
                 }
 
+                // Dart: a bare name no declaration around the call, library
+                // or import gives is a member the class inherits.
+                let inherited;
+                let r =
+                    if lang == "dart"
+                        && is_bare_call(r)
+                        && enclosing.and_then(|c| graph.callables.get(&c)).is_some_and(
+                            |n| libix.dart_inherits(facts.file, r, &n.qualified_name),
+                        )
+                        && !heads.locals.binds(&r.name, r.site_byte)
+                    {
+                        inherited = cgg_core::RefRecord {
+                            receiver_hint: "this".to_string(),
+                            ..r.clone()
+                        };
+                        &inherited
+                    } else {
+                        r
+                    };
+
                 // JS/TS: a call through a name read off another module's
                 // object, or on a `require('…')`. What the module answers
                 // stands against any reading by name; when it does not, the
@@ -5323,6 +5345,20 @@ pub fn resolve(
                     }
                     (_, resolved) => resolved,
                 };
+                // Dart: never a member of an extension for a type the
+                // receiver's is not.
+                let resolved = resolved.and_then(|mut cids| {
+                    let ty = r.receiver_hint.trim();
+                    if lang == "dart"
+                        && !r.weak_receiver_type
+                        && cgg_lang::receiver::dart_type_name(ty)
+                        && !ty.contains(['.', '('])
+                        && !heads.locals.shadows_receiver_head(r)
+                    {
+                        cids.retain(|c| dart_takes.may_take(*c, ty, &bases_by_owner));
+                    }
+                    (!cids.is_empty()).then_some(cids)
+                });
                 // An inherited member: the class declaring it must be an
                 // ancestor by where each base leads, not by name alone.
                 let resolved = match enclosing {
@@ -5343,11 +5379,13 @@ pub fn resolve(
                     }),
                     _ => resolved,
                 };
-                // JS/TS `this.m()`, `super.m()` and `q.m()` with `q: Base`:
-                // the base's own member, by where the module that wrote each
-                // base imports it from.
+                // JS/TS and Dart `this.m()`, `super.m()` and `q.m()` with
+                // `q: Base`: the base's own member, by where the module that
+                // wrote each base imports it from.
                 let resolved = match enclosing
-                    .filter(|_| matches!(lang.as_str(), "javascript" | "typescript"))
+                    .filter(|_| {
+                        matches!(lang.as_str(), "javascript" | "typescript" | "dart")
+                    })
                     .filter(|_| {
                         matches!(r.receiver_hint.as_str(), "this" | "super")
                             || r.receiver_hint.starts_with("this.")
@@ -7721,7 +7759,11 @@ fn self_call_doubts<'e>(
         let ambiguous = inherited
             && match lang {
                 "php" => false,
-
+                // The bases are recorded in the order Dart looks up.
+                "dart" => {
+                    !resolve_via_bases(lang, own, name, by_owner_method, bases_by_owner)
+                        .is_some_and(|v| v.contains(&e.dst))
+                }
                 "scala" => !libix.scala_one_inherited(src.file, e.site_byte, name),
                 // An ancestor declares the member, but the edge goes to a
                 // class that is none.
@@ -11951,6 +11993,18 @@ impl InheritedCall<'_> {
             if stem != from
                 && self.up(from, &format!("{OUTSIDE_BASE}{stem}"))
                 && !self.up(from, stem)
+            {
+                *certain = false;
+                continue;
+            }
+            // A Dart class calls on itself what it declares or inherits, or
+            // an extension's member: another class's of the name is a guess.
+            if self.lang == "dart"
+                && on_self
+                && stem != on
+                && own.is_some_and(|own| {
+                    self.kinship(links, own, target) == Kinship::Unrelated
+                })
             {
                 *certain = false;
                 continue;
