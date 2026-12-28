@@ -181,3 +181,22 @@ fn a_declaration_without_a_body_gives_way_to_its_implementations() {
     only(&es, "a.f", &["a.Mem.save medium", "a.get high"]);
     only(&es, "a.g", &["a.One.go medium", "a.mk high"]);
 }
+
+/// A derived class that overrides the method may be what a declared result
+/// is; what is constructed on the spot is what it says.
+#[test]
+fn an_override_below_a_declared_type_stands_beside_its_method() {
+    let es = edges(&[(
+        "a.py",
+        "class Base:\n    def go(self): pass\nclass One(Base):\n    def go(self): pass\n\
+         class Other:\n    def go(self): pass\ndef mk() -> Base: ...\n\
+         class Holder:\n    def __init__(self):\n        self.made = Base()\n\
+         def f():\n    mk().go()\ndef g(h: Holder):\n    h.made.go()\n",
+    )]);
+    only(
+        &es,
+        "a.f",
+        &["a.Base.go medium", "a.One.go medium", "a.mk high"],
+    );
+    only(&es, "a.g", &["a.Base.go high"]);
+}

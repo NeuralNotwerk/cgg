@@ -26,7 +26,7 @@ use cgg_core::py_types::{
 };
 use cgg_core::stdlib::python_types as std_types;
 use cgg_core::stdlib::python_types::{PyBuiltin, PyGives, PyMeans};
-use cgg_core::{DefRecord, FileFacts, NsCall};
+use cgg_core::{DefRecord, FileFacts, NsCall, classify_test_file};
 use rayon::prelude::*;
 
 /// How many modules a name is followed through, and how many values one is
@@ -175,6 +175,8 @@ struct Module<'a> {
     bound: HashMap<&'a str, Vec<&'a PyBound>>,
     /// The functions of each class, by name.
     methods: Vec<HashMap<&'a str, Vec<u32>>>,
+    /// A test file.
+    test: bool,
     /// The definitions by where they start.
     by_start: OnceLock<HashMap<u32, &'a DefRecord>>,
 }
@@ -229,8 +231,8 @@ enum Settled {
 
 /// Settles the calls of [`PyValues::sites`].
 ///
-/// `fanout_cap`: how many implementations a call of a declaration without a
-/// body may be given.
+/// `fanout_cap`: how many methods a call may be given where a derived class
+/// answers it too.
 pub fn settle(facts: &mut [FileFacts], fanout_cap: usize) {
     let any = |f: &FileFacts| f.py_values.as_ref().is_some_and(|v| !v.sites.is_empty());
     if !facts.iter().any(any) {
@@ -327,6 +329,8 @@ impl<'a> World<'a> {
                 dir,
                 bound,
                 methods,
+                test: classify_test_file(Path::new(&*f.path_below_root()), "python")
+                    .is_some(),
                 by_start: OnceLock::new(),
             });
         }
@@ -500,6 +504,7 @@ impl<'w, 'a> Eval<'w, 'a> {
             .iter()
             .map(|(at, name, _)| (*at, name.as_str()))
             .collect();
+        let mut others = HashMap::new();
         for (key, at) in refs {
             let on = &sites[&key];
             if on.len() != at.len() {
@@ -513,12 +518,17 @@ impl<'w, 'a> Eval<'w, 'a> {
                 {
                     continue;
                 }
-                let v = self.value(self.at, *v);
+                let written = *v;
+                let v = self.value(self.at, written);
                 let mut to = self.settled(&v, key.1);
                 if let Some(Settled::To(call)) = &mut to
                     && !typed.contains(&key)
                     && let Ty::Instance(c) = v.ty
-                    && let Some(defs) = self.implementations(c, key.1, fanout_cap)
+                    && !self.constructed(self.at, written, 0)
+                    && let Some(defs) = others
+                        .entry((c, key.1))
+                        .or_insert_with(|| self.implementations(c, key.1, fanout_cap))
+                        .clone()
                 {
                     call.defs = defs;
                     call.doubtful = true;
@@ -627,10 +637,12 @@ impl<'w, 'a> Eval<'w, 'a> {
         }
     }
 
-    /// What runs for `name` on an object declared to be `of`, where `of`
-    /// only declares it (a `Protocol`, an `@abstractmethod`): the methods
-    /// of the classes derived from it, and of those with every method of
-    /// the protocol. `None` where that is nothing, or more than `cap`.
+    /// What else may run for `name` on an object declared to be `of`: the
+    /// methods of the classes derived from it, and with a `Protocol` those
+    /// of the classes that have its every method. They stand beside the
+    /// method `of` has, or in its place where that only declares (a
+    /// `Protocol`'s, an `@abstractmethod`). `None` where there is nothing
+    /// else, or more than `cap`.
     fn implementations(
         &mut self,
         of: Class,
@@ -638,55 +650,104 @@ impl<'w, 'a> Eval<'w, 'a> {
         cap: usize,
     ) -> Option<Vec<(FileId, u32)>> {
         let world = self.world;
+        let from_test = world.modules[self.at as usize].test;
         let (Member::Functions(owner, found), _) = self.member(of, name, true) else {
             return None;
         };
+        let is = |f: &PyFunction, d: &[&str]| {
+            f.decorators.iter().any(|x| d.contains(&x.as_str()))
+        };
         let shape = world.is_protocol(owner);
-        let declared = shape
-            || found
-                .iter()
-                .filter_map(|f| world.function(owner.0, *f))
-                .all(|f| f.decorators.iter().any(|d| d == "abstractmethod"));
-        if !declared {
-            return None;
-        }
+        let declared = |f: &PyFunction| shape || is(f, &["abstractmethod"]);
+        let at = |(m, _): Class, of: &[u32]| -> Vec<(FileId, u32)> {
+            let file = world.modules[m as usize].facts.file;
+            of.iter()
+                .filter_map(|f| world.function(m, *f))
+                .filter(|f| !is(f, &["overload", "abstractmethod"]))
+                .map(|f| (file, f.start_byte))
+                .collect()
+        };
+        let has = |line: &[Base], n: &str| {
+            line.iter().any(|b| match b {
+                Base::Class((m, c)) => {
+                    world.modules[*m as usize].methods[*c as usize].contains_key(n)
+                }
+                _ => false,
+            })
+        };
         let wanted = &world.modules[owner.0 as usize].methods[owner.1 as usize];
-        let below = |c: &Class| world.below.get(c).map_or(&[][..], Vec::as_slice);
+        let answers = |c: &Class| {
+            let line = world.lines.get(c).map_or(&[][..], |l| l);
+            line.contains(&Base::Class(of))
+                || shape && wanted.keys().all(|n| has(line, n))
+        };
         let mut defs: Vec<(FileId, u32)> = Vec::new();
         for c in world.declaring.get(name).into_iter().flatten() {
-            if *c == owner || world.is_protocol(*c) {
+            let module = &world.modules[c.0 as usize];
+            if *c == owner || module.test && !from_test || world.is_protocol(*c) {
                 continue;
             }
-            let answers = |c: &Class| {
-                let line = world.lines.get(c).map_or(&[][..], |l| l);
-                line.contains(&Base::Class(owner))
-                    || shape
-                        && wanted.keys().all(|n| {
-                            line.iter().any(|b| match b {
-                                Base::Class((m, c)) => world.modules[*m as usize].methods
-                                    [*c as usize]
-                                    .contains_key(n),
-                                _ => false,
-                            })
-                        })
-            };
-            if !answers(c) && !below(c).iter().any(answers) {
-                continue;
+            // What a class only lends to one derived from it runs too.
+            let below = world.below.get(c).map_or(&[][..], Vec::as_slice);
+            if answers(c) || shape && below.iter().any(answers) {
+                defs.extend(at(*c, &module.methods[c.1 as usize][name]));
             }
-            let of = &world.modules[c.0 as usize];
-            let found = of.methods[c.1 as usize].get(name).into_iter().flatten();
-            let found = found.filter_map(|f| world.function(c.0, *f));
-            let runs = |f: &&PyFunction| {
-                let not =
-                    |d: &String| matches!(d.as_str(), "overload" | "abstractmethod");
-                !f.decorators.iter().any(not)
-            };
-            defs.extend(found.filter(runs).map(|f| (of.facts.file, f.start_byte)));
             if defs.len() > cap {
                 return None;
             }
         }
-        (!defs.is_empty()).then_some(defs)
+        if defs.is_empty() {
+            return None;
+        }
+        let functions = found.iter().filter_map(|f| world.function(owner.0, *f));
+        if !functions.into_iter().all(declared) {
+            defs.extend(at(owner, &found));
+        }
+        (defs.len() <= cap).then_some(defs)
+    }
+
+    /// Whether `v` is an object some code here constructs, so of no class
+    /// derived from the one it names.
+    fn constructed(&mut self, m: u32, v: u32, depth: u8) -> bool {
+        let module = &self.world.modules[m as usize];
+        let Some(values) = module.values.filter(|_| depth < 4) else {
+            return false;
+        };
+        match values.values.get(v as usize) {
+            Some(PyValue::Call(callee, _)) => {
+                matches!(self.value(m, *callee).ty, Ty::Type(_))
+            }
+            Some(PyValue::Name(n)) => module.bound.get(n.as_str()).is_some_and(|b| {
+                b.iter().all(|b| match b {
+                    PyBound::Value(v) => self.constructed(m, *v, depth + 1),
+                    _ => false,
+                })
+            }),
+            Some(PyValue::Member(on, name)) => {
+                let Ty::Instance(c) = self.value(m, *on).ty else {
+                    return false;
+                };
+                let world = self.world;
+                let line = self.line(c);
+                let held = line.iter().find_map(|b| {
+                    let Base::Class((m, c)) = b else { return None };
+                    let class = world.modules[*m as usize]
+                        .values?
+                        .classes
+                        .get(*c as usize)?;
+                    let mut held = class.fields.iter().filter(|f| f.name == *name);
+                    held.next().map(|f| (*m, f, held.next().is_none()))
+                });
+                match held {
+                    Some((m, f, true)) => match f.is {
+                        PyHeld::Value(v) => self.constructed(m, v, depth + 1),
+                        PyHeld::Written(_) => false,
+                    },
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
     }
 
     /// Whether a class of the tree that has `name` also has a base that
