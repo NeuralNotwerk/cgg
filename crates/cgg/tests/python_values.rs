@@ -1,0 +1,432 @@
+//! Python values whose type an annotation, a constructor or a declared result
+//! gives: what a collection, a `with` or an `await` hands out, and values that
+//! come from outside the tree.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+use assert_cmd::prelude::*;
+use std::process::Command;
+use tempfile::TempDir;
+
+/// The JSON graph of `files`.
+fn graph(files: &[(&str, &str)]) -> serde_json::Value {
+    let dir = TempDir::new().unwrap();
+    for (rel, body) in files {
+        let p = dir.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap_or(Path::new("."))).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    let out = Command::cargo_bin("cgg")
+        .expect("cgg binary")
+        .args(["-t", "json", "--jobs", "1", "--no-entry-nodes"])
+        .arg(dir.path())
+        .assert()
+        .success();
+    serde_json::from_slice(&out.get_output().stdout).expect("json graph")
+}
+
+/// The edges of `files`, `caller -> callee confidence`.
+fn edges(files: &[(&str, &str)]) -> BTreeSet<String> {
+    let doc = graph(files);
+    let name = |id: &serde_json::Value| {
+        doc["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    doc["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let confidence = e["confidence"].as_str().unwrap();
+            format!("{} -> {} {confidence}", name(&e["src"]), name(&e["dst"]))
+        })
+        .collect()
+}
+
+/// `caller` has exactly the edges `want`.
+#[track_caller]
+fn only(es: &BTreeSet<String>, caller: &str, want: &[&str]) {
+    let head = format!("{caller} -> ");
+    let got: Vec<&str> = es.iter().filter_map(|e| e.strip_prefix(&head)).collect();
+    assert_eq!(got, want, "{caller}: {es:#?}");
+}
+
+/// `a.py`: two classes answering `run`, then `body`.
+fn with_runners(body: &str) -> BTreeSet<String> {
+    let two = "class A:\n    def run(self): pass\n    def kid(self) -> 'A': ...\n\
+               class B:\n    def run(self): pass\n";
+    edges(&[("a.py", &format!("{two}{body}"))])
+}
+
+#[test]
+fn an_element_of_a_typed_collection_has_its_type() {
+    for body in [
+        "def f(xs: list[A]):\n    for x in xs:\n        x.run()\n",
+        "def f(xs: list[A]):\n    xs[0].run()\n",
+        "def f(d: dict[str, A]):\n    d['k'].run()\n",
+        "def f(d: dict[str, A]):\n    for v in d.values():\n        v.run()\n",
+        "def f(d: dict[str, A]):\n    for k, v in d.items():\n        v.run()\n",
+        "def f(xs: list[A]):\n    return [x.run() for x in xs]\n",
+        "def f(xs: list[A]):\n    for i, x in enumerate(xs):\n        x.run()\n",
+        "def f(xs: list[A]):\n    x = xs.pop()\n    x.run()\n",
+        "def f(xs: list[A], ys: list[B]):\n    for x, y in zip(xs, ys):\n        x.run()\n",
+        "def f(*xs: A):\n    xs[0].run()\n",
+        "from typing import Optional, List\ndef f(xs: Optional[List['A']]):\n    xs[0].run()\n",
+    ] {
+        only(&with_runners(body), "a.f", &["a.A.run high"]);
+    }
+}
+
+#[test]
+fn a_with_and_an_await_hand_out_the_declared_type() {
+    let es = with_runners(
+        "from contextlib import contextmanager\n\
+         from typing import Iterator\n\
+         class Store:\n    def __enter__(self): return self\n    def run(self): pass\n\
+         def open_store() -> Store: ...\n\
+         @contextmanager\ndef lent() -> Iterator[A]:\n    yield A()\n\
+         class Repo:\n    async def find(self) -> A: ...\n\
+         def f():\n    with open_store() as s:\n        s.run()\n\
+         def g():\n    with lent() as s:\n        s.run()\n\
+         async def h(repo: Repo):\n    x = await repo.find()\n    x.run()\n",
+    );
+    only(&es, "a.f", &["a.Store.run high", "a.open_store high"]);
+    only(&es, "a.g", &["a.A.run high", "a.lent high"]);
+    only(&es, "a.h", &["a.A.run high", "a.Repo.find high"]);
+}
+
+/// A value of a dependency's type runs no method of the tree, however it is
+/// reached.
+#[test]
+fn a_value_from_outside_names_no_method() {
+    let es = edges(&[(
+        "a.py",
+        "from ext import Node\n\
+         class Using:\n    def zorp(self): return 1\n\
+         def called(n: Node):\n    n.parent().zorp()\n\
+         def held(n: Node):\n    n.child.zorp()\n\
+         def built():\n    n = Node()\n    n.parent().zorp()\n\
+         def each(n: Node):\n    for c in n.children():\n        c.zorp()\n",
+    )]);
+    for caller in ["called", "held", "built", "each"] {
+        only(&es, &format!("a.{caller}"), &[]);
+    }
+}
+
+/// One that may be, or give back, something of the tree keeps its candidates.
+#[test]
+fn a_value_that_may_be_of_the_tree_keeps_its_candidates() {
+    for body in [
+        "def f(n):\n    n.parent().zorp()\n",
+        "def f(n: Node, u):\n    n.wrap(u).zorp()\n",
+        "def f(n: Node, u):\n    if u:\n        n = u\n    n.a.zorp()\n",
+        "def f(q: Queue):\n    q.get().zorp()\n",
+        "def f():\n    m = Mock()\n    m.a.zorp()\n",
+    ] {
+        let es = edges(&[(
+            "a.py",
+            &format!(
+                "from ext import Node\nfrom queue import Queue\n\
+                 from unittest.mock import Mock\n\
+                 class Using:\n    def zorp(self): return 1\n{body}"
+            ),
+        )]);
+        only(&es, "a.f", &["a.Using.zorp medium"]);
+    }
+    // A class of the tree derives from the outside type.
+    let es = edges(&[(
+        "a.py",
+        "from ext import Node\nclass Sub(Node):\n    def zorp(self): return 1\n\
+         def f(n: Node):\n    n.parent().zorp()\n",
+    )]);
+    only(&es, "a.f", &["a.Sub.zorp medium"]);
+}
+
+/// The class an import names, among two of one name.
+#[test]
+fn a_type_is_the_one_its_module_imports() {
+    let class = "class A:\n    def run(self): pass\n";
+    let es = edges(&[
+        ("pkg/__init__.py", ""),
+        ("pkg/one.py", class),
+        ("pkg/two.py", class),
+        (
+            "pkg/use.py",
+            "from .two import A\ndef f(xs: list[A]):\n    xs[0].run()\n",
+        ),
+    ]);
+    only(&es, "pkg.use.f", &["pkg.two.A.run high"]);
+}
+
+/// An object declared to be of a protocol or an abstract class runs an
+/// implementation; one only declared by name is not among them.
+#[test]
+fn a_declaration_without_a_body_gives_way_to_its_implementations() {
+    let es = edges(&[(
+        "a.py",
+        "from abc import ABC, abstractmethod\nfrom typing import Protocol\n\
+         class Store(Protocol):\n    def save(self): ...\n    def load(self): ...\n\
+         class Mem:\n    def save(self): pass\n    def load(self): pass\n\
+         class Unrelated:\n    def save(self): pass\n\
+         class Base(ABC):\n    @abstractmethod\n    def go(self): ...\n\
+         class One(Base):\n    def go(self): pass\n\
+         class Other:\n    def go(self): pass\n\
+         def get() -> Store: ...\ndef mk() -> Base: ...\n\
+         def f():\n    get().save()\ndef g():\n    mk().go()\n",
+    )]);
+    only(&es, "a.f", &["a.Mem.save medium", "a.get high"]);
+    only(&es, "a.g", &["a.One.go medium", "a.mk high"]);
+}
+
+/// A derived class that overrides the method may be what a declared result
+/// is; what is constructed on the spot is what it says.
+#[test]
+fn an_override_below_a_declared_type_stands_beside_its_method() {
+    let es = edges(&[(
+        "a.py",
+        "class Base:\n    def go(self): pass\nclass One(Base):\n    def go(self): pass\n\
+         class Other:\n    def go(self): pass\ndef mk() -> Base: ...\n\
+         class Holder:\n    def __init__(self):\n        self.made = Base()\n\
+         def f():\n    mk().go()\ndef g(h: Holder):\n    h.made.go()\n",
+    )]);
+    only(
+        &es,
+        "a.f",
+        &["a.Base.go medium", "a.One.go medium", "a.mk high"],
+    );
+    only(&es, "a.g", &["a.Base.go high"]);
+}
+
+/// With more implementations than `--fanout-cap` the call stays unresolved,
+/// so that none of them reads as dead.
+#[test]
+fn too_many_implementations_leave_the_call_open() {
+    let classes: String = (0..12)
+        .map(|i| format!("class C{i}:\n    def go(self): pass\n"))
+        .collect();
+    let es = edges(&[(
+        "a.py",
+        &format!(
+            "from typing import Protocol\nclass P(Protocol):\n    def go(self): ...\n\
+             {classes}def mk() -> P: ...\ndef f():\n    mk().go()\n"
+        ),
+    )]);
+    only(&es, "a.f", &["a.mk high"]);
+}
+
+/// Overrides of an abstract method are told by their base instead.
+#[test]
+fn too_many_overrides_leave_the_declared_method() {
+    let classes: String = (0..12)
+        .map(|i| format!("class C{i}(P):\n    def go(self): pass\n"))
+        .collect();
+    let es = edges(&[(
+        "a.py",
+        &format!(
+            "from abc import ABC, abstractmethod\nclass P(ABC):\n    @abstractmethod\n\
+             \x20   def go(self): ...\n{classes}def mk() -> P: ...\ndef f():\n    mk().go()\n"
+        ),
+    )]);
+    only(&es, "a.f", &["a.P.go high", "a.mk high"]);
+}
+
+/// The same through a variable, whose type was only a guess before.
+#[test]
+fn a_variable_holding_a_protocol_reaches_its_implementations() {
+    let es = edges(&[(
+        "a.py",
+        "from typing import Protocol\nclass P(Protocol):\n    def go(self): ...\n\
+         class Base:\n    def go(self): return 1\nclass One(Base):\n    def go(self): return 2\n\
+         def get() -> P | None: ...\ndef f():\n    p = get()\n    assert p\n    p.go()\n",
+    )]);
+    only(
+        &es,
+        "a.f",
+        &["a.Base.go medium", "a.One.go medium", "a.get high"],
+    );
+}
+
+/// What other code assigns an attribute of the name on some object
+/// (`mock.fields = …`) does not make a class doubt its own.
+#[test]
+fn an_own_attribute_keeps_its_class_whatever_others_assign() {
+    let es = edges(&[
+        (
+            "a.py",
+            "class F:\n    def go(self): pass\n\
+             class S:\n    def __init__(self):\n        self.fields = F()\n\
+             \x20   def one(self):\n        self.fields.go()\n\
+             \x20   def two(self):\n        fields = self.fields\n\
+             \x20       fields.size = 1\n        fields.go()\n\
+             class T:\n    def go(self): pass\n",
+        ),
+        (
+            "b.py",
+            "from a import S\ndef t(mock):\n    mock.fields = object()\n\
+             def u(s: S):\n    s.fields.go()\n",
+        ),
+    ]);
+    only(&es, "a.S.one", &["a.F.go high"]);
+    only(&es, "a.S.two", &["a.F.go high"]);
+    // Here it may be the object `t` was given.
+    only(&es, "b.u", &["a.F.go medium"]);
+}
+
+/// `isinstance` tells the class where it holds, until the name is assigned.
+#[test]
+fn a_checked_name_is_of_the_class_it_was_checked_for() {
+    let classes = "class A:\n    def run(self): pass\n\
+                   class B:\n    def run(self): pass\n\
+                   class A3(B):\n    def run(self): pass\n";
+    let body = "def branch(x):\n    if isinstance(x, A): x.run()\n\
+        def other(x):\n    if isinstance(x, A): pass\n    else: x.run()\n\
+        def negated(x):\n    if not isinstance(x, A): pass\n    else: x.run()\n\
+        def early(x):\n    if not isinstance(x, A): return\n    x.run()\n\
+        def raises(x):\n    if not isinstance(x, A):\n        raise TypeError\n\
+        \x20   for _ in x: x.run()\n\
+        def falls(x):\n    if not isinstance(x, A): print(x)\n    x.run()\n\
+        def again(x, y):\n    if isinstance(x, A):\n        x = y\n        x.run()\n\
+        def loop(x, y):\n    if isinstance(x, A):\n        for i in y:\n\
+        \x20           x.run()\n            x = i\n\
+        def both(x):\n    return isinstance(x, A) and x.run()\n\
+        def either(x):\n    return not isinstance(x, A) or x.run()\n\
+        def open(x):\n    return isinstance(x, A) or x.run()\n\
+        def one(x):\n    return x.run() if isinstance(x, A) else None\n\
+        def many(xs):\n    return [x.run() for x in xs if isinstance(x, A)]\n\
+        def holds(x):\n    assert isinstance(x, A)\n    x.run()\n\
+        def inner(x):\n    if isinstance(x, A):\n        return lambda x: x.run()\n\
+        def narrower(x: B):\n    if isinstance(x, A3): x.run()\n    x.run()\n\
+        def wider(x: A3):\n    if isinstance(x, B): x.run()\n\
+        def two(x: object):\n    if isinstance(x, (A, B)): x.run()\n\
+        def text(x):\n    if isinstance(x, str): x.run()\n";
+    let src = format!("{classes}{body}");
+    let es = edges(&[("m.py", src.as_str())]);
+    for f in [
+        "branch", "negated", "early", "raises", "both", "either", "one", "many", "holds",
+    ] {
+        only(&es, &format!("m.{f}"), &["m.A.run high"]);
+    }
+    // Several classes have a `run`: a value of no known type binds none.
+    for f in ["other", "falls", "again", "loop", "open", "inner"] {
+        only(&es, &format!("m.{f}"), &[]);
+    }
+    only(&es, "m.narrower", &["m.A3.run high", "m.B.run high"]);
+    only(&es, "m.wider", &["m.A3.run high"]);
+    only(&es, "m.two", &["m.A.run medium", "m.B.run medium"]);
+    only(&es, "m.text", &[]);
+}
+
+/// `Blueprint.add_rule` calls `App.add_rule` on an `App` it holds: that says nothing
+/// of which of them a value of no known type is.
+#[test]
+fn a_class_that_holds_another_does_not_stand_for_it() {
+    let es = edges(&[
+        (
+            "a.py",
+            "class App:\n    def add_rule(self): pass\n\
+             class Blueprint:\n    def __init__(self, apps: list[App]):\n\
+             \x20       self.apps = apps\n    def add_rule(self):\n\
+             \x20       for app in self.apps: app.add_rule()\n",
+        ),
+        ("b.py", "def t(app):\n    app.add_rule()\n"),
+    ]);
+    only(&es, "a.Blueprint.add_rule", &["a.App.add_rule high"]);
+    only(
+        &es,
+        "b.t",
+        &["a.App.add_rule medium", "a.Blueprint.add_rule medium"],
+    );
+}
+
+/// The same with both classes in one file.
+#[test]
+fn a_queue_of_queues_does_not_stand_for_one() {
+    let es = edges(&[
+        (
+            "a.py",
+            "class One:\n    def put_one(self): pass\n\
+             class Many:\n    def __init__(self):\n\
+             \x20       self.of: dict[str, One] = {}\n    def put_one(self):\n\
+             \x20       q = self.of['a']\n        q.put_one()\n",
+        ),
+        ("b.py", "def t(q):\n    q.put_one()\n"),
+    ]);
+    only(&es, "a.Many.put_one", &["a.One.put_one high"]);
+    only(
+        &es,
+        "b.t",
+        &["a.Many.put_one medium", "a.One.put_one medium"],
+    );
+}
+
+/// A value declared `type[Base]` may be any class derived from it; a class
+/// written by its name is that one.
+#[test]
+fn a_class_held_as_a_value_may_be_a_derived_one() {
+    let es = edges(&[
+        (
+            "a.py",
+            "class Base:\n    @classmethod\n    def tools(cls): pass\n\
+             class One(Base):\n    @classmethod\n    def tools(cls): pass\n",
+        ),
+        (
+            "b.py",
+            "import a\nfrom a import Base, One\n\
+             ALL: list[type[Base]] = [One]\n\
+             def every():\n    for p in ALL: p.tools()\n\
+             def named():\n    a.Base.tools()\n",
+        ),
+    ]);
+    only(
+        &es,
+        "b.every",
+        &["a.Base.tools medium", "a.One.tools medium"],
+    );
+    only(&es, "b.named", &["a.Base.tools high"]);
+}
+
+/// A class made over a parameter (`class Q(base)`) may have all a `Protocol`
+/// asks for: it stays among those that answer.
+#[test]
+fn a_class_over_a_parameter_may_implement_a_protocol() {
+    let es = edges(&[
+        (
+            "a.py",
+            "from typing import Protocol\nclass Queue(Protocol):\n\
+             \x20   def put_one(self): ...\n    def close_it(self): ...\n\
+             def make(base):\n    class Made(base):\n\
+             \x20       def put_one(self): pass\n    return Made\n\
+             class Whole:\n    def put_one(self): pass\n    def close_it(self): pass\n\
+             class Part:\n    def put_one(self): pass\n",
+        ),
+        (
+            "b.py",
+            "from a import Queue\ndef t(qs: dict[str, Queue]):\n    qs['a'].put_one()\n",
+        ),
+    ]);
+    only(
+        &es,
+        "b.t",
+        &["a.Whole.put_one medium", "a.make.Made.put_one medium"],
+    );
+}
+
+/// Each of many checks in one function is read where it holds.
+#[test]
+fn many_checks_of_one_name_are_all_read() {
+    let checks = "    if isinstance(x, A): x.run()\n".repeat(60);
+    let src = format!(
+        "class A:\n    def run(self): pass\nclass B:\n    def run(self): pass\n\
+         def f(x):\n{checks}"
+    );
+    let g = graph(&[("m.py", src.as_str())]);
+    let sure = |e: &&serde_json::Value| e["confidence"] == "high";
+    assert_eq!(
+        g["edges"].as_array().unwrap().iter().filter(sure).count(),
+        60
+    );
+}

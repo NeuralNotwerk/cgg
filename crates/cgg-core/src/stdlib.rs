@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 pub mod csharp_types;
+pub mod python_types;
 pub mod sql_text;
 pub use sql_text::{
     SQL_CONTEXT_VERBS, SQL_DRIVER_CURSOR_NAMES, SQL_DRIVER_HANDOVER_METHODS,
@@ -4394,6 +4395,63 @@ pub fn swift_conformances(ty: &str) -> Option<&'static [&'static str]> {
             "CustomStringConvertible",
             "LosslessStringConvertible",
         ],
+        _ => return None,
+    })
+}
+
+/// The superclass of a UIKit, AppKit or Foundation class, whose Swift
+/// extensions its values take too (`extension UIView { … }`, called on a
+/// `UILabel`).
+pub fn swift_superclass(ty: &str) -> Option<&'static str> {
+    Some(match ty {
+        "NSMutableArray" => "NSArray",
+        "NSMutableAttributedString" => "NSAttributedString",
+        "NSPopUpButton" => "NSButton",
+        "NSButton" | "NSImageView" | "NSSegmentedControl" | "NSSlider"
+        | "NSTableView" | "NSTextField" => "NSControl",
+        "NSMutableDictionary" => "NSDictionary",
+        "NSApplication" | "NSView" | "NSViewController" | "NSWindow"
+        | "NSWindowController" => "NSResponder",
+        "NSMutableString" => "NSString",
+        "NSOutlineView" => "NSTableView",
+        "NSTextView" => "NSText",
+        "NSSearchField" => "NSTextField",
+        "NSMutableURLRequest" => "NSURLRequest",
+        "NSControl" | "NSScrollView" | "NSSplitView" | "NSStackView"
+        | "NSTableCellView" | "NSTableRowView" | "NSText" | "NSVisualEffectView" => {
+            "NSView"
+        }
+        "NSPanel" => "NSWindow",
+        "UICollectionViewCell" => "UICollectionReusableView",
+        "UIButton" | "UIDatePicker" | "UIPageControl" | "UIRefreshControl"
+        | "UISegmentedControl" | "UISlider" | "UIStepper" | "UISwitch"
+        | "UITextField" => "UIControl",
+        "UIApplication" | "UIView" | "UIViewController" => "UIResponder",
+        "UICollectionView" | "UITableView" | "UITextView" => "UIScrollView",
+        "UIActivityIndicatorView"
+        | "UICollectionReusableView"
+        | "UIControl"
+        | "UIImageView"
+        | "UILabel"
+        | "UINavigationBar"
+        | "UIPickerView"
+        | "UIProgressView"
+        | "UIScrollView"
+        | "UISearchBar"
+        | "UIStackView"
+        | "UITabBar"
+        | "UITableViewCell"
+        | "UITableViewHeaderFooterView"
+        | "UIToolbar"
+        | "UIVisualEffectView"
+        | "UIWindow" => "UIView",
+        "UIAlertController"
+        | "UICollectionViewController"
+        | "UINavigationController"
+        | "UIPageViewController"
+        | "UISplitViewController"
+        | "UITabBarController"
+        | "UITableViewController" => "UIViewController",
         _ => return None,
     })
 }

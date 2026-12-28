@@ -7181,8 +7181,34 @@ pub fn resolve(
         // method kept, its RDD twin dropped, or the reverse).
         let mut targets: HashMap<CallableId, std::collections::HashSet<CallableId>> =
             HashMap::new();
-        for e in graph.edges.iter().chain(out.edges.iter()) {
-            if e.confidence == Confidence::High {
+        // Nor is a call certain only by the values its file writes
+        // (`py_values`), or of a Swift type several files extend: a class
+        // that holds the receiver's (`Blueprint.add_url_rule` calling
+        // `app.add_url_rule`) is no nearer to what an unknown one is.
+        let read = crate::py_values::newly_certain(facts);
+        let extended: std::collections::HashSet<&str> =
+            crate::swift_modules::extension_files(facts)
+                .into_iter()
+                .map(|(_, of)| of)
+                .collect();
+        let new = |e: &CallEdge| {
+            !read.is_empty()
+                && graph
+                    .callables
+                    .get(&e.src)
+                    .is_some_and(|n| read.contains(&(n.file, e.site_byte)))
+        };
+        let of_extended = |e: &CallEdge| {
+            !extended.is_empty()
+                && graph.callables.get(&e.dst).is_some_and(|n| {
+                    n.language == "swift"
+                        && crate::names::split_last_segment(&n.qualified_name)
+                            .is_some_and(|(o, _)| extended.contains(o))
+                })
+        };
+        let across = out.edges.iter().filter(|e| !of_extended(e));
+        for e in graph.edges.iter().chain(across) {
+            if e.confidence == Confidence::High && !new(e) {
                 targets.entry(e.src).or_default().insert(e.dst);
             }
         }
@@ -12928,7 +12954,8 @@ fn narrow_rust_own_file(
 ///   `partial` class beside its other parts) — their qualified names
 ///   carry the package name or no namespace at all;
 /// * everywhere else (Dart, Scala, Swift, PHP, JS/TS, Lua, …), whose
-///   qualified names carry no module: the owner path in one file.
+///   qualified names carry no module: the owner path in one file (not a
+///   file that only extends a Swift type the tree declares once).
 ///
 /// Two types sharing a bare name anywhere in the tree make it ambiguous:
 /// a lookup by it could have reached the wrong one, so a binding through
@@ -12996,6 +13023,7 @@ fn unique_owner_names_with(
             }
         }
     }
+    let swift_parts = crate::swift_modules::extension_files(facts);
     let mut seen: HashMap<(&str, &str), Option<Site<'_>>> = HashMap::new();
     let mut owned_in_file: std::collections::HashSet<(FileId, &str)> =
         std::collections::HashSet::new();
@@ -13012,6 +13040,9 @@ fn unique_owner_names_with(
         owned_in_file.insert((c.file, owner));
         let path =
             crate::names::split_last_segment(&c.qualified_name).map_or("", |(p, _)| p);
+        if lang == "swift" && swift_parts.contains(&(c.file, path)) {
+            continue;
+        }
         let site: Site<'_> = if lang == "rust" {
             (
                 c.qualified_name.split("::").next().unwrap_or("").into(),
@@ -13047,7 +13078,10 @@ fn unique_owner_names_with(
             } else {
                 path.rsplit(['.', ':']).next().unwrap_or(path)
             };
-            if owner.is_empty() || owned_in_file.contains(&(f.file, owner)) {
+            if owner.is_empty()
+                || owned_in_file.contains(&(f.file, owner))
+                || lang == "swift" && swift_parts.contains(&(f.file, path))
+            {
                 continue;
             }
             note(&mut seen, lang, owner, site_of(graph, lang, path, f.file));
@@ -15259,7 +15293,10 @@ fn try_resolve_ref(
         && r.name != "init"
         && !cgg_core::stdlib::stdlib_names(lang)
             .is_some_and(|std| std.contains(r.name.as_str()))
-        && let Some(protocols) = swift.std_conformances(&r.receiver_hint)
+        && let above = swift.std_superclasses(&r.receiver_hint)
+        && let Some(protocols) = swift
+            .std_conformances(&r.receiver_hint)
+            .or_else(|| (!above.is_empty()).then_some(&above[..]))
     {
         let declared = |owner: &str| {
             by_owner_method.get(&(lang.to_string(), owner.to_string(), r.name.clone()))
@@ -16133,6 +16170,11 @@ fn try_resolve_ref(
                         .is_none_or(|o| swift.closed(o, &r.name, bases));
                 *by_name = !found.settled;
                 return Some(ids);
+            }
+            if caller_qn
+                .is_some_and(|c| swift.names_only_members(caller_file, c, &r.name))
+            {
+                return None;
             }
         }
         // Kotlin: a member the calling class inherits, or an extension's

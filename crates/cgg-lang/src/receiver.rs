@@ -402,6 +402,68 @@ pub fn member_chain(written: &str) -> Option<String> {
     }
 }
 
+/// [`member_chain`] of a Swift expression, a trailing closure read as the
+/// arguments of the call it ends: `a.each { … }.next()` is `a.each().next()`.
+pub fn swift_member_chain(written: &str) -> Option<String> {
+    if !written.contains('{') {
+        return member_chain(written);
+    }
+    let mut out = String::new();
+    let mut rest = written;
+    while let Some(open) = rest.find(['{', '(']) {
+        out.push_str(&rest[..open]);
+        rest = &rest[open..];
+        if rest.starts_with('(') {
+            let end = closing_paren(rest)? + 1;
+            out.push_str("()");
+            rest = &rest[end..];
+        } else {
+            let end = closing_brace(rest)? + 1;
+            let last = out.trim_end().len();
+            out.truncate(last);
+            // `} completion: { … }` is one more argument.
+            if let Some(label) = out.rfind(')').filter(|_| out.ends_with(':')) {
+                out.truncate(label + 1);
+            } else if !out.ends_with(')') {
+                out.push_str("()");
+            }
+            rest = &rest[end..];
+        }
+    }
+    out.push_str(rest);
+    member_chain(&out)
+}
+
+/// The byte of the `}` closing the `{` that `s` starts with, strings and
+/// comments read over.
+fn closing_brace(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let (mut depth, mut i) = (0usize, 0);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i += 1;
+                while bytes.get(i).is_some_and(|b| *b != b'"') {
+                    i += 1 + usize::from(bytes[i] == b'\\');
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                i += s[i..].find('\n')?;
+            }
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 /// The byte of the `)` closing the `(` that `s` starts with, strings read
 /// over.
 fn closing_paren(s: &str) -> Option<usize> {

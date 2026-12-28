@@ -1159,6 +1159,12 @@ fn is_ambient_declaration(graph: &Graph, node: &CallableNode) -> bool {
     node.attributes
         .iter()
         .any(|a| a == cgg_core::AMBIENT_DECLARATION)
+        // A signature for the checker; the function below it runs.
+        || node.language == "python"
+            && node.attributes.iter().any(|a| {
+                let name = a.trim_start_matches('@');
+                name.rsplit('.').next() == Some("overload")
+            })
         || graph
             .files
             .get(&node.file)

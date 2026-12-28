@@ -507,8 +507,8 @@ class S2 { var w: Any
     );
 }
 
-/// The parser loses the type around an error, and its methods then read as
-/// functions of the file's own level: calls on a receiver still reach them.
+/// The parser loses the type around an error; the braces still say whose its
+/// methods are.
 #[test]
 fn a_method_whose_type_a_syntax_error_hides_is_still_reached() {
     let got = edges(&[
@@ -531,7 +531,10 @@ fn a_method_whose_type_a_syntax_error_hides_is_still_reached() {
         ),
         ("b.swift", "func use() { let s = make(); s.refresh() }\n"),
     ]);
-    let want = ["load -> refresh high", "use -> refresh medium"];
+    let want = [
+        "Store.load -> Store.refresh high",
+        "use -> Store.refresh medium",
+    ];
     assert_eq!(got.iter().map(String::as_str).collect::<Vec<_>>(), want);
 }
 

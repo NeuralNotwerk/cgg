@@ -38,6 +38,7 @@ pub mod lua;
 pub mod nix;
 pub mod objc;
 pub mod profile;
+pub mod py_types;
 pub mod ql;
 pub mod r_facts;
 pub mod rust_types;

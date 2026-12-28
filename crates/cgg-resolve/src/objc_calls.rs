@@ -19,6 +19,10 @@
 //! * a class from outside: only a category of a class from outside can add
 //!   the method, since no such class derives from one of the tree.
 //!
+//! Swift classes and methods marked `@objc` are among them
+//! ([`crate::swift_objc`]), and a Swift call through a value of an
+//! Objective-C class, or of the class, reaches the method it names.
+//!
 //! A receiver of unknown type keeps the by-name candidates that have the
 //! message's selector.
 
@@ -29,7 +33,9 @@ use cgg_core::graph::{CallEdge, Confidence, Graph, Uncertainty, Via};
 use cgg_core::ids::{CallableId, FileId, ResolverId};
 use cgg_core::objc::{ObjcExpr, ObjcMember, ObjcSend, ObjcType};
 use cgg_core::stdlib::{OBJC_ROOT_CLASSES, OBJC_SAME_TYPE_SELECTORS};
-use cgg_core::{FileFacts, OBJC_SELECTOR_RECEIVER};
+use cgg_core::{DefVariant, FileFacts, OBJC_SELECTOR_RECEIVER};
+
+use crate::swift_objc::{Bridge, Names, first_word, names};
 
 /// `(class method, selector)`.
 type Slot<'a> = (bool, &'a str);
@@ -62,6 +68,9 @@ struct Protocol<'a> {
     requires: HashMap<Slot<'a>, (Option<CallableId>, &'a ObjcType)>,
 }
 
+/// The slots of a class by the first word of the selector.
+type ByWord<'a> = HashMap<&'a str, HashMap<&'a str, Vec<Slot<'a>>>>;
+
 /// What a receiver is.
 #[derive(Clone, Debug)]
 enum Value<'a> {
@@ -93,6 +102,10 @@ struct Program<'a> {
     /// something in it.
     foreign: HashSet<&'a str>,
     paths: HashMap<FileId, Vec<String>>,
+    /// Classes Swift declares: some of what they answer is not known.
+    swift: HashSet<&'a str>,
+    /// Declarations of what Swift writes the body of.
+    bodiless: Vec<CallableId>,
 }
 
 /// The entries nearest `from` by directory.
@@ -146,7 +159,7 @@ fn is_init(selector: &str) -> bool {
 }
 
 impl<'a> Program<'a> {
-    fn build(graph: &Graph, facts: &'a [FileFacts]) -> Self {
+    fn build(graph: &Graph, facts: &'a [FileFacts], bridge: &'a Bridge) -> Self {
         let mut at: HashMap<(FileId, u32), CallableId> = HashMap::new();
         for c in graph.callables.values() {
             if c.language == "objc" {
@@ -162,7 +175,36 @@ impl<'a> Program<'a> {
             extensions: HashMap::new(),
             foreign: HashSet::new(),
             paths: HashMap::new(),
+            swift: HashSet::new(),
+            bodiless: Vec::new(),
         };
+        for (name, file, above) in &bridge.classes {
+            let c = p.classes.entry(name).or_default();
+            c.homes.push(*file);
+            c.seen_in.push(*file);
+            if let Some(above) = above {
+                c.supers.push((*file, above));
+                p.subclasses.entry(above).or_default().insert(name);
+            }
+            p.swift.insert(name);
+        }
+        p.foreign.extend(bridge.declared.iter().map(String::as_str));
+        // What Swift writes the body of, a header may only declare.
+        let mut in_swift: HashSet<(&str, Slot)> = HashSet::new();
+        for m in &bridge.methods {
+            let slot = (m.class_side, m.selector.as_str());
+            let c = p.classes.entry(&m.owner).or_default();
+            c.returns
+                .entry(slot)
+                .or_default()
+                .push((m.file, &m.returns));
+            c.methods.entry(slot).or_default().push((m.file, m.id));
+            in_swift.insert((&m.owner, slot));
+        }
+        for (file, m) in &bridge.members {
+            let c = p.classes.entry(&m.owner).or_default();
+            c.members.entry(&m.name).or_default().push((*file, m));
+        }
         for f in facts {
             if f.language == "swift" {
                 p.foreign
@@ -233,9 +275,24 @@ impl<'a> Program<'a> {
                     .or_default()
                     .push((f.file, m));
             }
+            let bodies: HashSet<u32> = match in_swift.is_empty() {
+                true => HashSet::new(),
+                false => f
+                    .definitions
+                    .iter()
+                    .filter(|d| d.has_body)
+                    .map(|d| d.start_byte)
+                    .collect(),
+            };
             for m in &o.methods {
-                let id = at.get(&(f.file, m.start_byte)).copied();
                 let slot = (m.class_side, m.selector.as_str());
+                let mut id = at.get(&(f.file, m.start_byte)).copied();
+                if !m.protocol
+                    && in_swift.contains(&(m.owner.as_str(), slot))
+                    && !bodies.contains(&m.start_byte)
+                {
+                    p.bodiless.extend(id.take());
+                }
                 if m.protocol {
                     let q = p.protocols.entry(&m.owner).or_default();
                     let e = q.requires.entry(slot).or_insert((id, &m.returns));
@@ -289,6 +346,7 @@ impl<'a> Program<'a> {
         let mut cur = class;
         let mut seen = HashSet::new();
         let mut skip = above;
+        let mut open = false;
         while seen.insert(cur) {
             let Some(c) = self.classes.get(cur) else {
                 break;
@@ -309,13 +367,64 @@ impl<'a> Program<'a> {
                 break;
             }
             skip = false;
+            open |= self.swift.contains(cur);
             match self.superclass(c, from) {
                 Some(s) => cur = s,
                 // An `@implementation` whose `@interface` is not in the tree.
                 None => return Found::Unknown,
             }
         }
-        self.outside(cur, slot)
+        match open {
+            true => Found::Unknown,
+            false => self.outside(cur, slot),
+        }
+    }
+
+    /// The methods of `class` a Swift call `name(labels)` names, its own
+    /// before its superclasses', and whether one selector is certain.
+    fn named(
+        &self,
+        class: &'a str,
+        class_side: bool,
+        name: &str,
+        labels: &[&str],
+        by_word: &mut ByWord<'a>,
+    ) -> Option<(Vec<CallableId>, bool)> {
+        let mut cur = class;
+        let mut seen = HashSet::new();
+        while seen.insert(cur) {
+            let c = self.classes.get(cur)?;
+            let starting = by_word.entry(cur).or_insert_with(|| {
+                let mut by: HashMap<&str, Vec<Slot>> = HashMap::new();
+                for slot in c.returns.keys() {
+                    let first = slot.1.split(':').next().unwrap_or("");
+                    by.entry(first_word(first)).or_default().push(*slot);
+                }
+                by
+            });
+            let mut found: Vec<(&str, Names)> = starting
+                .get(first_word(name))
+                .into_iter()
+                .flatten()
+                .filter(|(side, _)| *side == class_side)
+                .map(|(_, s)| (*s, names(s, name, labels)))
+                .filter(|(_, n)| *n != Names::No)
+                .collect();
+            if found.iter().any(|(_, n)| *n == Names::Whole) {
+                found.retain(|(_, n)| *n == Names::Whole);
+            }
+            if let [(selector, how)] = found.as_slice() {
+                // One without a body here is another program's.
+                let ids = c.methods.get(&(class_side, *selector))?;
+                let ids = ids.iter().map(|(_, id)| *id).collect();
+                return Some((ids, *how == Names::Whole));
+            }
+            if !found.is_empty() {
+                return None;
+            }
+            cur = c.supers.first()?.1;
+        }
+        None
     }
 
     /// Whether `from` sits beside a declaration of `c`, which several files
@@ -625,7 +734,10 @@ pub fn settle(
     {
         return Vec::new();
     }
-    let program = Program::build(graph, facts);
+    let bridge = Bridge::build(graph, facts);
+    let mut program = Program::build(graph, facts, &bridge);
+    let from_swift = swift_calls(&program, facts);
+    let bodiless = std::mem::take(&mut program.bodiless);
     // The whole selector of each method, by callable.
     let mut selector_of: HashMap<CallableId, Slot> = HashMap::new();
     let mut by_span: HashMap<(FileId, u32, u32), CallableId> = HashMap::new();
@@ -828,7 +940,209 @@ pub fn settle(
         }
     }
     graph.edges = edges;
+    for id in bodiless {
+        if let Some(c) = graph.callables.get_mut(&id) {
+            c.attributes.push(cgg_core::AMBIENT_DECLARATION.to_string());
+        }
+    }
+    add_swift_calls(graph, facts, from_swift);
     lost
+}
+
+/// A Swift call of a method of an Objective-C class.
+struct SwiftCall {
+    file: usize,
+    site_line: u32,
+    site_byte: u32,
+    dst: CallableId,
+    sure: bool,
+    /// A bare name: a member comes before a function of the name.
+    bare: bool,
+}
+
+/// The Swift calls whose receiver, or what they construct, is a class
+/// Objective-C declares, by the one selector they name on it.
+fn swift_calls<'a>(program: &Program<'a>, facts: &'a [FileFacts]) -> Vec<SwiftCall> {
+    let mut out = Vec::new();
+    let mut by_word = ByWord::new();
+    // The one type each stored property is declared with.
+    let mut fields: HashMap<(&str, &str), Option<&str>> = HashMap::new();
+    for t in facts
+        .iter()
+        .filter(|f| f.language == "swift")
+        .flat_map(|f| &f.field_types)
+    {
+        let ty = t.type_name.trim_end_matches(['?', '!']);
+        let had = fields.entry((&t.owner, &t.field)).or_insert(Some(ty));
+        if *had != Some(ty) {
+            *had = None;
+        }
+    }
+    for (fi, f) in facts.iter().enumerate() {
+        if f.language != "swift" {
+            continue;
+        }
+        let mut written: Option<HashSet<(u32, &str)>> = None;
+        let spans = crate::spans::SpanIndex::build(&f.definitions);
+        for r in f.references.iter().filter(|r| !r.value_ref) {
+            let hint = r.receiver_hint.trim_end_matches(['?', '!']);
+            // `self.kit.go()`, and `kit.go()` where no local may hide it.
+            let own = hint
+                .strip_prefix("self.")
+                .map(|h| h.trim_end_matches(['?', '!']));
+            let held = || {
+                let at = spans.enclosing(&f.definitions, r.site_byte)?;
+                let caller = &f.definitions[at];
+                let path = caller.qualified_name.strip_suffix(&caller.simple_name)?;
+                fields
+                    .get(&(path.strip_suffix('.')?, own.unwrap_or(hint)))?
+                    .as_ref()
+            };
+            let ours = |class: &str| {
+                let known = program.classes.get_key_value(class);
+                known.map(|(n, _)| *n).filter(|n| {
+                    program.classes[n].declared()
+                        && (!program.foreign.contains(n) || program.swift.contains(n))
+                })
+            };
+            let bare = hint.is_empty() && r.name.starts_with(char::is_lowercase);
+            let mut field = false;
+            let (class, of_class, name) = if bare || matches!(hint, "self" | "super") {
+                // An inherited method, of the instance or of the class.
+                let Some(caller) = spans.enclosing(&f.definitions, r.site_byte) else {
+                    continue;
+                };
+                let caller = &f.definitions[caller];
+                let mut path = caller.qualified_name.rsplit('.');
+                path.next();
+                let Some(class) = path.next().and_then(ours) else {
+                    continue;
+                };
+                let above = (hint == "super")
+                    .then(|| program.classes[class].supers.first().map(|s| s.1));
+                let Some(class) = above.unwrap_or(Some(class)) else {
+                    continue;
+                };
+                let of_class = caller.variant == DefVariant::StaticMethod;
+                (class, of_class, r.name.as_str())
+            } else if hint.is_empty() {
+                let Some(class) = ours(&r.name) else {
+                    continue;
+                };
+                (class, false, "init")
+            } else {
+                let Some(class) = ours(hint).or_else(|| {
+                    field = true;
+                    ours(held()?)
+                }) else {
+                    continue;
+                };
+                // `Foo.make()` is written on the class.
+                let of_class = !field && !r.typed_receiver && {
+                    let written = written.get_or_insert_with(|| {
+                        let w = f.written_receivers.iter();
+                        w.map(|(at, n, _)| (*at, n.as_str())).collect()
+                    });
+                    !written.contains(&(r.site_byte, r.name.as_str()))
+                };
+                (class, of_class, r.name.as_str())
+            };
+            let mut labels: Vec<&str> = r.arg_labels.iter().map(String::as_str).collect();
+            if labels.is_empty() {
+                labels.resize(r.arity.unwrap_or(0) as usize, "_");
+            }
+            if let Some((ids, sure)) =
+                program.named(class, of_class, name, &labels, &mut by_word)
+            {
+                let told = !r.weak_receiver_type && (!field || own.is_some());
+                let sure = sure && told && ids.len() == 1;
+                out.extend(ids.into_iter().map(|dst| SwiftCall {
+                    file: fi,
+                    site_line: r.site_line,
+                    site_byte: r.site_byte,
+                    dst,
+                    sure,
+                    bare,
+                }));
+            }
+        }
+    }
+    out
+}
+
+/// Adds the edges of `calls` whose site has none but to a function that a
+/// member hides.
+fn add_swift_calls(graph: &mut Graph, facts: &[FileFacts], calls: Vec<SwiftCall>) {
+    if calls.is_empty() {
+        return;
+    }
+    let sites: HashSet<(FileId, u32)> = calls
+        .iter()
+        .map(|c| (facts[c.file].file, c.site_byte))
+        .collect();
+    let mut bound: HashSet<(FileId, u32)> = HashSet::new();
+    let mut by_span: HashMap<(FileId, u32, u32), CallableId> = HashMap::new();
+    for c in graph.callables.values().filter(|c| c.language == "swift") {
+        by_span.insert((c.file, c.start_byte, c.end_byte), c.id);
+    }
+    let hiding: HashSet<(FileId, u32)> = calls
+        .iter()
+        .filter(|c| c.bare && c.sure)
+        .map(|c| (facts[c.file].file, c.site_byte))
+        .collect();
+    let callables = &graph.callables;
+    graph.edges.retain(|e| {
+        let Some(src) = callables.get(&e.src) else {
+            return true;
+        };
+        let at = (src.file, e.site_byte);
+        if !sites.contains(&at) {
+            return true;
+        }
+        let function = callables
+            .get(&e.dst)
+            .is_some_and(|d| d.language == "swift" && d.qualified_name == d.simple_name);
+        if function && hiding.contains(&at) {
+            return false;
+        }
+        bound.insert(at);
+        true
+    });
+    let resolver = ResolverId::new("objc-calls");
+    let mut spans: Option<(usize, crate::spans::SpanIndex)> = None;
+    for c in calls {
+        let f = &facts[c.file];
+        if bound.contains(&(f.file, c.site_byte)) {
+            continue;
+        }
+        if spans.as_ref().is_none_or(|(at, _)| *at != c.file) {
+            spans = Some((c.file, crate::spans::SpanIndex::build(&f.definitions)));
+        }
+        let within = spans
+            .as_ref()
+            .and_then(|(_, x)| x.enclosing(&f.definitions, c.site_byte))
+            .map(|d| &f.definitions[d])
+            .map(|d| (d.start_byte, d.end_byte))
+            .or_else(|| f.module_scope.as_ref().map(|m| (m.start_byte, m.end_byte)));
+        let Some(src) = within.and_then(|(s, e)| by_span.get(&(f.file, s, e))) else {
+            continue;
+        };
+        graph.edges.push(CallEdge {
+            src: *src,
+            dst: c.dst,
+            site_line: c.site_line,
+            site_byte: c.site_byte,
+            confidence: if c.sure {
+                Confidence::High
+            } else {
+                Confidence::Medium
+            },
+            via: Via::Direct,
+            resolver: resolver.clone(),
+            weight: 1,
+            uncertain: (!c.sure).then_some(Uncertainty::Candidates),
+        });
+    }
 }
 
 fn verdict<'a>(

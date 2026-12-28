@@ -269,8 +269,8 @@ pub(crate) struct ModuleIndex<'a> {
 /// may be spread over files that spell its qualified name differently.
 pub(crate) const SETTLED_BY_PLACE: &[&str] = &[
     "apex", "asyncapi", "fortran", "graphql", "groovy", "java", "julia", "lua", "nix",
-    "ocaml", "openapi", "proto", "ql", "r", "ruby", "scala", "smithy", "solidity",
-    "starlark",
+    "ocaml", "openapi", "proto", "python", "ql", "r", "ruby", "scala", "smithy",
+    "solidity", "starlark",
 ];
 
 fn indexed(lang: &str) -> bool {

@@ -3968,9 +3968,11 @@ fn name_fanout_follows_a_field_the_class_declares() {
         name_fanout_findings(body, false),
         vec!["annotated", "constructed"]
     );
-    // cgg itself types a field built by a construction; the annotated
-    // parameter is the fan-out's evidence alone.
-    assert_eq!(name_fanout_findings(body, true), vec!["constructed"]);
+    // cgg itself types both fields.
+    assert_eq!(
+        name_fanout_findings(body, true),
+        vec!["annotated", "constructed"]
+    );
 }
 
 #[test]

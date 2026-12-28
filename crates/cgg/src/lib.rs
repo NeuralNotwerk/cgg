@@ -962,6 +962,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         let cs = cgg_lang::cs_values::collect(&out.tree, &bytes);
                         f.csharp = Some(Box::new(cs));
                     }
+                    if f.language == "python" && not_minified {
+                        let py = cgg_lang::py_values::collect(&out.tree, &bytes);
+                        f.py_values = Some(Box::new(py));
+                    }
                     // Go: what each local holds, and the types written out.
                     if f.language == "go" {
                         let (go, copies) = cgg_lang::go_values::collect(
@@ -1771,6 +1775,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 opts.fanout_cap as usize,
             );
         });
+    }
+    {
+        let _s = cgg_core::profile::span("resolve::py-values");
+        cgg_resolve::py_values::settle(&mut all_facts, opts.fanout_cap as usize);
     }
     cgg_resolve::kotlin_operators::withdraw(&mut all_facts);
     // The names a call can be "known" by — defined somewhere in the tree,
