@@ -1521,6 +1521,12 @@ impl SuperChains {
                     if b.is_empty() {
                         continue;
                     }
+                    // What a mixin adds to the class it is handed is unread.
+                    let mixed = b.strip_prefix(cgg_lang::plugins::MIXED_BASE);
+                    if mixed.is_some() && !slot.contains(&None) {
+                        slot.push(None);
+                    }
+                    let b = mixed.unwrap_or(b);
                     let read = if b.contains('(') {
                         None
                     } else if links.is_some_and(|l| l.is_outside(f.file, b)) {
@@ -2609,7 +2615,10 @@ pub fn resolve(
             let bases: Vec<&str> = v
                 .detail
                 .lines()
-                .map(str::trim)
+                .map(|b| {
+                    let b = b.trim();
+                    b.strip_prefix(cgg_lang::plugins::MIXED_BASE).unwrap_or(b)
+                })
                 .filter(|b| !b.is_empty() && !b.contains('('))
                 .collect();
             if bases.is_empty() {
@@ -3198,6 +3207,7 @@ pub fn resolve(
     // form, which the determinism test in crates/cgg/tests pins.
     let cs_file_scoped = CsFileScopedTypes::build(facts);
     let cs_types = crate::cs_types::CsTypes::build(facts);
+    let js_mixins = crate::js_mixins::Mixins::build(graph, facts);
     // Import → file, for calls written through a workspace module
     // (FINDINGS A4/A5; see `modules`).
     let modix = crate::modules::ModuleIndex::build(graph, facts, &vocab);
@@ -5354,6 +5364,47 @@ pub fn resolve(
                     }
                     None => resolved,
                 };
+                // What a mixin of the class or of a base adds to it.
+                let resolved = if !js_mixins.is_empty()
+                    && !module_certain
+                    && matches!(lang.as_str(), "javascript" | "typescript")
+                    && (r.receiver_hint == "this"
+                        || r.typed_receiver && !r.receiver_hint.contains('.')
+                        || cgg_core::looks_like_type_name(&r.receiver_hint))
+                    && let Some(named) = by_simple.get(&(lang.clone(), r.name.clone()))
+                    && let Some(class) = match r.receiver_hint.as_str() {
+                        "this" => caller_qn.and_then(owner_from_qn),
+                        ty => Some(ty),
+                    } {
+                    let classes = with_ancestors(
+                        &lang,
+                        vec![class.rsplit('.').next().unwrap_or(class).to_string()],
+                        &bases_by_owner,
+                    );
+                    let mut found = js_mixins.members(graph, classes.iter(), named);
+                    if found.is_empty() || found.len() > fanout_cap {
+                        resolved
+                    } else {
+                        (external, refused_module, fanout_rec) = (None, None, None);
+                        (no_ctor, by_name, instance_guess) = (false, false, false);
+                        capped = 0;
+                        // Beside what the named bases declare.
+                        for c in resolved.into_iter().flatten() {
+                            let owner = graph
+                                .callables
+                                .get(&c)
+                                .and_then(|n| owner_from_qn(&n.qualified_name));
+                            if owner.is_some_and(|o| classes.contains(o))
+                                && !found.contains(&c)
+                            {
+                                found.push(c);
+                            }
+                        }
+                        Some(found)
+                    }
+                } else {
+                    resolved
+                };
                 // A TypeScript namespace member, settled by scope
                 // (`ts_namespaces::settle`): the definitions it names, or
                 // none, whatever the lookup by name above found.
@@ -7070,6 +7121,7 @@ pub fn resolve(
             &derived_by_any_base,
             &phpix,
             &libix,
+            (base_links.as_ref(), &cs_types),
         );
         let mut doubted: std::collections::HashSet<(CallableId, CallableId, u32)> =
             doubts.iter().map(|d| d.key).collect();
@@ -7418,6 +7470,31 @@ fn dispatched_member(
     }
 }
 
+/// How the class declaring `of` stands to the one declaring `to`, by the
+/// scopes that wrote each base; `None` where either's class is not known.
+fn class_kinship(
+    links: &BaseLinks,
+    cs: &crate::cs_types::CsTypes<'_>,
+    of: &cgg_core::graph::CallableNode,
+    to: &cgg_core::graph::CallableNode,
+) -> Option<Kinship> {
+    let lang = of.language.as_str();
+    if !crate::class_scope::links_bases(lang) {
+        return None;
+    }
+    let key = |n: &cgg_core::graph::CallableNode| links.def_key(n.file, n.start_byte);
+    let (of, to) = (key(of)?, key(to)?);
+    Some(if lang != "csharp" {
+        links.kinship(lang, of, to)
+    } else if of == to || cs.ancestors(of).contains(&to) {
+        Kinship::Ancestor
+    } else if cs.bases_open(of) {
+        Kinship::Perhaps
+    } else {
+        Kinship::Unrelated
+    })
+}
+
 /// The `high` direct edges among `edges` at a `self`/`this` call site
 /// ([`crate::intra_file::self_receiver_reaches_bases`]), or at a bare
 /// call to a member of the calling class in
@@ -7434,6 +7511,7 @@ fn self_call_doubts<'e>(
     derived_by_base: &HashMap<(String, String), Vec<String>>,
     phpix: &crate::libscope::PhpIndex,
     libix: &crate::libscope::LibIndex<'_>,
+    (links, cs): (Option<&BaseLinks>, &crate::cs_types::CsTypes<'_>),
 ) -> Vec<SelfCallDoubt> {
     // `true` for a bare site, whose callee must be a member the calling
     // class declares or inherits.
@@ -7534,6 +7612,16 @@ fn self_call_doubts<'e>(
         )
         .into_iter()
         .filter(|c| *c != e.dst)
+        // Not one of a class whose base is another class of the name.
+        .filter(|c| {
+            links.is_none_or(|links| {
+                graph
+                    .callables
+                    .get(c)
+                    .and_then(|n| class_kinship(links, cs, n, src))
+                    != Some(Kinship::Unrelated)
+            })
+        })
         .filter(|c| {
             lang != "php"
                 || graph
@@ -7566,6 +7654,13 @@ fn self_call_doubts<'e>(
             && match lang {
                 "php" => false,
                 "scala" => !libix.scala_one_inherited(src.file, e.site_byte, name),
+                // A mixin may declare what the class it is handed does.
+                "javascript" | "typescript"
+                    if links.and_then(|l| class_kinship(l, cs, src, dst))
+                        == Some(Kinship::Perhaps) =>
+                {
+                    true
+                }
                 _ => !one_declaring_ancestor(
                     lang,
                     own,

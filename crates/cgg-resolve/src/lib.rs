@@ -46,6 +46,7 @@ pub mod idl_names;
 pub mod intra_file;
 mod js_capitals;
 pub mod js_objects;
+mod js_mixins;
 pub mod julia_modules;
 pub mod jvm_calls;
 pub mod kotlin_operators;

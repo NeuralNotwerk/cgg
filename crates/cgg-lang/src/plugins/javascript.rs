@@ -652,6 +652,61 @@ impl<'a> JsWalker<'a> {
         }
     }
 
+    /// The mixins the class's `extends` calls ([`super::MIXIN_CALL`]) and the
+    /// classes they are handed ([`super::MIXED_BASE`]), nested calls and
+    /// `mix(Base).with(M)` included.
+    fn mixed_bases(&self, class: Node) -> Vec<String> {
+        let mut c = class.walk();
+        let Some(heritage) = class
+            .named_children(&mut c)
+            .find(|n| n.kind() == "class_heritage")
+        else {
+            return Vec::new();
+        };
+        let mut hc = heritage.walk();
+        let written = heritage.named_children(&mut hc).next();
+        // TypeScript wraps the base in an `extends_clause`.
+        let base = written.and_then(|b| b.child_by_field_name("value").or(Some(b)));
+        let mut calls: Vec<Node> =
+            base.filter(|b| b.kind() == "call_expression").into_iter().collect();
+        let mut out = Vec::new();
+        while let Some(call) = calls.pop() {
+            if let Some(f) = call.child_by_field_name("function") {
+                let name = f.child_by_field_name("property").unwrap_or(f);
+                if matches!(name.kind(), "identifier" | "property_identifier") {
+                    out.push(format!("{}{}", super::MIXIN_CALL, self.text(name)));
+                }
+            }
+            let callee = call.child_by_field_name("function").map(|f| {
+                f.child_by_field_name("object")
+                    .filter(|_| f.kind() == "member_expression")
+                    .unwrap_or(f)
+            });
+            let args = call.child_by_field_name("arguments");
+            let mut ac = call.walk();
+            let handed: Vec<Node> = args
+                .into_iter()
+                .flat_map(|a| a.named_children(&mut ac).collect::<Vec<_>>())
+                .collect();
+            calls.extend(
+                callee
+                    .into_iter()
+                    .chain(handed.iter().copied())
+                    .filter(|n| n.kind() == "call_expression"),
+            );
+            for a in handed {
+                let name = self.text(a);
+                let last = name.rsplit('.').next().unwrap_or(name);
+                if matches!(a.kind(), "identifier" | "member_expression")
+                    && cgg_core::looks_like_type_name(last)
+                {
+                    out.push(format!("{}{name}", super::MIXED_BASE));
+                }
+            }
+        }
+        out
+    }
+
     /// TypeScript: the class's typed fields (`private repo: Repo;`,
     /// `cache = new Cache()`) and constructor parameter properties
     /// (`constructor(private readonly repo: Repo)`), and Angular
@@ -917,7 +972,8 @@ impl<'a> JsWalker<'a> {
                 self.bases.push(super::attrs::base_types(node, self.source));
                 if !name.is_empty() {
                     self.record_open_base(node, &name);
-                    let bases = self.bases.last().cloned().unwrap_or_default();
+                    let mut bases = self.bases.last().cloned().unwrap_or_default();
+                    bases.extend(self.mixed_bases(node));
                     super::record_class_bases(self.facts, node, &name, &bases);
                     self.scope.push(name);
                     let first_def = self.facts.definitions.len();

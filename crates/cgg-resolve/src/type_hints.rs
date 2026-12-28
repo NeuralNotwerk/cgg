@@ -1514,6 +1514,7 @@ pub fn class_base_index(all_facts: &[FileFacts]) -> ClassBases {
             }
             let class = v.name.rsplit(['.', ':']).next().unwrap_or(&v.name);
             for b in v.detail.lines() {
+                let b = b.trim_start_matches(cgg_lang::plugins::MIXED_BASE);
                 out.add(lang, class, b);
             }
         }

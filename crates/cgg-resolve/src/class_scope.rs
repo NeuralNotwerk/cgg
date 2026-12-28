@@ -1351,6 +1351,8 @@ enum Base {
     Open(Vec<String>),
 }
 
+use cgg_lang::plugins::MIXED_BASE as MIXED;
+
 /// The declared classes' bases, each with whether its scope settles it.
 /// Unlike [`QualifiedHierarchy::ancestors`], a base the inheritance pass
 /// ignores (`Protocol`, `Enum`) is kept: the tree may declare one.
@@ -2063,7 +2065,9 @@ impl Read {
                             .detail
                             .lines()
                             .map(str::trim)
-                            .filter(|b| !b.is_empty() && !b.contains('('))
+                            .filter(|b| {
+                                !b.is_empty() && !b.trim_start_matches(MIXED).contains('(')
+                            })
                             .map(str::to_string)
                             .collect(),
                     });
@@ -2202,6 +2206,7 @@ impl Read {
                     .entry(r.key.clone())
                     .or_default();
                 for w in &r.written {
+                    let w = w.trim_start_matches(MIXED);
                     slot.extend(ctx.resolve(names, &r.key, &r.namespace, w, true));
                 }
             }
@@ -2280,11 +2285,14 @@ impl Read {
             };
             for r in &raws {
                 for w in &r.written {
+                    let base = w.trim_start_matches(MIXED);
                     let Some((keys, settled)) =
-                        place(r.file, &r.key, &r.namespace, w, true)
+                        place(r.file, &r.key, &r.namespace, base, true)
                     else {
                         continue;
                     };
+                    // The mixin may declare what the class it is handed does.
+                    let settled = settled && base.len() == w.len();
                     let slot = links
                         .entry(r.language.clone())
                         .or_default()
