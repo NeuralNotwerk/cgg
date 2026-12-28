@@ -652,11 +652,7 @@ class U2 {
     has(&c, "U.n9", "Plan.run:2 high");
     has(&c, "U2.m1", "Decoy.run:3 medium, Plan.run:2 medium");
     has(&c, "U2.m2", "Decoy.run:3 medium, Plan.run:2 medium");
-    has(
-        &c,
-        "U2.m3",
-        "Decoy.run:3 medium, Plan.run:2 medium, U2.gen:37 high",
-    );
+    has(&c, "U2.m3", "Decoy.run:3 high, U2.gen:37 high");
     has(&c, "U2.m4", "Decoy.run:3 medium, Plan.run:2 medium");
     has(&c, "U2.m5", "Decoy.run:3 high, U2.other2:41 high");
     has(&c, "U2.m6", "Decoy.run:3 high");

@@ -789,8 +789,9 @@ pub fn settle_value_chains(
     aliases: &HashMap<String, String>,
     chains: Vec<ValueChains>,
 ) {
-    let mut typed: Vec<(usize, Vec<(usize, String)>, HashMap<usize, String>)> =
-        Vec::new();
+    /// The calls of a file with their chains, and what Scala ones wrote.
+    type Typed = (usize, Vec<(usize, String)>, HashMap<usize, String>);
+    let mut typed: Vec<Typed> = Vec::new();
     for (i, (f, chains)) in facts.iter_mut().zip(chains).enumerate() {
         if chains.calls.is_empty() {
             continue;

@@ -14672,15 +14672,15 @@ fn try_resolve_ref(
     // never fanned out by name), so it is not looked up at all.
     if r.paren_less {
         let rh = r.receiver_hint.trim();
+        // Scala: a type by its full path (`a.b.Lit`).
+        let by_path = lang == "scala"
+            && r.retyped_receiver
+            && crate::member_types::last_segment(rh).starts_with(char::is_uppercase);
         if !rh.is_empty()
             && !matches!(rh, "this" | "super" | "self")
             && !rh.starts_with(char::is_uppercase)
             && !r.typed_receiver
-            // Scala: a type by its full path (`a.b.Lit`).
-            && !(lang == "scala"
-                && r.retyped_receiver
-                && crate::member_types::last_segment(rh)
-                    .starts_with(char::is_uppercase))
+            && !by_path
         {
             return None;
         }
