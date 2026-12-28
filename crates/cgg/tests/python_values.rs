@@ -388,3 +388,29 @@ fn a_class_held_as_a_value_may_be_a_derived_one() {
     );
     only(&es, "b.named", &["a.Base.tools high"]);
 }
+
+/// A class made over a parameter (`class Q(base)`) may have all a `Protocol`
+/// asks for: it stays among those that answer.
+#[test]
+fn a_class_over_a_parameter_may_implement_a_protocol() {
+    let es = edges(&[
+        (
+            "a.py",
+            "from typing import Protocol\nclass Queue(Protocol):\n\
+             \x20   def put_one(self): ...\n    def close_it(self): ...\n\
+             def make(base):\n    class Made(base):\n\
+             \x20       def put_one(self): pass\n    return Made\n\
+             class Whole:\n    def put_one(self): pass\n    def close_it(self): pass\n\
+             class Part:\n    def put_one(self): pass\n",
+        ),
+        (
+            "b.py",
+            "from a import Queue\ndef t(qs: dict[str, Queue]):\n    qs['a'].put_one()\n",
+        ),
+    ]);
+    only(
+        &es,
+        "b.t",
+        &["a.Whole.put_one medium", "a.make.Made.put_one medium"],
+    );
+}

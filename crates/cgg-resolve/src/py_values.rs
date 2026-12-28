@@ -808,7 +808,11 @@ impl<'w, 'a> Eval<'w, 'a> {
         let answers = |c: &Class| {
             let line = world.lines.get(c).map_or(&[][..], |l| l);
             line.contains(&Base::Class(of))
-                || shape && wanted.keys().all(|n| has(line, n))
+                // What a base that is not known (a parameter) has is not
+                // known to be missing.
+                || shape
+                    && (line.contains(&Base::Unknown)
+                        || wanted.keys().all(|n| has(line, n)))
         };
         let mut functions = found.iter().filter_map(|f| world.function(owner.0, *f));
         let runs = !functions.all(declared);
