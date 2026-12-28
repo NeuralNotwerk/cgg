@@ -8,6 +8,212 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.23.3] - 2026-12-28
+
+Bug fixes for Python, TypeScript, Swift, Objective-C, Dart, Groovy and Scala.
+Calls are linked by declared types in more places: elements of collections,
+`isinstance` and `is` checks, `with` and `await`, patterns and type aliases. A
+value of a type from outside the tree no longer reaches a function of the tree
+only because the names match. `--dead-code` reports overrides of a library's
+methods as `low`, in every language that marks them. **Default graphs change in
+these languages** (see Compatibility).
+
+### Added
+
+- **Dart: unnamed constructors without a body, primary constructors,
+  top-level getters and setters, and `external` functions are callables.**
+  `Foo(1)` on `class Foo { Foo(this.a); }` or `class Foo(int a)` now has an
+  edge to `Foo::Foo`. A class that writes no constructor still has none, and
+  `Foo()` on it stays unlinked (`class-without-explicit-init`).
+
+### Changed
+
+- **`--dead-code`: a member marked as an override of a library's member is
+  `low`, and what it calls is no longer reported.** For Java, Kotlin, Scala,
+  Groovy, C#, Swift, Dart, TypeScript and PHP (`#[\Override]`): where a class's
+  bases lead outside the tree and no class of the tree above it declares the
+  member, the marker shows that the outside type does. The finding says
+  `overrides-outside-member:<base>`. It is kept, not withheld, because
+  nothing shows that the class itself is used. A marked override of a member
+  the tree declares is judged as before.
+- **`--why-live` names the override or held method a proof starts at** instead
+  of `<unknown root>`.
+- **Dart enum and extension type members carry their type's name**
+  (`Color::start`, before `start`), so a call by name no longer reaches one
+  from an unrelated receiver.
+- **The methods of a JS/TS class expression carry the name of the variable that
+  holds it**: `const C = class { go() {} }` gives `C.go`. With
+  `const D = class Named { … }` they stay `Named.…`.
+
+### Fixed
+
+- **The members of an anonymous body are reached through its type** under
+  `--dead-code` and `--dynamic-dispatch`: Kotlin object expressions and enum
+  constants with a body, Groovy and Scala `new T { … }` (also Scala's
+  `new A(x) with T { … }`), PHP `new class`, TypeScript class expressions, and
+  TypeScript object literals written where a type is declared (a typed
+  variable or field, an element of a `Job[]`, `as`/`satisfies`, a returned
+  value). A literal passed straight to a call is still not read.
+- **An override between Java, Kotlin, Scala and Groovy is reached from the
+  member it overrides** under `--dead-code` and `--dynamic-dispatch`, where it
+  is marked as an override: a call through a Java interface reaches the
+  Kotlin class that implements it.
+- **`--dead-code`: Dart's `operator ==` is no finding**, as `hashCode` was
+  none already.
+- **`--dead-code` reads a base through its import alias**: a PHP
+  `use Db\Grammar as BaseGrammar` names the tree's `Grammar`, not a type
+  outside it.
+- **Python: what a typed collection, a `with` or an `await` hands out has its
+  type.** `for x in xs: x.run()`, `xs[0].run()` and `[x.run() for x in xs]`
+  with `xs: list[A]`, `d["k"].run()` and `d.values()` with `d: dict[str, A]`,
+  `enumerate`, `zip`, `sorted`, `next` and `max` over them,
+  `with open_store() as s` (`__enter__` and `@contextmanager`),
+  `x = await repo.find()`, dataclass fields, and results of functions with a
+  declared return type now bind the method of that class. These calls had no
+  edge, or a guess by name.
+- **Python and Swift: a value of a type from outside the tree no longer binds a
+  method of the tree by name.** With `from ext import Node`,
+  `n.parent().zorp()` on `n: Node` reached any `zorp` of the tree. It gets no
+  edge now. A call that may still reach the tree is left as it was in 0.23.2: a
+  class of the tree derives from an outside type (in Swift, also extends one)
+  and has the method, or an argument may hand in an object of the tree. So is
+  a Python value without a known type.
+- **Python: `isinstance` tells the class.** After `if isinstance(x, A):`,
+  `x.run()` reaches `A.run`; also in `isinstance(x, A) and x.run()`, in a
+  conditional expression or a comprehension, after an `assert`, and after
+  `if not isinstance(x, A): return`, until `x` is assigned. With `x: B` and a
+  check for a class derived from `B`, the call went to `B.run`. A tuple of
+  classes gives each of them at `medium`.
+- **Python: a call matched by name reaches the declared class and the classes
+  derived from it that override the method**, not every method of the name.
+  Where the declared class only declares it (`Protocol`, `@abstractmethod`),
+  the call reaches the implementations. With more of them than `--fanout-cap`
+  it reaches the declared method only, and a `Protocol`'s stays unresolved, as
+  before.
+- **Swift and Objective-C classes of one tree call each other.** Objective-C
+  messages reach Swift methods marked `@objc` (or in an `@objcMembers` class)
+  by the selector the compiler gives them, and Swift calls reach the methods of
+  Objective-C classes, initializers and inherited methods included. A message
+  to a method a category only declares and Swift implements reaches the Swift
+  body. Names Swift
+  shortens by an argument's type (`move(to:)` for `moveToPoint:`) are `medium`;
+  `NS_SWIFT_NAME` is not read.
+- **Swift: a type with an extension in another file is one type.** Calls on
+  such a type were `medium`, as if two types had its name; they are `high`.
+- **Swift: raw identifiers with spaces are functions**
+  (``@Test func `adds two numbers`()``). They and the calls in them were
+  missing.
+- **Swift: methods after a syntax error keep their type.** The file's braces
+  now say which type a method belongs to when the parser gives up on it.
+- **Swift: calls on a literal (`"x".e1()`, `3.e2()`) reach the extension of its
+  type**, and a UIKit, AppKit or Foundation class reaches the extensions of its
+  superclasses, at `medium`.
+- **Swift: a member chain is read through trailing closures**
+  (`a.with { … }.run()`).
+- **Swift: a bare call in a function outside every type no longer binds a
+  method**, of its file or another. In a file with a syntax error it still can,
+  since a method may read as a function there.
+- **`--dead-code` no longer reports Python `@overload` signatures.**
+- **TypeScript: what a typed collection hands out has its type.** With
+  `xs: A[]` and `m: Map<string, A>`, `xs[0].run()`, `m.get('k')!.run()`,
+  `for (const x of xs)`, the lambda parameters of `forEach`, `map`, `filter`
+  and `find`, `(await p)[0]` with `p: Promise<A[]>`, tuples, `Record`,
+  `Set`, `ReadonlyArray` and `as const` arrays bind the method of `A` at
+  `high`. They fanned out to every `run` at `medium`. The same holds for
+  call results, fields read through several members, and members of a generic
+  class (`Repo<A>`). A class of the tree or an import named `Map` or `Set`
+  is read as what it is. Unions, base class type arguments
+  (`extends Repo<A>`) and JavaScript files are read as before.
+- **TypeScript: a type parameter stands for its bound** inside the class or
+  function that declares it (`class H<T extends A>`, `this.t.run()`).
+- **TypeScript: a method called on a built-in value** (`map.values().next()`)
+  no longer reaches a class of the tree by name, unless a class of the tree
+  extends or implements a built-in type or the tree adds the method to one.
+- **JS/TS: `this.b()` in a static method reaches the static `b` only**, and
+  `C.b()` likewise, where the class also has an instance `b`.
+- **JS/TS: `new C().go()` reaches a method of `const C = class { … }`.**
+- **Dart: a bare call to a member that a mixin brings** binds that member at
+  `high`, in the order the language looks members up (the last mixin first,
+  then the superclass).
+- **Dart: `is` checks are read.** `if (x is Foo) x.go()` and
+  `if (x is! Foo) return; x.go()` bind `Foo`'s `go`, until `x` is assigned.
+- **Dart: awaited values and `super` fields have their type**:
+  `(await Store.open()).put()`, `(await s).put()` with a parameter or field
+  `Future<Store> s`, and `super.store.put()`.
+- **Dart: a call on a type from outside the tree** (`Stopwatch()..start()`) no
+  longer reaches an enum, extension or extension type member of the name that
+  belongs to another type.
+- **Dart: `Color c = .parse()`** (dot shorthand with the type written beside
+  it) has its edge. As an argument it still has none.
+- **Groovy: calls are settled by declared types, as Java's are.** Chains
+  (`x.next.next.run()`, `Svc.of().run()`), elements (`x.all[0]`,
+  `x.all.each { it.run() }`, `for (g in gears)`, `m.each { k, v -> v.run() }`),
+  properties read through their getters, overloads told apart by their
+  arguments, and `x.with { run() }` over a typed `x` now bind the declared
+  method at `high`, where they had every method of the name at `medium`, or no
+  edge. Groovy and Java classes of one tree are read together. A value with no
+  known type is read as before.
+- **Groovy: the calls in a field's value have a caller.** `Dep d = Dep.make()`
+  and `def cl = { d.go() }` in a class body are calls of the class's
+  `<instance-init>`, a `static` field's of its `<clinit>`.
+- **Groovy: `def h = x.&run; h()` reaches `run`.**
+- **Groovy: a `def` or `var` local that is assigned again has the type of the
+  value it holds where it is read.** `def x = new A(); x = new B(); x.run()`
+  reached `A.run` at `high`; it reaches `B.run` now. A value given in an `if`,
+  a loop, a `try` or a closure leaves both, and the call reaches the method of
+  each at `medium`. `x = null` and a value of the same type change nothing.
+- **Groovy: `x.f(*args)` reaches every `f` of `x`'s class at `medium`** where
+  several have the name, not those of other classes.
+- **Groovy: `import static b.B.*` no longer brings `B`'s instance methods**
+  into scope; a bare `inst()` bound one at `high`.
+- **Groovy: a bare call no longer binds a method of a class nested in the
+  calling one**, unless it is inside a closure, where it stays `medium`.
+- **Scala: the variables of a pattern have types.** `case Cast(c, _)`,
+  `case (a, b)`, `case Some(p)`, `case h :: t`, `case (k, v)`, the same
+  patterns after `val`, and `for (p <- plans)` take the type the case class,
+  the tuple or the collection declares.
+- **Scala: `type` aliases are followed** (`type Frame = Dataset[Row]`): in the
+  class or object that declares one, its package, and where it is imported.
+- **Scala: a local copied from a chain** (`val log = a.store.log`) is typed as
+  the chain is.
+- **Scala: a value of a class whose name several classes share reaches the one
+  the file's imports and packages choose**, not each of them.
+- **Groovy and Scala: a value of a type from outside the tree no longer binds
+  a method of the tree by name.** `n.parent().zorp()` with `n` an imported
+  `Node` reached any `zorp` of the tree. It gets no edge now, unless a
+  category, mixin, extension or implicit class may supply the method, a class
+  of the tree derives from the outside type, or the library may hand back an
+  object of the program.
+
+### Performance
+
+PERFORMANCE_TBD
+
+### Compatibility
+
+- The default graph is the same on the 27 repositories compared.
+  `--dynamic-dispatch` adds the edges named above, all `low`.
+- The dead-code report has a new evidence kind, `overrides-outside-member`,
+  with a `base` field. These members carried `implements-external-contract` at
+  `medium`; they now carry the new kind, at `low`, in its place.
+- The default graph changes for Python and Swift, and for Objective-C in trees
+  that also hold Swift. In the 14 Python and 18 Swift or Objective-C
+  repositories compared, every call that had a `high` edge still has an edge.
+  57 of them went from `high` to `medium`: 53 are Objective-C messages to
+  `self` that a Swift subclass overrides, which now show the overrides too.
+- Some Swift functions have new names: a method after a syntax error is
+  `Store.load`, where it was `load`.
+- The default graph of Dart trees grows: more nodes, and edges for most
+  constructions. Renamed members change their node ids.
+- `--dead-code` on Dart reports constructors that nothing reachable builds, and
+  far fewer methods, since typed receivers now reach them.
+- TypeScript graphs often have fewer edges: one `high` edge replaces several
+  `medium` guesses.
+- The default graph changes for Groovy and Scala, and in Java trees with
+  Groovy sources. Groovy gains `<instance-init>` and `<clinit>` nodes.
+- `--dead-code` lists some new members in these languages, mostly overloads
+  that only a guess by name kept alive.
+
 ## [0.23.2] - 2026-12-28
 
 Bug fixes for JavaScript, TypeScript, Java, Go and C#. Calls are linked by the
