@@ -445,7 +445,11 @@ pub fn inheritance_fanout_named(
         if !INHERITANCE_LANGS.contains(&f.language.as_str()) {
             continue;
         }
-        for d in f.definitions.iter().filter(|d| !d.is_nested_fn()) {
+        // An anonymous class body's method is keyed by the class around it, and
+        // nothing extends an anonymous class, so it is no parent.
+        for d in f.definitions.iter().filter(|d| {
+            !d.is_nested_fn() && !hierarchy.in_anonymous_class(f.file, d.start_byte)
+        }) {
             let (Some(&id), Some(key)) = (
                 by_span.get(&(f.file, d.start_byte)),
                 hierarchy.def_key(f.file, d.start_byte),
@@ -1335,6 +1339,31 @@ mod tests {
         f.definitions
             .push(java_def("run", "p.Runner.run", 40, &["Task"], "void run()"));
         assert_eq!(edge_pairs(&inheritance_fanout(&g, &[f])), vec![(0, 1)]);
+    }
+
+    #[test]
+    fn java_anonymous_body_may_extend_the_class_it_stands_in() {
+        // `interface F { F X = new F() {…}; F Y = new F() {…}; int check(); }`
+        let mut g = Graph::new();
+        g.add_callable(java_node(0, "p.F.check", 90, "int check()"));
+        g.add_callable(java_node(1, "p.F.check", 20, "int check()"));
+        g.add_callable(java_node(2, "p.F.check", 50, "int check()"));
+        let mut f = java_file(0, "p", "p/F.java");
+        java_class(&mut f, "p.F", &[]);
+        for (start, bases) in [(20, &["F"][..]), (50, &["F"]), (90, &[])] {
+            f.definitions.push(java_def(
+                "check",
+                "p.F.check",
+                start,
+                bases,
+                "int check()",
+            ));
+        }
+        // From the declaration to both bodies, never between the bodies.
+        assert_eq!(
+            edge_pairs(&inheritance_fanout(&g, &[f])),
+            vec![(0, 1), (0, 2)]
+        );
     }
 
     #[test]
