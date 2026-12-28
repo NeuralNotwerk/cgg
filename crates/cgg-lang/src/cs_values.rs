@@ -28,16 +28,17 @@ pub fn collect(tree: &Tree, src: &[u8]) -> CsFacts {
         locals: HashMap::new(),
         undo: Vec::new(),
         conditions: Vec::new(),
+        names: Vec::new(),
     };
     w.visit(tree.root_node());
     w.out.sites.sort_by_key(|s| s.site_byte);
     w.out.generic_calls.sort_unstable();
-    keep_used(&mut w.out);
+    keep_used(&mut w.out, &w.names, src);
     w.out
 }
 
 /// Drops the values no site is read off.
-fn keep_used(out: &mut CsFacts) {
+fn keep_used(out: &mut CsFacts, names: &[(u32, std::ops::Range<usize>)], src: &[u8]) {
     let mut used = vec![false; out.values.len()];
     for s in &out.sites {
         used[s.on as usize] = true;
@@ -50,6 +51,11 @@ fn keep_used(out: &mut CsFacts) {
                 }
             });
         }
+    }
+    for (i, at) in names.iter().filter(|(i, _)| used[*i as usize]) {
+        let text = std::str::from_utf8(&src[at.clone()]).unwrap_or("");
+        out.values[*i as usize].1 =
+            CsValue::Name(text.split_whitespace().collect::<String>());
     }
     let mut at = vec![CS_NONE; used.len()];
     let mut n = 0;
@@ -128,9 +134,15 @@ struct Walker<'a> {
     undo: Vec<(&'a str, Option<u32>)>,
     /// The values the `?.`s around the node are read off.
     conditions: Vec<u32>,
+    /// Where each [`CsValue::Name`] is written, whose text is read once it
+    /// is known to be used.
+    names: Vec<(u32, std::ops::Range<usize>)>,
 }
 
 fn named<'a>(n: Node<'a>) -> Vec<Node<'a>> {
+    if n.named_child_count() == 0 {
+        return Vec::new();
+    }
     let mut c = n.walk();
     n.named_children(&mut c)
         .filter(|n| n.kind() != "comment")
@@ -617,6 +629,11 @@ impl<'a> Walker<'a> {
 
     fn visit(&mut self, n: Node<'a>) -> u32 {
         match n.kind() {
+            "identifier"
+            | "member_access_expression"
+            | "invocation_expression"
+            | "string_literal"
+            | "integer_literal" => return self.expression(n),
             "class_declaration"
             | "struct_declaration"
             | "record_declaration"
@@ -726,7 +743,7 @@ impl<'a> Walker<'a> {
         match n.kind() {
             "identifier" => match self.locals.get(self.text(n)) {
                 Some(v) => *v,
-                None => self.add(CsValue::Name(self.text(n).to_string())),
+                None => self.name(n),
             },
             "generic_name" | "predefined_type" | "alias_qualified_name" => {
                 let ty = self.used(Some(n));
@@ -739,7 +756,9 @@ impl<'a> Walker<'a> {
             | "verbatim_string_literal"
             | "raw_string_literal"
             | "interpolated_string_expression" => {
-                self.children(n);
+                if n.kind() == "interpolated_string_expression" {
+                    self.children(n);
+                }
                 self.of(CsType::Named("string".to_string(), Vec::new()))
             }
             "integer_literal" => self.of(CsType::Named("int".to_string(), Vec::new())),
@@ -853,8 +872,8 @@ impl<'a> Walker<'a> {
                 out
             }
             "member_access_expression" => {
-                if let Some(path) = self.path(n) {
-                    return self.add(CsValue::Name(path));
+                if self.is_path(n) {
+                    return self.name(n);
                 }
                 let v = on("expression").map_or(CS_NONE, |c| self.visit(c));
                 let name = on("name").map_or("", |n| self.text(n)).to_string();
@@ -891,39 +910,31 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// `A.B.C`, headed by no local.
-    fn path(&self, n: Node) -> Option<String> {
-        let mut parts = Vec::new();
+    fn name(&mut self, n: Node) -> u32 {
+        let v = self.add(CsValue::Name(String::new()));
+        self.names.push((v, n.byte_range()));
+        v
+    }
+
+    /// Whether a node is `A.B.C`, headed by no local.
+    fn is_path(&self, n: Node) -> bool {
         let mut at = n;
         loop {
             match at.kind() {
-                "member_access_expression" => {
-                    let name = field(at, "name")?;
+                "member_access_expression" if at.child_count() == 3 => {
+                    let (Some(name), Some(on)) = (at.child(2), at.child(0)) else {
+                        return false;
+                    };
                     if name.kind() != "identifier" {
-                        return None;
+                        return false;
                     }
-                    parts.push(self.text(name));
-                    at = field(at, "expression")?;
+                    at = on;
                 }
-                "identifier" => {
-                    let head = self.text(at);
-                    if self.locals.contains_key(head) {
-                        return None;
-                    }
-                    parts.push(head);
-                    parts.reverse();
-                    return Some(parts.join("."));
-                }
+                "identifier" => return !self.locals.contains_key(self.text(at)),
                 "alias_qualified_name" => {
-                    let (alias, name) = (field(at, "alias")?, field(at, "name")?);
-                    if self.text(alias) != "global" || name.kind() != "identifier" {
-                        return None;
-                    }
-                    parts.push(self.text(name));
-                    parts.reverse();
-                    return Some(format!("global::{}", parts.join(".")));
+                    return self.text(at).starts_with("global::");
                 }
-                _ => return None,
+                _ => return false,
             }
         }
     }
