@@ -69,8 +69,10 @@ impl LanguagePlugin for JavaScriptPlugin {
         w.walk(tree.root_node());
         let assigned = std::mem::take(&mut w.assigned_requires);
         let built = std::mem::take(&mut w.built_fields);
+        let js = std::mem::take(&mut w.names).finish(tree.root_node(), source, w.facts);
         let mut out = facts;
         scope_assigned_requires(&mut out, &assigned, tree, source);
+        out.js = js;
         push_package_name(&mut out, own_package, exported_as);
         mark_default_exports(&mut out, tree.root_node(), source);
         // A script calls the namespaces of the TypeScript modules it
@@ -455,6 +457,8 @@ pub(crate) struct JsWalker<'a> {
     object_heads: std::collections::HashSet<String>,
     /// The file may write a TypeScript namespace.
     writes_namespace: bool,
+    /// What the file binds, for the names it only calls.
+    pub(super) names: super::js_scope::Scope<'a>,
 }
 
 /// TypeScript `import P = A.B;` declarations at file or namespace level
@@ -551,6 +555,7 @@ impl<'a> JsWalker<'a> {
             held_objects: std::collections::HashSet::new(),
             object_heads: std::collections::HashSet::new(),
             writes_namespace: false,
+            names: Default::default(),
         }
     }
 
@@ -871,6 +876,7 @@ impl<'a> JsWalker<'a> {
     }
 
     pub(crate) fn walk(&mut self, node: Node) {
+        self.names.note(node, self.source);
         if node.kind() == "program" && node.parent().is_none() {
             self.registrar_aliases =
                 super::registrar::file_aliases(&self.ctx, node, self.source);

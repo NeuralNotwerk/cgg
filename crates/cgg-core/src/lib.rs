@@ -84,7 +84,7 @@ pub use facts::{
     HASKELL_TYPECLASS_MEMBER_ATTR, HDL_INTERFACE_ATTR, HDL_TESTBENCH_ATTR,
     HELD_OBJECT_ATTR, HandedFunction, HandlerFactory, HaskellClass, HaskellExport,
     HaskellFacts, HaskellImport, HaskellTypeItem, HclFacts, HclRef, HeldTarget,
-    INDEXER_NAME, ImportList, ImportRecord, InlineModule, JsFunctionForm, JsMember,
+    INDEXER_NAME, ImportList, ImportRecord, InlineModule, JsFacts, JsFunctionForm, JsMember,
     JsMemberValue, JsObject, JsRead, JsWrite, JuliaCall, JuliaMethod, JuliaModule,
     JuliaScopes, JuliaType, KeyedObject, LEAN_SYNTAX_ATTR, LUA_KEYED_ATTR, LocalBinding,
     LocalType, MODULE_SCOPE_ATTR, MODULE_SCOPE_DEF_INDEX, MacroAlias, MacroInvocation,

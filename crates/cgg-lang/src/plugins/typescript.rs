@@ -81,8 +81,10 @@ impl LanguagePlugin for TypeScriptPlugin {
         w.walk(tree.root_node());
         let assigned = std::mem::take(&mut w.assigned_requires);
         let built = std::mem::take(&mut w.built_fields);
+        let js = std::mem::take(&mut w.names).finish(tree.root_node(), source, w.facts);
         let mut out = facts;
         super::javascript::scope_assigned_requires(&mut out, &assigned, tree, source);
+        out.js = js;
         super::javascript::push_package_name(&mut out, own_package, exported_as);
         super::javascript::mark_default_exports(&mut out, tree.root_node(), source);
         mark_module_augmentations(&mut out, tree.root_node(), source);

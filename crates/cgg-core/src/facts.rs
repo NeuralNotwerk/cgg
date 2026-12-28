@@ -2129,6 +2129,9 @@ pub struct FileFacts {
     /// Python only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyed_objects: Vec<KeyedObject>,
+    /// What only the JS/TS resolver passes read (see [`JsFacts`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub js: Option<Box<JsFacts>>,
     /// What only the Python resolver passes read (see [`PyFacts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub py: Option<Box<PyFacts>>,
@@ -3482,6 +3485,22 @@ pub enum VhdlSite {
     ProcedureOrComponent,
 }
 
+/// JavaScript/TypeScript: which names the file takes from the global scope,
+/// and which it puts there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JsFacts {
+    /// Bare names the file calls and binds nowhere: no import, declaration,
+    /// parameter or `/* global f */` comment. Empty in a file that may bind
+    /// names cgg does not see (`with`, a syntax error).
+    pub unbound: Vec<String>,
+    /// The file is no module: what it declares at top level is global.
+    pub script: bool,
+    /// Global names the file sets or declares: `window.f = …`, `f = …` to a
+    /// name it does not declare, `declare global { … }`. `*` when it copies
+    /// names it does not write out (`Object.assign(global, helpers)`).
+    pub global_names: Vec<String>,
+}
+
 /// Python: how the file reads the dicts it or another file builds, the
 /// functions it hands to constructors, and which names it binds.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3929,6 +3948,7 @@ impl FileFacts {
             lean: None,
             verilog: None,
             keyed_objects: Vec::new(),
+            js: None,
             py: None,
             host_global_writes: Vec::new(),
             import_lists: Vec::new(),

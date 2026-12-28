@@ -5222,6 +5222,21 @@ pub fn resolve(
                             Some(cids)
                         }
                     });
+                // JS/TS: a bare name the file binds nowhere is a global, so
+                // no other module's function.
+                let resolved = resolved.and_then(|mut cids| {
+                    if matches!(lang.as_str(), "javascript" | "typescript")
+                        && matches!(r.receiver_hint.as_str(), "" | cgg_core::VALUE_REF_HINT)
+                        && !r.dot_call
+                    {
+                        cids.retain(|c| {
+                            graph.callables.get(c).is_none_or(|n| {
+                                modix.js_bare_reaches(facts.file, &r.name, n.file)
+                            })
+                        });
+                    }
+                    (!cids.is_empty()).then_some(cids)
+                });
                 // Scala: never an extension for a type the receiver's is
                 // no kind of.
                 let resolved = resolved.and_then(|mut cids| {

@@ -56,9 +56,43 @@ fn scanned_dirs(root: &str, config: &str) -> Vec<Scanned> {
     out
 }
 
+/// Bundler plugins that add imports to a project's files.
+const IMPORTING_PLUGINS: &[&str] = &["unplugin-auto-import", "unimport"];
+
+/// Forgets which names the files of a project call without binding, where its
+/// build may add an import of any of them.
+fn forget_unbound(facts: &mut [&mut FileFacts]) {
+    let is_config = |f: &FileFacts| {
+        matches!(
+            f.path.file_stem().and_then(|s| s.to_str()),
+            Some("nuxt.config" | "nitro.config" | "wxt.config")
+        ) || f.imports.iter().any(|i| {
+            let package = i.path.split('/').next().unwrap_or("");
+            IMPORTING_PLUGINS.contains(&package)
+        })
+    };
+    let roots: Vec<String> = facts
+        .iter()
+        .filter(|f| f.js.is_some() && is_config(f))
+        .map(|f| {
+            let path = slashed(f);
+            path.rsplit_once('/')
+                .map_or(String::new(), |(d, _)| format!("{d}/"))
+        })
+        .collect();
+    for f in facts.iter_mut() {
+        if !roots.is_empty() && roots.iter().any(|r| slashed(f).starts_with(r)) {
+            if let Some(js) = &mut f.js {
+                js.unbound.clear();
+            }
+        }
+    }
+}
+
 pub(crate) fn settle(facts: &mut [&mut FileFacts]) {
     let is_js =
         |f: &FileFacts| matches!(f.language.as_str(), "javascript" | "typescript");
+    forget_unbound(facts);
     let mut dirs: Vec<Scanned> = Vec::new();
     for f in facts.iter().filter(|f| is_js(f)) {
         if let Some(config @ ("nuxt.config" | "nitro.config")) =
