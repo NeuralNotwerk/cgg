@@ -1,5 +1,5 @@
-//! C#, Apex, JavaScript and TypeScript accessors whose property something
-//! names.
+//! C#, Apex, JavaScript, TypeScript and Dart accessors whose property
+//! something names.
 //!
 //! The default graph draws no edge for a property read, so an accessor has
 //! no caller whether the whole tree reads its property or nothing does. A
@@ -15,7 +15,10 @@ use cgg_core::graph::Graph;
 use cgg_core::{AccessorUse, FileFacts};
 
 fn reads_properties(lang: &str) -> bool {
-    matches!(lang, "csharp" | "apex" | "javascript" | "typescript")
+    matches!(
+        lang,
+        "csharp" | "apex" | "javascript" | "typescript" | "dart"
+    )
 }
 
 /// Whose uses run whose accessors: JavaScript and TypeScript share theirs.

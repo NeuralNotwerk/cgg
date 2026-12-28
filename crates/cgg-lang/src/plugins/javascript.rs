@@ -432,6 +432,9 @@ pub(crate) struct JsWalker<'a> {
     /// (`tool({ async execute() {} })`): the handler record is the
     /// method's definition, so the walk does not record it twice.
     minted_methods: std::collections::HashSet<u32>,
+    /// Class expressions still to be walked, by start byte, with the
+    /// variable that holds each.
+    held_classes: std::collections::HashMap<usize, String>,
     /// Key paths already minted for options-object handlers in this file
     /// (`registrar::options_key_path`).
     minted_paths: std::collections::HashSet<String>,
@@ -554,6 +557,7 @@ impl<'a> JsWalker<'a> {
             constructed_mutable: std::collections::HashSet::new(),
             registrar_aliases: std::collections::HashMap::new(),
             minted_methods: std::collections::HashSet::new(),
+            held_classes: std::collections::HashMap::new(),
             minted_paths: std::collections::HashSet::new(),
             assigned_requires: Vec::new(),
             built_fields: Vec::new(),
@@ -623,6 +627,21 @@ impl<'a> JsWalker<'a> {
 
     fn text(&self, n: Node) -> &str {
         n.utf8_text(self.source).unwrap_or("")
+    }
+
+    /// `const C = class { … }`: the variables of `node` that hold a class.
+    fn note_held_classes(&mut self, node: Node) {
+        let mut c = node.walk();
+        for d in node.named_children(&mut c) {
+            if let Some(name) = d.child_by_field_name("name")
+                && name.kind() == "identifier"
+                && let Some(class) = d.child_by_field_name("value")
+                && class.kind() == "class"
+            {
+                let name = self.text(name).to_string();
+                self.held_classes.insert(class.start_byte(), name);
+            }
+        }
     }
 
     /// A class extending a computed value (`extends Mixin(Base)`) inherits
@@ -1002,11 +1021,22 @@ impl<'a> JsWalker<'a> {
             // `abstract class` is its own node kind in TypeScript; it is a
             // class, and its members are owned by it.
             "class_declaration" | "class" | "abstract_class_declaration" => {
-                let name = node
+                let mut name = node
                     .child_by_field_name("name")
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
                 self.bases.push(super::attrs::base_types(node, self.source));
+                // `const C = class { … }` is the class `C`; `const D = class
+                // Named { … }` is known as `Named` to its own body alone, and
+                // `D` has its members.
+                if let Some(held) = self.held_classes.remove(&node.start_byte()) {
+                    if name.is_empty() {
+                        name = held;
+                    } else if name != held {
+                        let base = [name.clone()];
+                        super::record_class_bases(self.facts, node, &held, &base);
+                    }
+                }
                 if !name.is_empty() {
                     self.record_open_base(node, &name);
                     let mut bases = self.bases.last().cloned().unwrap_or_default();
@@ -1094,6 +1124,7 @@ impl<'a> JsWalker<'a> {
                 self.try_record_named_fn(node);
                 self.try_record_require(node);
                 self.record_local_types(node);
+                self.note_held_classes(node);
                 self.walk_children(node);
                 return;
             }

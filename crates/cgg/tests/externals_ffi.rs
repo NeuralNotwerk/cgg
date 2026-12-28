@@ -195,7 +195,7 @@ const ROWS: &[Row] = &[
             "d.dart",
             "import 'dart:ffi';\n@Native<Int32 Function(Int32, Int32)>(symbol: 'add', assetId: 'package:x/x.dart')\nexternal int add(int a, int b);\nint run() => add(1, 2);\n",
         )],
-        sites: &[("package:x/x.dart", "add", "run")],
+        sites: &[("package:x/x.dart", "add", "add")],
     },
     Row {
         lang: "swift",

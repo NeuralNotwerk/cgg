@@ -2708,6 +2708,8 @@ pub fn resolve(
         }
     }
     let dart_extensions = dart_extension_members(graph, facts);
+    let dart_takes =
+        crate::dart_extensions::DartExtensions::build(facts, &dart_extensions);
     let mut kotlin_extensions = KotlinExtensions {
         by_file: kotlin_ext_by_file,
         ids: kotlin_ext_ids,
@@ -4494,6 +4496,34 @@ pub fn resolve(
                     continue;
                 }
 
+                // Dart: a bare name no declaration around the call, library
+                // or import gives is a member the class inherits.
+                let inherited;
+                let r = if lang == "dart"
+                    && is_bare_call(r)
+                    && enclosing
+                        .and_then(|c| graph.callables.get(&c))
+                        .is_some_and(|n| {
+                            libix.dart_inherits(facts.file, r, &n.qualified_name)
+                                && inherits_member(
+                                    &lang,
+                                    &n.qualified_name,
+                                    &r.name,
+                                    &bases_by_owner,
+                                    &by_owner_method,
+                                )
+                        })
+                    && !heads.locals.binds(&r.name, r.site_byte)
+                {
+                    inherited = cgg_core::RefRecord {
+                        receiver_hint: "this".to_string(),
+                        ..r.clone()
+                    };
+                    &inherited
+                } else {
+                    r
+                };
+
                 // JS/TS: a call through a name read off another module's
                 // object, or on a `require('…')`. What the module answers
                 // stands against any reading by name; when it does not, the
@@ -5323,6 +5353,44 @@ pub fn resolve(
                     }
                     (_, resolved) => resolved,
                 };
+                // Dart: never a member of an extension for a type the
+                // receiver's is not.
+                let resolved = resolved.and_then(|mut cids| {
+                    let ty = r.receiver_hint.trim();
+                    if lang == "dart"
+                        && !r.weak_receiver_type
+                        && cgg_lang::receiver::dart_type_name(ty)
+                        && !ty.contains(['.', '('])
+                        && !heads.locals.shadows_receiver_head(r)
+                    {
+                        cids.retain(|c| dart_takes.may_take(*c, ty, &bases_by_owner));
+                    }
+                    (!cids.is_empty()).then_some(cids)
+                });
+                // Nor does the lookup by owner know the members extensions
+                // give the type a value is declared with.
+                let resolved = resolved.or_else(|| {
+                    let ty = r.receiver_hint.trim();
+                    if lang != "dart"
+                        || r.weak_receiver_type
+                        || !cgg_lang::receiver::dart_type_name(ty)
+                        || heads.locals.shadows_receiver_head(r)
+                    {
+                        return None;
+                    }
+                    let mut found: Vec<CallableId> = dart_extensions
+                        .get(r.name.as_str())?
+                        .iter()
+                        .map(|(id, _)| *id)
+                        .filter(|c| dart_takes.takes(*c, ty, &bases_by_owner))
+                        .collect();
+                    found.sort_unstable_by_key(|c| c.as_u64());
+                    let fits = !found.is_empty() && found.len() <= fanout_cap;
+                    fits.then(|| {
+                        (external, refused_module, fanout_rec) = (None, None, None);
+                        found
+                    })
+                });
                 // An inherited member: the class declaring it must be an
                 // ancestor by where each base leads, not by name alone.
                 let resolved = match enclosing {
@@ -5343,16 +5411,22 @@ pub fn resolve(
                     }),
                     _ => resolved,
                 };
-                // JS/TS `this.m()`, `super.m()` and `q.m()` with `q: Base`:
-                // the base's own member, by where the module that wrote each
-                // base imports it from.
+                // JS/TS and Dart `this.m()`, `super.m()` and `q.m()` with
+                // `q: Base`: the base's own member, by where the module that
+                // wrote each base imports it from.
                 let resolved = match enclosing
-                    .filter(|_| matches!(lang.as_str(), "javascript" | "typescript"))
+                    .filter(|_| {
+                        matches!(lang.as_str(), "javascript" | "typescript" | "dart")
+                    })
                     .filter(|_| {
                         matches!(r.receiver_hint.as_str(), "this" | "super")
                             || r.receiver_hint.starts_with("this.")
                                 && !built_fields.is_empty()
-                            || cgg_core::looks_like_type_name(&r.receiver_hint)
+                            || (cgg_core::looks_like_type_name(&r.receiver_hint)
+                                || lang == "dart"
+                                    && cgg_lang::receiver::dart_type_name(
+                                        &r.receiver_hint,
+                                    ))
                                 && !r.weak_receiver_type
                     })
                     .zip(base_links.as_ref())
@@ -5362,7 +5436,21 @@ pub fn resolve(
                             Some(field) => {
                                 (built_class(&built_fields, field, r.site_byte)?, true)
                             }
-                            None => (on, false),
+                            // `Nav.pop()`, `n.pop()` with `Nav n`: the class
+                            // of the name this file sees.
+                            None => {
+                                let named =
+                                    lang == "dart" && !matches!(on, "this" | "super");
+                                if named
+                                    && libix.dart_outside_type(facts.file, on).is_some()
+                                {
+                                    return None;
+                                }
+                                let sees = named
+                                    && (!r.typed_receiver && !r.retyped_receiver
+                                        || libix.dart_writes(facts.file, on));
+                                (on, sees)
+                            }
                         };
                         let members = &by_owner_method;
                         js_member_of(graph, links, members, c, on, built, &r.name)
@@ -5482,7 +5570,15 @@ pub fn resolve(
                         (no_ctor, by_name, instance_guess) = (false, false, false);
                         zig_certain = false;
                         capped = 0;
-                        module_certain = cids.len() == 1;
+                        // A TypeScript interface's overloads are one method,
+                        // narrowed below as every overload set is.
+                        module_certain = cids.len() == 1
+                            || lang == "typescript"
+                                && cids.iter().all(|c| {
+                                    graph.callables.get(c).is_some_and(|n| {
+                                        n.attributes.iter().any(|a| a == "abstract")
+                                    })
+                                });
                         if cids.is_empty() {
                             let path = ns.qn.rsplit_once('.').map_or("", |(p, _)| p);
                             // A bare Lua, Nix or R name is no module's.
@@ -6090,9 +6186,12 @@ pub fn resolve(
                     } else {
                         lang.as_str()
                     };
-                    // An overload the declared types selected stands.
-                    let selected = matches!(lang.as_str(), "apex" | "java")
-                        && facts.ns_calls.contains_key(&ri);
+                    // An overload the declared types selected stands, and a
+                    // JS/TS method told from the static one of its name.
+                    let selected = matches!(
+                        lang.as_str(),
+                        "apex" | "java" | "javascript" | "typescript"
+                    ) && facts.ns_calls.contains_key(&ri);
                     let cids = if !selected
                         && (r.arity.is_some()
                         || matches!(
@@ -7721,7 +7820,11 @@ fn self_call_doubts<'e>(
         let ambiguous = inherited
             && match lang {
                 "php" => false,
-
+                // The bases are recorded in the order Dart looks up.
+                "dart" => {
+                    !resolve_via_bases(lang, own, name, by_owner_method, bases_by_owner)
+                        .is_some_and(|v| v.contains(&e.dst))
+                }
                 "scala" => !libix.scala_one_inherited(src.file, e.site_byte, name),
                 // An ancestor declares the member, but the edge goes to a
                 // class that is none.
@@ -11905,10 +12008,16 @@ impl InheritedCall<'_> {
         // `Widget(3)` that reached a constructor is on `Widget`, not on the
         // caller's own class.
         let constructs = self.receiver.is_empty()
-            && cgg_core::looks_like_type_name(self.method)
+            && (cgg_core::looks_like_type_name(self.method)
+                || self.lang == "dart"
+                    && cgg_lang::receiver::dart_type_name(self.method))
             && cids.iter().all(|c| {
                 self.graph.callables.get(c).is_some_and(|n| {
-                    n.simple_name != self.method || n.kind == CallableKind::Constructor
+                    n.simple_name != self.method
+                        || n.kind == CallableKind::Constructor
+                        // Dart's `Foo(1)` is `Foo::Foo`.
+                        || self.lang == "dart"
+                            && owner_from_qn(&n.qualified_name) == Some(self.method)
                 })
             });
         let receiver = if constructs {
@@ -11951,6 +12060,18 @@ impl InheritedCall<'_> {
             if stem != from
                 && self.up(from, &format!("{OUTSIDE_BASE}{stem}"))
                 && !self.up(from, stem)
+            {
+                *certain = false;
+                continue;
+            }
+            // A Dart class calls on itself what it declares or inherits, or
+            // an extension's member: another class's of the name is a guess.
+            if self.lang == "dart"
+                && on_self
+                && stem != on
+                && own.is_some_and(|own| {
+                    self.kinship(links, own, target) == Kinship::Unrelated
+                })
             {
                 *certain = false;
                 continue;
@@ -12012,6 +12133,25 @@ impl InheritedCall<'_> {
     }
 }
 
+/// Whether an ancestor of the class `caller_qn` is a member of, by name,
+/// declares the member `name`.
+fn inherits_member(
+    lang: &str,
+    caller_qn: &str,
+    name: &str,
+    bases_by_owner: &HashMap<(String, String), Vec<String>>,
+    by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+) -> bool {
+    owner_from_qn(caller_qn).is_some_and(|own| {
+        with_ancestors(lang, vec![own.to_string()], bases_by_owner)
+            .into_iter()
+            .filter(|b| b != own)
+            .any(|b| {
+                by_owner_method.contains_key(&(lang.to_string(), b, name.to_string()))
+            })
+    })
+}
+
 /// The member `name` of the nearest base that declares it, of `caller`'s own
 /// class (`receiver` `this` or `super`) or of the class `receiver` names, when
 /// every base on the way is settled by the scope that wrote it and it is one
@@ -12050,6 +12190,11 @@ fn js_member_of(
     let base = match declares {
         true if built => on,
         true => return None,
+        false if n.language == "dart" => links.nearest_applied(&on, |k| {
+            of(k)
+                .iter()
+                .any(|c| !c.attributes.iter().any(|a| a == "abstract"))
+        })?,
         false => links.nearest_settled(&n.language, &on, |k| !of(k).is_empty())?,
     };
     match of(&base).as_slice() {

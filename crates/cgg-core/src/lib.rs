@@ -45,6 +45,7 @@ pub mod solidity;
 pub mod starlark;
 pub mod stdlib;
 pub mod testfile;
+pub mod typescript;
 mod verilog;
 pub mod version;
 

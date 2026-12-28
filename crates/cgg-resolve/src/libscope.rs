@@ -509,6 +509,8 @@ pub(crate) struct LibIndex<'a> {
     dart_extension_members: HashSet<&'a str>,
     /// File → every simple name any callable of it carries.
     dart_any: HashMap<FileId, HashSet<&'a str>>,
+    /// The members of each file, as (class, name).
+    dart_owned: HashMap<FileId, HashSet<(&'a str, &'a str)>>,
     paths: HashMap<FileId, &'a Path>,
     /// Groovy: a Jenkins shared library's root and the name of a step
     /// (`vars/build.groovy`) → the step's `call`s.
@@ -790,9 +792,29 @@ impl<'a> LibIndex<'a> {
                 .entry(c.file)
                 .or_default()
                 .insert(c.simple_name.as_str());
-            // A method whose class the plugin missed (a `mixin`, a parse
-            // error) also carries a bare qualified name; its kind says
-            // what it is.
+            if let Some((owner, name)) =
+                crate::names::split_last_segment(&c.qualified_name)
+            {
+                ix.dart_owned
+                    .entry(c.file)
+                    .or_default()
+                    .insert((owner, name));
+            }
+            // `Foo(1)` enters the unnamed constructor of `Foo`, a top-level
+            // name of the file.
+            let constructs = crate::names::split_last_segment(&c.qualified_name)
+                .is_some_and(|(owner, name)| owner == name);
+            if constructs {
+                ix.dart_top
+                    .entry(c.file)
+                    .or_default()
+                    .entry(c.simple_name.as_str())
+                    .or_default()
+                    .push(c.id);
+                continue;
+            }
+            // A method whose class the plugin missed (a parse error) also
+            // carries a bare qualified name; its kind says what it is.
             if c.qualified_name != c.simple_name
                 || matches!(
                     c.kind,
@@ -829,6 +851,12 @@ impl<'a> LibIndex<'a> {
             let types = f.declared_types.iter().map(String::as_str);
             ix.dart_all_types.extend(types.clone());
             ix.dart_types.insert(f.file, types.collect());
+            // `Foo()` of a class that writes no constructor is found, and
+            // enters nothing.
+            for class in &f.silent_constructors {
+                let top = ix.dart_top.entry(f.file).or_default();
+                top.entry(class.as_str()).or_default();
+            }
             ix.dart_written
                 .insert(f.file, f.written_types.iter().map(String::as_str).collect());
             ix.dart_extension_members.extend(
@@ -1164,7 +1192,7 @@ impl<'a> LibIndex<'a> {
     /// when that is outside the tree although some file of the tree declares
     /// a type of the name: no file of the library and no import provides it.
     /// `None` when one does, or when a missing file might.
-    fn dart_outside_type(&self, file: FileId, name: &str) -> Option<String> {
+    pub(crate) fn dart_outside_type(&self, file: FileId, name: &str) -> Option<String> {
         if !self.dart_all_types.contains(name)
             || !self.dart_written.get(&file)?.contains(name)
         {
@@ -1317,6 +1345,56 @@ impl<'a> LibIndex<'a> {
         }
     }
 
+    /// Whether the bare call `r` in the member `caller_qn` of a class names
+    /// something the class inherits: neither the library nor an import has a
+    /// top-level declaration of the name, and no file that may have one is
+    /// missing.
+    pub(crate) fn dart_inherits(
+        &self,
+        file: FileId,
+        r: &RefRecord,
+        caller_qn: &str,
+    ) -> bool {
+        let Some((owner, _)) = crate::names::split_last_segment(caller_qn) else {
+            return false;
+        };
+        let lib = self.dart_library_of(file);
+        let Some(df) = self.dart_files.get(&lib) else {
+            return false;
+        };
+        let name = r.name.as_str();
+        let files = self.dart_library_files(lib);
+        let top = |f: &FileId| self.dart_top.get(f).is_some_and(|t| t.contains_key(name));
+        let own = |f: &FileId| {
+            self.dart_owned
+                .get(f)
+                .is_some_and(|m| m.contains(&(owner, name)))
+        };
+        // A part whose library was not found has imports of its own.
+        !cgg_lang::receiver::dart_type_name(name)
+            && !owner.contains("::")
+            && !df.missing_part
+            && df.part_of.is_none()
+            && df.part_of_library.is_none()
+            && !files.iter().any(|f| top(f) || own(f))
+            && df
+                .imports
+                .iter()
+                .filter(|d| d.prefix.is_empty() && d.allows(name))
+                .all(|d| match &*self.target_of(lib, d) {
+                    Target::File(t) => !self.dart_namespace(*t).0.contains_key(name),
+                    Target::External(_) => true,
+                    Target::Unknown => false,
+                })
+    }
+
+    /// Whether the Dart file `file` writes the type `name`.
+    pub(crate) fn dart_writes(&self, file: FileId, name: &str) -> bool {
+        self.dart_written
+            .get(&file)
+            .is_some_and(|w| w.contains(name))
+    }
+
     /// Library-scope resolution of one Dart call. `None`: not a call this
     /// scope can judge; the resolver's other steps apply.
     pub(crate) fn resolve_dart(
@@ -1325,6 +1403,17 @@ impl<'a> LibIndex<'a> {
         r: &RefRecord,
         caller_qn: Option<&str>,
     ) -> Option<Scoped> {
+        // The declarations a name was found as, one list per library that
+        // has it; an empty one is a class that writes no constructor.
+        let bound = |found: Vec<Vec<CallableId>>| {
+            let certain = found.len() == 1;
+            let cids: Vec<CallableId> = found.into_iter().flatten().collect();
+            if cids.is_empty() {
+                Scoped::NoCtor
+            } else {
+                Scoped::Bound { cids, certain }
+            }
+        };
         let df = self.dart_files.get(&file)?;
         let rh = r.receiver_hint.trim();
         if rh.is_empty() {
@@ -1342,10 +1431,12 @@ impl<'a> LibIndex<'a> {
             // Another part of the same library.
             let lib = self.dart_library_of(file);
             let mut own: Vec<CallableId> = Vec::new();
+            let mut silent = false;
             for &f in self.dart_library_files(lib).iter() {
                 if let Some(cids) =
                     self.dart_top.get(&f).and_then(|t| t.get(r.name.as_str()))
                 {
+                    silent |= cids.is_empty();
                     own.extend(cids.iter().copied());
                 }
             }
@@ -1354,6 +1445,9 @@ impl<'a> LibIndex<'a> {
                     cids: own,
                     certain: true,
                 });
+            }
+            if silent {
+                return Some(Scoped::NoCtor);
             }
             // A part's imports are its library's.
             let lib_df = self.dart_files.get(&lib).unwrap_or(df);
@@ -1396,14 +1490,7 @@ impl<'a> LibIndex<'a> {
                 0 => Some(Scoped::External(
                     external.unwrap_or_else(|| "dart:core".to_string()),
                 )),
-                1 => Some(Scoped::Bound {
-                    cids: found.pop().unwrap_or_default(),
-                    certain: true,
-                }),
-                _ => Some(Scoped::Bound {
-                    cids: found.into_iter().flatten().collect(),
-                    certain: false,
-                }),
+                _ => Some(bound(found)),
             };
         }
         // `p.f()` through an import prefix.
@@ -1457,14 +1544,7 @@ impl<'a> LibIndex<'a> {
             }
         }
         match found.len() {
-            1 => Some(Scoped::Bound {
-                cids: found.pop().unwrap_or_default(),
-                certain: true,
-            }),
-            n if n > 1 => Some(Scoped::Bound {
-                cids: found.into_iter().flatten().collect(),
-                certain: false,
-            }),
+            1.. => Some(bound(found)),
             _ if unknown => None,
             _ => match (external, first_ws) {
                 (Some(u), _) => Some(Scoped::External(u)),

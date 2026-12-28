@@ -220,7 +220,7 @@ pub(crate) struct ModuleIndex<'a> {
     go_imports: HashMap<FileId, Vec<(String, String, bool)>>,
     /// The file each indexed callable is declared in.
     file_of: HashMap<CallableId, FileId>,
-    /// TypeScript and Go callables' start bytes, for [`Self::definitions_at`],
+    /// JS/TS and Go callables' start bytes, for [`Self::definitions_at`],
     /// and whether each is a function.
     start_of: HashMap<CallableId, (u32, bool)>,
     /// The callables of [`SETTLED_BY_PLACE`]'s languages, by where they
@@ -368,7 +368,7 @@ impl<'a> ModuleIndex<'a> {
             if option_methods.contains(&(c.file, c.start_byte)) {
                 ix.js_function_at.insert((c.file, c.start_byte), c.id);
             }
-            if matches!(c.language.as_str(), "typescript" | "go")
+            if matches!(c.language.as_str(), "javascript" | "typescript" | "go")
                 || aura_helpers.contains(&c.file)
             {
                 ix.start_of.insert(

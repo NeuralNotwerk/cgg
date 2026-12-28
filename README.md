@@ -544,7 +544,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Rust | pub-use chains, Cargo.toml crate names | params, `Foo::new()`, tuple results, unit structs | Module paths from src/ | `.rs` |
 | Python | from-import, import-as | params, `Foo()`, `self.x = Foo()`, `x: Foo` | `__init__.py` package walk; `.ipynb` supported; Jinja/Django templates read as a function `Jinja_<file>` (rendered, included, macros imported) | `.py` `.pyi` `.ipynb`, templates `.j2` `.jinja` `.jinja2` and `.html` `.htm` `.xml` `.txt` under `templates/` with a template tag |
 | JavaScript | ESM import, CJS require(), `await import()` | `new Foo()` | exports.fn, defineGetter; AngularJS 1.x injection by service name (`dispatch`, low), `$routeProvider`/`$stateProvider` routes and template `ng-click`-style bindings as entries | `.js` `.mjs` `.cjs` `.jsx` |
-| TypeScript | ESM import, `await import()` | params, `new Foo()` | Delegates to JS walker; InversifyJS `@inject` calls to the bound class (`dispatch`, low); Angular template and `host` bindings (`templateUrl` file or inline `template`) as `ui` entries on the component members they call, or on those of a field declared as a class | `.ts` `.tsx` `.mts` `.cts` |
+| TypeScript | ESM import, `await import()` | params, `new Foo()`, call results, elements of arrays, `Set`, `Map` and `Promise`, lambda parameters, type parameter bounds | Delegates to JS walker; InversifyJS `@inject` calls to the bound class (`dispatch`, low); Angular template and `host` bindings (`templateUrl` file or inline `template`) as `ui` entries on the component members they call, or on those of a field declared as a class | `.ts` `.tsx` `.mts` `.cts` |
 | Go | package imports | params, `var T`, `New*()`, struct fields, call and method results, slice elements and `range` values, channel values, type assertions and type switch cases | Interface methods, func literals | `.go` |
 | Java | import, import static | params, `Type var`, `var`, `new Foo()`, call results, elements of arrays and collections, lambda parameters | Local variable types; overloads by argument type; Lombok and record members as synthetic call targets, named by the `lombok.config` chain's accessor, `noIsPrefix` and builder-class defaults; `@Delegate` fields expanded into the delegate type's public methods | `.java`, JSP `.jsp` `.jspf` `.jspx` `.tag` `.tagx` |
 | Apex | none (classes are global) | params, `Type var`, `new Foo()`, fields, call results, elements | Declared types, ignoring case; overloads by argument type; platform values reach nothing in the tree; property accessors as callables | `.cls` (not LaTeX), `.trigger` |
@@ -562,7 +562,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | R | library(), source(), `tar_source()`, the files beside a `DESCRIPTION` as one namespace, `pkg::f` | `x <- C$new()`, `self$x <- C$new()` | Functions by every form of assignment; `x %>% f`, `%op%`, `f(x) <- v` and `do.call(f, …)` are calls; R6, reference class, `ggproto`, S4 and S7 methods (`C.m`, `area,Circle`), `UseMethod` to its methods (medium); only the R chunks of `.Rmd`/`.qmd` are read | `.r` `.R` `.Rmd` `.rmd` `.qmd` |
 | Swift | import Module; the module's other files need none | params, fields, globals and locals, by annotation or value (`T(…)`, `make()`, `T.shared`) | init → Constructor | `.swift` |
 | Lua | require('mod'), pcall(require, 'mod') | locals, globals, table fields and `self`, by the table or function they hold (`require`, `setmetatable`, `T.new()`) | Colon method syntax; functions under string keys and in returned tables | `.lua` |
-| Dart | import 'file.dart', `as`, `show`/`hide`, exports | params, fields and locals, by annotation or value (`T()`, `make()`, `T.open()`) | cascades are calls; `@pragma('vm:entry-point')` is a dead-code root | `.dart` |
+| Dart | import 'file.dart', `as`, `show`/`hide`, exports | params, fields and locals, by annotation or value (`T()`, `make()`, `T.open()`, `await`), `is` checks | cascades are calls; `@pragma('vm:entry-point')` is a dead-code root | `.dart` |
 | Scala | import pkg.Class, wildcards | params, fields and locals, by annotation or value (`new T`, `T(…)`, `make()`) | Object declarations; a class body calls from its constructor, an object body from `<clinit>` | `.scala` `.sc` |
 | HCL | module directory, local `source` paths | — | Labelled blocks and `locals` entries as definitions (one nested in a Terraform block, such as `dynamic` or `provisioner`, belongs to the block around it); references to variables, locals, resources, data sources, modules, outputs and providers as edges | `.tf` `.tofu` `.hcl` `.tfvars` |
 | Zig | @import("std") | params, locals, fields and captures, by annotation or value (`T{}`, `.init()`, `make()`, `gpa.create(T)`); `@This()`; values of a generic's instance (`List(u8){}`) | `export fn`, `build` in `build.zig` and the hooks `std` calls (`format`, `jsonParse`) are dead-code roots | `.zig` |
@@ -594,7 +594,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(17203 callables, 57709 edges, 13600 cross-file, 4540ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(17385 callables, 58333 edges, 13701 cross-file, 3937ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -801,46 +801,47 @@ flowchart LR
   N193["cgg_resolve::swift_modules::settled_types"]
   N194["cgg_resolve::ts_namespaces::settle"]
   N195["cgg_resolve::ts_namespaces::settle_typed"]
-  N196["cgg_resolve::type_hints::ts_class_index"]
-  N197["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_ts_classes"]
-  N198["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_rust_methods"]
-  N199["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_outside_types"]
-  N200["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_member_owners"]
-  N201["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_member_bases"]
-  N202["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_extension_members"]
-  N203["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_swift_settled"]
-  N204["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_groovy_scripts"]
-  N205["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::build"]
-  N206["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_kotlin_scoped"]
-  N207["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_results"]
-  N208["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_types"]
-  N209["cgg_resolve::type_hints::field_index"]
-  N210["cgg_resolve::type_hints::settle_rust_variant_bindings"]
-  N211["cgg_resolve::type_hints::settle_python_member_refs"]
-  N212["cgg_resolve::type_hints::type_alias_index"]
-  N213["cgg_resolve::type_hints::swift_type_alias_index"]
-  N214["cgg_resolve::type_hints::macro_index"]
-  N215["cgg_resolve::type_hints::resolve_macro_types"]
-  N216["cgg_resolve::type_hints::build_return_type_map"]
-  N217["cgg_resolve::type_hints::member_owner_index"]
-  N218["cgg_resolve::type_hints::groovy_script_functions"]
-  N219["cgg_resolve::type_hints::class_base_index"]
-  N220["cgg_resolve::type_hints::inherit_member_fields"]
-  N221["cgg_resolve::type_hints::propagate_types_with_fields"]
-  N222["cgg_resolve::type_hints::settle_assoc_call_locals"]
-  N223["cgg_resolve::type_hints::share_go_package_types"]
-  N224["cgg_resolve::type_hints::settle_closure_args"]
-  N225["cgg_resolve::type_hints::settle_implicit_receivers"]
-  N226["cgg_resolve::type_hints::rust_method_index"]
-  N227["cgg_resolve::type_hints::go_result_functions"]
-  N228["cgg_resolve::type_hints::kotlin_scoped_counts"]
-  N229["cgg_resolve::unreachable::cap_unreachable_edges"]
-  N230["cgg_resolve::value_refs::prune"]
-  N231["cgg_resolve::value_refs::keep_data_reads"]
-  N232["cgg_resolve::value_refs::prune_paren_less"]
-  N233["cgg_resolve::value_refs::tag_reference_edges"]
-  N234["cgg_walk::walk"]
-  N235["cgg_walk::gitignored_manifests"]
+  N196["cgg_resolve::ts_values::settle"]
+  N197["cgg_resolve::type_hints::ts_class_index"]
+  N198["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_ts_classes"]
+  N199["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_rust_methods"]
+  N200["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_outside_types"]
+  N201["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_member_owners"]
+  N202["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_member_bases"]
+  N203["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_extension_members"]
+  N204["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_swift_settled"]
+  N205["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_groovy_scripts"]
+  N206["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::build"]
+  N207["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_kotlin_scoped"]
+  N208["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_results"]
+  N209["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_types"]
+  N210["cgg_resolve::type_hints::field_index"]
+  N211["cgg_resolve::type_hints::settle_rust_variant_bindings"]
+  N212["cgg_resolve::type_hints::settle_python_member_refs"]
+  N213["cgg_resolve::type_hints::type_alias_index"]
+  N214["cgg_resolve::type_hints::swift_type_alias_index"]
+  N215["cgg_resolve::type_hints::macro_index"]
+  N216["cgg_resolve::type_hints::resolve_macro_types"]
+  N217["cgg_resolve::type_hints::build_return_type_map"]
+  N218["cgg_resolve::type_hints::member_owner_index"]
+  N219["cgg_resolve::type_hints::groovy_script_functions"]
+  N220["cgg_resolve::type_hints::class_base_index"]
+  N221["cgg_resolve::type_hints::inherit_member_fields"]
+  N222["cgg_resolve::type_hints::propagate_types_with_fields"]
+  N223["cgg_resolve::type_hints::settle_assoc_call_locals"]
+  N224["cgg_resolve::type_hints::share_go_package_types"]
+  N225["cgg_resolve::type_hints::settle_closure_args"]
+  N226["cgg_resolve::type_hints::settle_implicit_receivers"]
+  N227["cgg_resolve::type_hints::rust_method_index"]
+  N228["cgg_resolve::type_hints::go_result_functions"]
+  N229["cgg_resolve::type_hints::kotlin_scoped_counts"]
+  N230["cgg_resolve::unreachable::cap_unreachable_edges"]
+  N231["cgg_resolve::value_refs::prune"]
+  N232["cgg_resolve::value_refs::keep_data_reads"]
+  N233["cgg_resolve::value_refs::prune_paren_less"]
+  N234["cgg_resolve::value_refs::tag_reference_edges"]
+  N235["cgg_walk::walk"]
+  N236["cgg_walk::gitignored_manifests"]
   N3 --> N2
   N5 --> N6
   N6 --> N29
@@ -923,8 +924,8 @@ flowchart LR
   N6 --> N86
   N6 --> N84
   N6 --> N74
-  N6 --> N234
   N6 --> N235
+  N6 --> N236
   N6 --> N108
   N6 --> N89
   N6 --> N90
@@ -938,7 +939,7 @@ flowchart LR
   N8 -->|13x| N75
   N8 --> N76
   N8 --> N57
-  N6 -->|48x| N75
+  N6 -->|49x| N75
   N6 --> N97
   N6 --> N62
   N6 --> N63
@@ -975,55 +976,55 @@ flowchart LR
   N6 --> N69
   N6 -->|7x| N46
   N6 --> N113
-  N6 --> N231
-  N6 --> N230
-  N6 --> N162
   N6 --> N232
+  N6 --> N231
+  N6 --> N162
+  N6 --> N233
   N6 --> N188
   N6 --> N186
   N6 --> N164
   N6 --> N165
   N6 --> N192
-  N6 --> N213
+  N6 --> N214
   N6 --> N167
   N6 --> N171
   N6 --> N170
   N6 --> N173
-  N6 --> N216
+  N6 --> N217
   N6 --> N99
-  N6 --> N219
+  N6 --> N220
+  N6 -->|?| N200
   N6 -->|?| N199
-  N6 -->|?| N198
-  N6 -->|?| N203
   N6 -->|?| N204
+  N6 -->|?| N205
+  N6 -->|?| N203
   N6 -->|?| N202
   N6 -->|?| N201
-  N6 -->|?| N200
-  N6 -->|?| N197
-  N6 -->|?| N206
-  N6 -->|?| N208
-  N6 --> N207
-  N6 --> N205
-  N6 --> N227
-  N6 --> N151
+  N6 -->|?| N198
+  N6 -->|?| N207
+  N6 -->|?| N209
+  N6 --> N208
+  N6 --> N206
   N6 --> N228
-  N6 --> N196
-  N6 --> N217
-  N6 --> N172
+  N6 --> N151
+  N6 --> N229
+  N6 --> N197
   N6 --> N218
+  N6 --> N172
+  N6 --> N219
   N6 --> N193
-  N6 --> N226
+  N6 --> N227
   N6 --> N153
-  N6 --> N220
+  N6 --> N221
   N6 --> N118
-  N6 --> N209
-  N6 --> N214
-  N6 --> N215
-  N6 --> N212
-  N6 --> N224
-  N6 --> N222
-  N6 --> N223
   N6 --> N210
+  N6 --> N215
+  N6 --> N216
+  N6 --> N213
+  N6 --> N225
+  N6 --> N223
+  N6 --> N224
+  N6 --> N211
   N6 --> N174
   N6 --> N194
   N6 --> N185
@@ -1041,16 +1042,17 @@ flowchart LR
   N6 --> N130
   N6 --> N154
   N6 --> N168
-  N6 --> N221
+  N6 --> N222
   N6 --> N184
   N6 --> N169
   N6 --> N121
-  N6 --> N225
+  N6 --> N196
+  N6 --> N226
   N6 --> N110
   N6 --> N157
   N6 --> N195
   N6 --> N181
-  N6 --> N211
+  N6 --> N212
   N6 --> N182
   N6 --> N163
   N6 --> N116
@@ -1086,13 +1088,13 @@ flowchart LR
   N6 --> N132
   N6 --> N136
   N6 --> N122
-  N6 --> N233
+  N6 --> N234
   N6 --> N149
   N6 --> N112
   N10 --> N112
   N6 --> N138
   N6 --> N137
-  N6 --> N229
+  N6 --> N230
   N6 --> N152
   N6 --> N124
   N6 --> N83
@@ -1142,15 +1144,15 @@ flowchart LR
   N146 -->|20x| N75
   N150 -->|2x| N175
   N152 --> N75
-  N152 --> N230
+  N152 --> N231
   N152 --> N119
-  N155 -->|12x| N175
+  N155 -->|11x| N175
   N155 --> N73
   N167 --> N75
   N169 --> N75
-  N222 --> N175
-  N225 --> N175
+  N223 --> N175
   N226 --> N175
+  N227 --> N175
 ```
 <!-- cgg:end:self -->
 
@@ -3008,8 +3010,11 @@ know](#adding-a-framework-cgg-does-not-know).
   the bound (a struct
   field's, since 0.19.0 a function's own `<T: Bound>` or
   `where T: Bound`, and since 0.19.1 an `impl<B: Bound>` block's), and
-  Go and C# type arguments, substituted into the members of the generic
-  type they are written on (`cache[*Item]`, `Box<Foo>`)
+  Go, C# and TypeScript type arguments, substituted into the members of
+  the generic type they are written on (`cache[*Item]`, `Box<Foo>`).
+  TypeScript does not follow the arguments of a base class
+  (`extends Repo<A>`), unions or `instanceof` checks, and types written
+  in JSDoc are not read
 - No daemon / watch mode, and **no on-disk cache**. Every run re-walks,
   re-parses and re-resolves from source, which is what makes a run
   reproducible from the tree alone. Parsing dominates the wall clock, so

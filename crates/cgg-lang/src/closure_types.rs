@@ -301,7 +301,7 @@ fn formal_parameters(list: Node) -> Vec<Node> {
 /// The nominal class a written parameter type names: nullability and
 /// maybe-wrappers removed ([`cgg_core::declared_type`]), type arguments
 /// cut, and only a capitalised name (a type, not a primitive keyword).
-fn nominal<'a>(lang: &str, ty: &'a str) -> Option<&'a str> {
+pub(crate) fn nominal<'a>(lang: &str, ty: &'a str) -> Option<&'a str> {
     let ty = cgg_core::declared_type(lang, ty)?;
     let ty = ty.split(['<', '[', '(', ' ']).next()?.trim();
     let last = ty.rsplit('.').next().unwrap_or(ty);

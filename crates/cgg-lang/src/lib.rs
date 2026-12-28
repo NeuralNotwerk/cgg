@@ -67,6 +67,7 @@ pub mod sql_text;
 pub mod ssm;
 pub mod tree_files;
 pub mod trpc;
+mod ts_values;
 pub mod value_copies;
 
 use std::fmt;

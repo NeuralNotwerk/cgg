@@ -1675,6 +1675,34 @@ impl BaseLinks {
         found
     }
 
+    /// Dart: [`Self::nearest_settled`] where `mixin M on Base` stands beside
+    /// a superclass. `Base` says what `M` is applied to and is no base of
+    /// `M`'s own: what the superclass derives from it comes first.
+    pub(crate) fn nearest_applied(
+        &self,
+        key: &str,
+        declares: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        let mut found: Vec<String> = Vec::new();
+        self.climb("dart", key, |k, settled| {
+            if settled && declares(k) {
+                found.push(k.to_string());
+            }
+            !settled
+        });
+        let first = found.first()?;
+        let direct = self.links.get("dart").and_then(|l| l.get(key));
+        if direct.into_iter().flatten().any(|(b, _)| *b == *first) {
+            return Some(found.swap_remove(0));
+        }
+        found.into_iter().reduce(|near, other| {
+            match self.kinship("dart", &other, &near) {
+                Kinship::Ancestor => other,
+                _ => near,
+            }
+        })
+    }
+
     /// How the class `ancestor` relates to the class `key`.
     pub(crate) fn kinship(&self, language: &str, key: &str, ancestor: &str) -> Kinship {
         if key == ancestor {

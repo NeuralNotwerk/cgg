@@ -98,7 +98,7 @@ fn dart_variables_have_the_type_of_their_value() {
                void field() { this.z.save(); } }\n",
         ),
     ]);
-    c.check("built", &["Db.save high"]);
+    c.check("built", &["Db.Db high", "Db.save high"]);
     c.check("named", &["Db.named high", "Db.save high"]);
     c.check("opened", &["Db.open high", "Db.save high"]);
     c.check("typed", &["Db.save high"]);
@@ -109,7 +109,10 @@ fn dart_variables_have_the_type_of_their_value() {
     c.check("inner", &["Zz.save high"]);
     c.check("after", &["Db.save high"]);
     // The closure's own parameter, of no known type.
-    c.check("hidden", guess);
+    c.check(
+        "hidden",
+        &["Db.Db high", "Db.save medium", "Zz.save medium"],
+    );
     c.check("alias", &["Db.save high"]);
     c.check("H.copy", &["Db.save high"]);
     c.check("H.field", &["Zz.save high"]);
