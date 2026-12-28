@@ -316,7 +316,12 @@ fn a_checked_name_is_of_the_class_it_was_checked_for() {
     }
     only(&es, "m.narrower", &["m.A3.run high", "m.B.run high"]);
     only(&es, "m.wider", &["m.A3.run high"]);
-    only(&es, "m.two", &["m.A.run medium", "m.B.run medium"]);
+    // A `B` may be an `A3`, whose own `run` it is then.
+    only(
+        &es,
+        "m.two",
+        &["m.A.run medium", "m.A3.run medium", "m.B.run medium"],
+    );
     only(&es, "m.text", &[]);
 }
 
@@ -429,4 +434,187 @@ fn many_checks_of_one_name_are_all_read() {
         g["edges"].as_array().unwrap().iter().filter(sure).count(),
         60
     );
+}
+
+#[test]
+fn a_module_name_holds_what_its_call_returns() {
+    let es = edges(&[
+        (
+            "cfg.py",
+            "class A:\n    def run(self): pass\nclass B:\n    def run(self): pass\n\
+             def make() -> A: ...\none = make()\n\
+             two = make()\ndef swap():\n    global two\n    two = B()\n\
+             lazy = None\ndef get():\n    global lazy\n    if lazy is None:\n        \
+             lazy = A()\n    lazy.run()\n\
+             if swap:\n    alt = A()\nelse:\n    alt = B()\n\
+             three = make()\n",
+        ),
+        (
+            "m.py",
+            "import cfg\nfrom cfg import one, two as t, alt\n\
+             def direct(): one.run()\n\
+             def through(): cfg.one.run()\n\
+             def reassigned(): t.run()\n\
+             def either(): alt.run()\n\
+             def own(one): one.run()\n\
+             def patched(): cfg.three.run()\n",
+        ),
+        (
+            "tests/test_m.py",
+            "import cfg\nclass R:\n    def run(self): pass\n\
+             def test_it():\n    cfg.three = R()\n",
+        ),
+    ]);
+    only(&es, "m.direct", &["cfg.A.run high"]);
+    only(&es, "m.through", &["cfg.A.run high"]);
+    // Every value it is given somewhere, none of them for certain.
+    only(
+        &es,
+        "m.reassigned",
+        &["cfg.A.run medium", "cfg.B.run medium"],
+    );
+    only(&es, "m.either", &["cfg.A.run medium", "cfg.B.run medium"]);
+    only(&es, "cfg.get", &["cfg.A.run high"]);
+    // A parameter of the name is not the module's.
+    assert!(
+        !es.iter()
+            .any(|e| e.starts_with("m.own") && e.ends_with("high"))
+    );
+    only(&es, "m.patched", &["cfg.A.run medium"]);
+}
+
+#[test]
+fn a_class_over_a_parameter_hands_out_its_argument() {
+    let head = "from typing import Generic, TypeVar\nT = TypeVar('T')\nU = TypeVar('U')\n\
+                class Pair(Generic[T, U]):\n    def one(self) -> T: ...\n    \
+                def two(self) -> U: ...\n\
+                class Box(Generic[T]):\n    def get(self) -> T: ...\n\
+                class Below(Box[B]): pass\n\
+                class New[X]:\n    def get(self) -> X: ...\n\
+                class Turned(Pair[U, T], Generic[T, U]): pass\n";
+    for (body, want) in [
+        ("def f(b: Box[A]): b.get().run()\n", "a.A.run high"),
+        ("def f(p: Pair[A, B]): p.two().run()\n", "a.B.run high"),
+        ("def f(b: Below): b.get().run()\n", "a.B.run high"),
+        ("def f(b: New[A]): b.get().run()\n", "a.A.run high"),
+        ("def f(): Box[A]().get().run()\n", "a.A.run high"),
+        ("def f(t: Turned[A, B]): t.one().run()\n", "a.B.run high"),
+    ] {
+        let es = with_runners(&format!("{head}{body}"));
+        assert!(es.contains(&format!("a.f -> {want}")), "{body}: {es:#?}");
+        let runs = es
+            .iter()
+            .filter(|e| e.starts_with("a.f") && e.contains(".run"));
+        assert_eq!(runs.count(), 1, "{body}: {es:#?}");
+    }
+    // Too few arguments say nothing of the second.
+    let es = with_runners(&format!("{head}def f(p: Pair[A]): p.two().run()\n"));
+    assert!(!es.iter().any(|e| e.contains(".run high")), "{es:#?}");
+}
+
+#[test]
+fn a_value_of_two_classes_reaches_both() {
+    let both = &["a.A.run medium", "a.B.run medium"][..];
+    for body in [
+        "def f(x: A | B): x.run()\n",
+        "from typing import Union\ndef f(x: Union[A, B]): x.run()\n",
+        "def f(c):\n    if c:\n        x = A()\n    else:\n        x = B()\n    x.run()\n",
+        "def f(x: A | B):\n    match x:\n        case other:\n            other.run()\n",
+    ] {
+        only(&with_runners(body), "a.f", both);
+    }
+}
+
+#[test]
+fn a_match_tells_the_class_of_its_case() {
+    let es = with_runners(
+        "def cls(v):\n    match v:\n        case A(): v.run()\n\
+         def named(v):\n    match v:\n        case B() as z: z.run()\n\
+         def part(v):\n    match v:\n        case [A() as z, *_]: z.run()\n\
+         def later(v):\n    match v:\n        case A(): pass\n    v = B()\n    v.run()\n",
+    );
+    only(&es, "a.cls", &["a.A.run high"]);
+    only(&es, "a.named", &["a.B.run high"]);
+    only(&es, "a.part", &["a.A.run high"]);
+    only(&es, "a.later", &["a.B.run high"]);
+}
+
+#[test]
+fn a_check_reads_attributes_guards_and_the_other_side() {
+    let es = with_runners(
+        "from typing import TypeGuard, TypeIs\n\
+         def is_a(v) -> TypeIs[A]: ...\n\
+         def is_b(v) -> TypeGuard[B]: ...\n\
+         def is_big(v) -> bool: ...\n\
+         def narrowed(v):\n    if is_a(v): v.run()\n\
+         def guarded(v):\n    if is_b(v): v.run()\n\
+         def plain(v):\n    if is_big(v): v.run()\n\
+         def other(v: A | B):\n    if isinstance(v, A): return\n    v.run()\n\
+         class K:\n    def own(self):\n        if isinstance(self.x, A): self.x.run()\n    \
+         def set(self):\n        if isinstance(self.x, A):\n            \
+         self.x = make()\n            self.x.run()\n",
+    );
+    let has = |e: &str| es.contains(e);
+    assert!(has("a.narrowed -> a.A.run high"), "{es:#?}");
+    assert!(has("a.guarded -> a.B.run high"), "{es:#?}");
+    only(&es, "a.other", &["a.B.run high"]);
+    only(&es, "a.K.own", &["a.A.run high"]);
+    for f in ["a.plain", "a.K.set"] {
+        let head = format!("{f} -> a.A.run high");
+        assert!(!has(&head), "{es:#?}");
+    }
+}
+
+#[test]
+fn an_enum_member_has_the_methods_of_its_class() {
+    let es = edges(&[(
+        "a.py",
+        "from enum import Enum\nclass A:\n    def lab(self): pass\n\
+         class E(Enum):\n    X = 1\n    def lab(self): pass\n\
+         class N:\n    X = A\n    Y = A()\n\
+         def member(): E.X.lab()\ndef cls(): N.X.lab()\ndef inst(): N.Y.lab()\n",
+    )]);
+    only(&es, "a.member", &["a.E.lab high"]);
+    // The tree's own `Enum` is a plain class: `X` is the number.
+    let own = edges(&[(
+        "a.py",
+        "class Enum: pass\nclass E(Enum):\n    X = 1\n    def lab(self): pass\n\
+         def member(): E.X.lab()\n",
+    )]);
+    assert!(!own.contains("a.member -> a.E.lab high"), "{own:#?}");
+    only(&es, "a.inst", &["a.A.lab high"]);
+}
+
+#[test]
+fn a_lambda_is_given_the_elements_of_what_it_is_mapped_over() {
+    let es = with_runners(
+        "def key(xs: list[A]): sorted(xs, key=lambda x: x.run())\n\
+         def mapped(xs: list[B]): map(lambda x: x.run(), xs)\n\
+         def first(xs: list[A]): (xs or [])[0].run()\n\
+         def copied(xs: list[B]): [*xs][0].run()\n",
+    );
+    only(&es, "a.key", &["a.A.run high"]);
+    only(&es, "a.mapped", &["a.B.run high"]);
+    only(&es, "a.first", &["a.A.run high"]);
+    // More may be added to a list written out.
+    only(&es, "a.copied", &["a.B.run medium"]);
+    // The file's own `map` may do anything with it.
+    let own = with_runners(
+        "def map(f, x): ...\ndef f(xs: list[A]): map(lambda x: x.run(), xs)\n",
+    );
+    only(&own, "a.f", &["a.map high"]);
+}
+
+#[test]
+fn an_awaited_classmethod_that_builds_its_class_returns_one() {
+    let es = edges(&[(
+        "a.py",
+        "class S:\n    @classmethod\n    async def open(cls):\n        return cls()\n    \
+         @classmethod\n    async def opt(cls, c):\n        if c: return other()\n        \
+         return cls()\n    def put(self): pass\nclass Q:\n    def put(self): pass\n\
+         async def f():\n    s = await S.open()\n    s.put()\n\
+         async def g():\n    s = await S.opt(1)\n    s.put()\n",
+    )]);
+    only(&es, "a.f", &["a.S.open high", "a.S.put high"]);
+    assert!(!es.contains("a.g -> a.S.put high"), "{es:#?}");
 }

@@ -370,3 +370,17 @@ class Router:
         "{e:#?}"
     );
 }
+
+#[test]
+fn a_parameter_any_method_stores_runs_what_that_method_is_passed() {
+    let es = edges(&[(
+        "a.py",
+        "class K:\n    def on(self, cb): self.cb = cb\n    def off(self, cb): pass\n    \
+         def fire(self): self.cb()\n\
+         class L:\n    def on(self, cb): self.cb = cb\n    def fire(self): self.cb()\n\
+         def hello(): pass\ndef other(): pass\ndef mine(): pass\n\
+         def main():\n    k = K()\n    k.on(hello)\n    k.off(other)\n    L().on(mine)\n",
+    )]);
+    assert_eq!(from(&es, "a.K.fire"), ["a.hello medium"], "{es:#?}");
+    assert_eq!(from(&es, "a.L.fire"), ["a.mine medium"], "{es:#?}");
+}

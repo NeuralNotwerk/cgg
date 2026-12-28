@@ -654,6 +654,24 @@ impl<'a> World<'a> {
             .is_some_and(|c| c.path.rsplit('.').next() == name.rsplit('.').next())
     }
 
+    /// Whether `name`, as the module `m` writes it, is a class of the tree.
+    fn declares(&self, m: u32, name: &str) -> bool {
+        let bound = |m: u32, name: &str| {
+            let bound = self.modules[m as usize].bound.get(name);
+            bound.into_iter().flatten()
+        };
+        bound(m, name).any(|b| match b {
+            PyBound::Class(_) => true,
+            PyBound::Import(spec, orig) if !orig.is_empty() => {
+                let from = self.find(m, spec);
+                from.is_some_and(|from| {
+                    bound(from, orig).any(|b| matches!(b, PyBound::Class(_)))
+                })
+            }
+            _ => false,
+        })
+    }
+
     /// Whether `c` names `Protocol` among its bases.
     fn is_protocol(&self, (m, c): Class) -> bool {
         let class = self.modules[m as usize].values;
@@ -661,6 +679,7 @@ impl<'a> World<'a> {
         class.is_some_and(|c| {
             let mut bases = c.bases.iter();
             bases.any(|b| matches!(b, PyType::Named(n, _) if last(n) == "Protocol"))
+                && !self.declares(m, "Protocol")
         })
     }
 
@@ -1464,7 +1483,9 @@ impl<'w, 'a> Eval<'w, 'a> {
             {
                 continue;
             }
-            if matches!(b, PyType::Named(name, _) if last(name) == "Protocol") {
+            if matches!(b, PyType::Named(name, _) if last(name) == "Protocol")
+                && !self.world.declares(of.0, "Protocol")
+            {
                 out.push(Base::Shape);
                 continue;
             }
@@ -1579,7 +1600,7 @@ impl<'w, 'a> Eval<'w, 'a> {
             class.is_some_and(|c| {
                 c.bases.iter().any(|b| {
                     let PyType::Named(n, _) = b else { return false };
-                    std_types::PY_ENUMS.contains(&last(n))
+                    std_types::PY_ENUMS.contains(&last(n)) && !world.declares(*m, n)
                 })
             })
         })

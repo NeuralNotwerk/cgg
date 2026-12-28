@@ -638,6 +638,10 @@ fn literal(key: &str) -> Option<&str> {
     (!k.contains(['"', '\'', '\\'])).then_some(k)
 }
 
+/// Methods looked at for the one around a call: those of a class inside
+/// that one come first.
+const MAX_BEFORE: usize = 200;
+
 /// What a call through a held value runs.
 enum Held {
     /// A method, called as `receiver.name()`.
@@ -658,8 +662,8 @@ struct Reader<'a> {
     keyed: &'a KeyedIndex,
     /// Names bound to a dict's entry.
     names: HashMap<&'a str, Vec<&'a cgg_core::EntryName>>,
-    /// The class paths the file declares.
-    classes: HashSet<&'a str>,
+    /// The file's methods: where one starts, where it ends and its class.
+    methods: Vec<(u32, u32, &'a str)>,
     cap: usize,
 }
 
@@ -765,18 +769,17 @@ impl<'a> Reader<'a> {
         };
         let recv = r.receiver_hint.as_str();
         let class = if recv == "self" {
-            self.facts
-                .definitions
+            // The last that begins before the call and holds it is the
+            // innermost.
+            let before = self
+                .methods
+                .partition_point(|(start, ..)| *start <= r.site_byte);
+            self.methods[..before]
                 .iter()
-                .filter(|d| d.start_byte <= r.site_byte && r.site_byte < d.end_byte)
-                .filter_map(|d| {
-                    let owner = d.qualified_name.rsplit_once('.')?.0;
-                    self.classes
-                        .contains(owner)
-                        .then_some((d.end_byte - d.start_byte, owner))
-                })
-                .min_by_key(|(w, _)| *w)
-                .map(|(_, owner)| (at, owner.to_string()))
+                .rev()
+                .take(MAX_BEFORE)
+                .find(|(_, end, _)| r.site_byte < *end)
+                .map(|(_, _, owner)| (at, owner.to_string()))
         } else if last(recv).starts_with(|c: char| c.is_uppercase()) {
             self.keyed.class(at, recv, 0)
         } else {
@@ -1011,10 +1014,21 @@ pub fn type_receivers(
     if wanted.is_empty() && calls_held.is_empty() && entry_calls == 0 {
         return;
     }
+    let classes: HashSet<&str> =
+        facts.classes.iter().map(|c| c.class_qn.as_str()).collect();
+    let mut methods = Vec::new();
+    if !keyed.stored_fields.is_empty() {
+        methods.extend(facts.definitions.iter().filter_map(|d| {
+            let owner = d.qualified_name.rsplit_once('.')?.0;
+            let of = classes.contains(owner);
+            of.then_some((d.start_byte, d.end_byte, owner))
+        }));
+        methods.sort_unstable();
+    }
     let reader = Reader {
         me: keyed.by_file.get(&facts.file).copied(),
         names,
-        classes: facts.classes.iter().map(|c| c.class_qn.as_str()).collect(),
+        methods,
         path: &facts.path,
         facts,
         locals: crate::scope::FileLocals::build(facts),

@@ -542,7 +542,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Language | Cross-file resolution | Type inference | Notes | Files |
 | -------- | --------------------- | -------------- | ----- | ----- |
 | Rust | pub-use chains, Cargo.toml crate names | params, `Foo::new()`, tuple results, unit structs | Module paths from src/ | `.rs` |
-| Python | from-import, import-as | params, `Foo()`, `self.x = Foo()`, `x: Foo`, elements of typed collections (`list[Foo]`), `with`, `await`, declared results, `isinstance` | `__init__.py` package walk; `.ipynb` supported; Jinja/Django templates read as a function `Jinja_<file>` (rendered, included, macros imported) | `.py` `.pyi` `.ipynb`, templates `.j2` `.jinja` `.jinja2` and `.html` `.htm` `.xml` `.txt` under `templates/` with a template tag |
+| Python | from-import, import-as | params, `Foo()`, `self.x = Foo()`, `x: Foo`, elements of typed collections (`list[Foo]`), `with`, `await`, declared results, module-level values, unions, `Generic[T]`, `isinstance` and `match` | `__init__.py` package walk; `.ipynb` supported; Jinja/Django templates read as a function `Jinja_<file>` (rendered, included, macros imported) | `.py` `.pyi` `.ipynb`, templates `.j2` `.jinja` `.jinja2` and `.html` `.htm` `.xml` `.txt` under `templates/` with a template tag |
 | JavaScript | ESM import, CJS require(), `await import()` | `new Foo()` | exports.fn, defineGetter; AngularJS 1.x injection by service name (`dispatch`, low), `$routeProvider`/`$stateProvider` routes and template `ng-click`-style bindings as entries | `.js` `.mjs` `.cjs` `.jsx` |
 | TypeScript | ESM import, `await import()` | params, `new Foo()`, call results, elements of arrays, `Set`, `Map` and `Promise`, lambda parameters, type parameter bounds | Delegates to JS walker; InversifyJS `@inject` calls to the bound class (`dispatch`, low); Angular template and `host` bindings (`templateUrl` file or inline `template`) as `ui` entries on the component members they call, or on those of a field declared as a class | `.ts` `.tsx` `.mts` `.cts` |
 | Go | package imports | params, `var T`, `New*()`, struct fields, call and method results, slice elements and `range` values, channel values, type assertions and type switch cases | Interface methods, func literals | `.go` |
@@ -3007,7 +3007,8 @@ know](#adding-a-framework-cgg-does-not-know).
   QL (also between Java, Kotlin, Scala and Groovy, where the override is
   marked), SystemVerilog classes (a virtual method to its overrides),
   Objective-C superclasses, protocols and categories, Go interfaces
-  (satisfied structurally) and Clojure protocols and multimethods; does not
+  and Python `Protocol`s (satisfied structurally) and Clojure protocols and
+  multimethods; does not
   handle generics or fully dynamic typing in general. What it does read:
   TypeScript computed types on function locals and `this.` fields
   (`ReturnType<typeof f>`, `InstanceType<typeof C>`, `Awaited<…>`;
@@ -3016,9 +3017,9 @@ know](#adding-a-framework-cgg-does-not-know).
   the bound (a struct
   field's, since 0.19.0 a function's own `<T: Bound>` or
   `where T: Bound`, and since 0.19.1 an `impl<B: Bound>` block's), and
-  Go, C#, Java, Groovy and TypeScript type arguments, substituted into the
-  members of the generic type they are written on (`cache[*Item]`,
-  `Box<Foo>`).
+  Go, C#, Java, Groovy, TypeScript and Python type arguments, substituted
+  into the members of the generic type they are written on (`cache[*Item]`,
+  `Box<Foo>`, `Box[Foo]`).
   TypeScript does not follow the arguments of a base class
   (`extends Repo<A>`), unions or `instanceof` checks, and types written
   in JSDoc are not read
@@ -3077,8 +3078,8 @@ flight.
   C++ virtual methods and member-pointer tables, class inheritance in
   Python, Java, C#, F#, Kotlin, Scala, Groovy, TS, JS, Swift, Dart, PHP,
   Ruby, Solidity, Apex and QL, SystemVerilog classes, Objective-C
-  superclasses, protocols and categories, Go interfaces, and Clojure
-  protocols and multimethods.
+  superclasses, protocols and categories, Go interfaces, Python
+  `Protocol`s, and Clojure protocols and multimethods.
   An Objective-C protocol in a header that C or C++ reads too
   (`#ifdef __OBJC__`, or C++ beside it) has no callable, so only its
   adopters' overrides are linked. The members of a C++ class in an `.mm`

@@ -15,6 +15,10 @@ use cgg::{RunOptions, analyze};
 type Confs = BTreeMap<(String, String), BTreeSet<String>>;
 
 fn confs(files: &[(&str, &str)]) -> Confs {
+    confs_with(files, |_| {})
+}
+
+fn confs_with(files: &[(&str, &str)], set: impl Fn(&mut RunOptions)) -> Confs {
     let td = tempfile::TempDir::new().unwrap();
     for (name, body) in files {
         let p = td.path().join(name);
@@ -23,6 +27,7 @@ fn confs(files: &[(&str, &str)]) -> Confs {
     }
     let mut opts = RunOptions::new(vec![td.path().to_path_buf()]);
     opts.no_entry_nodes = true;
+    set(&mut opts);
     let o = analyze(&opts).expect("analyze");
     let g = &o.graph;
     let mut out = Confs::new();
@@ -469,5 +474,48 @@ fn an_import_of_the_callee_module_or_file_still_vouches() {
     assert!(
         get(&rel, "check", "Filters").is_some_and(|s| s.contains("high")),
         "{rel:?}"
+    );
+}
+
+/// `--dynamic-dispatch` links a Python `Protocol` to the classes that have
+/// its every method, whether they name it or not.
+#[test]
+fn a_python_protocol_reaches_the_classes_that_fit_it() {
+    let files = &[
+        (
+            "p.py",
+            "from typing import Protocol\nclass Store(Protocol):\n    \
+             def save(self): ...\n    def load(self): ...\n\
+             class Named(Store):\n    def save(self): pass\n    def load(self): pass\n\
+             def use(s: Store): s.save()\n",
+        ),
+        (
+            "q.py",
+            "class Base:\n    def load(self): pass\n\
+             class Disk(Base):\n    def save(self): pass\n\
+             class Half:\n    def save(self): pass\n",
+        ),
+        (
+            "tests/test_p.py",
+            "class Fake:\n    def save(self): pass\n    def load(self): pass\n",
+        ),
+    ];
+    let on = confs_with(files, |o| o.dynamic_dispatch = true);
+    let low = |dst: &str, src: &str| {
+        let c = get(&on, src, dst).map(|c| c.iter().map(String::as_str).collect());
+        c == Some(vec!["low"])
+    };
+    assert!(low("q.Disk.save", "p.Store.save"), "{on:#?}");
+    assert!(low("q.Base.load", "p.Store.load"), "{on:#?}");
+    assert!(
+        get(&on, "p.Store.save", "p.Named.save").is_some(),
+        "{on:#?}"
+    );
+    assert!(get(&on, "p.Store.save", "q.Half.save").is_none(), "{on:#?}");
+    assert!(!on.keys().any(|(_, d)| d.contains("Fake")), "{on:#?}");
+    let off = confs(files);
+    assert!(
+        get(&off, "p.Store.save", "q.Disk.save").is_none(),
+        "{off:#?}"
     );
 }
