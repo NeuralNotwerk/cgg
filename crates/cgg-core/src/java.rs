@@ -155,6 +155,8 @@ pub enum JavaTarget {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JavaLambda {
     pub start_byte: u32,
+    /// How many parameters it has.
+    pub count: u16,
     pub target: JavaTarget,
     /// The expressions it returns the value of.
     pub returns: Vec<u32>,

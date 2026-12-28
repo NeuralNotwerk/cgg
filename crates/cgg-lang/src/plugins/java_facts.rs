@@ -928,8 +928,20 @@ impl<'a> Reader<'a> {
 
     fn lambda(&mut self, node: Node) -> u32 {
         let at = self.out.lambdas.len() as u32;
+        let count = node.child_by_field_name("parameters").map_or(0, |p| {
+            let mut c = p.walk();
+            match p.kind() {
+                "identifier" => 1,
+                _ => p
+                    .named_children(&mut c)
+                    .filter(|k| !k.is_extra())
+                    .count()
+                    .min(999) as u16,
+            }
+        });
         self.out.lambdas.push(JavaLambda {
             start_byte: node.start_byte() as u32,
+            count,
             target: JavaTarget::Unknown,
             returns: Vec::new(),
         });

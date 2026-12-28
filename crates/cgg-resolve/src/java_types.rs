@@ -30,6 +30,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 mod library;
+mod overload;
 
 /// How many types a class may inherit from and still be read.
 const MAX_BASES: usize = 256;
@@ -873,7 +874,9 @@ fn is_primitive(name: &str) -> bool {
 fn object_method<'a>(name: &str) -> Option<Ty<'a>> {
     Some(match name {
         "toString" => outside("java.lang.String"),
-        "equals" | "hashCode" | "notify" | "notifyAll" | "wait" => outside("int"),
+        "equals" => outside("boolean"),
+        "hashCode" => outside("int"),
+        "notify" | "notifyAll" | "wait" => outside("java.lang.Object"),
         "getClass" => outside("java.lang.Class"),
         _ => return None,
     })
@@ -973,7 +976,7 @@ impl<'w, 'a> Eval<'w, 'a> {
     fn needs(&mut self, on: u32) -> bool {
         !matches!(
             self.java.exprs[on as usize].1,
-            JavaExpr::This(_)
+            JavaExpr::This(0)
                 | JavaExpr::Super
                 | JavaExpr::New { .. }
                 | JavaExpr::Value(_)
@@ -1264,6 +1267,9 @@ impl<'w, 'a> Eval<'w, 'a> {
                         None => self.member_beyond(&Ty::Class(*c, None)),
                     }
                 }
+                Ty::Outside(p, _) if library::constant(p, name).is_some() => {
+                    library::constant(p, name).unwrap_or(Ty::Unknown)
+                }
                 // `Map.Entry`, `TimeUnit.SECONDS`.
                 Ty::Outside(p, _) if is_type_name(name) => {
                     let path = Cow::Owned(format!("{p}.{name}"));
@@ -1354,6 +1360,7 @@ impl<'w, 'a> Eval<'w, 'a> {
             let own = self.w.own_args(c);
             let found = self.w.methods(c, &own, name, args.len());
             if !found.is_empty() {
+                let found = self.choose(found, args);
                 return self.result(&found, args);
             }
             let k = &self.w.classes[c];
@@ -1377,6 +1384,7 @@ impl<'w, 'a> Eval<'w, 'a> {
                 Named::Class(c) => {
                     let found = self.w.methods(c, &None, name, args.len());
                     if !found.is_empty() {
+                        let found = self.choose(found, args);
                         return self.result(&found, args);
                     }
                 }
@@ -1443,9 +1451,10 @@ impl<'w, 'a> Eval<'w, 'a> {
         let found = self.w.methods(c, of, name, args.len());
         let class = &self.w.classes[c];
         if !found.is_empty() {
+            let found = self.choose(found, args);
             let doubt = found.iter().any(|(f, _)| {
                 let k = self.w.owner_of(*f);
-                self.w.classes[k].copied && f.0 != self.file || class.open && k != c
+                self.w.classes[k].copied && f.0 != self.file
             });
             let ty = self.result(&found, args);
             let defs = found.into_iter().map(|(f, _)| f).collect();
@@ -1534,7 +1543,6 @@ impl<'w, 'a> Eval<'w, 'a> {
         but: u32,
     ) -> Vec<(u32, Ty<'a>)> {
         let mut bound = Vec::new();
-        let m = self.w.function(f);
         let mut later = Vec::new();
         for (i, a) in args.iter().enumerate() {
             if *a == but {
@@ -1823,6 +1831,7 @@ impl<'w, 'a> Eval<'w, 'a> {
         place: usize,
         at: usize,
     ) -> Ty<'a> {
+        let found = self.choose(found.to_vec(), args);
         let mut out: Option<Ty> = None;
         for (f, of) in found.iter().take(16) {
             let owner = self.w.owner_of(*f);

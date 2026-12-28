@@ -5371,8 +5371,9 @@ pub fn resolve(
                         } else if cids.len() > 1
                             && cids.len() > fanout_cap
                             // The methods of one Julia function: the callee
-                            // is known, as in `one_method`.
-                            && (lang != "julia" || fanout_cap == 0)
+                            // is known, as in `one_method`; the
+                            // overloads of one Java method.
+                            && (!matches!(lang.as_str(), "julia" | "java") || fanout_cap == 0)
                         {
                             capped = cids.len() as u32;
                             None

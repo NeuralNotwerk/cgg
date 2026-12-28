@@ -2,6 +2,7 @@
 //! give of their type arguments, and what an outside type's method may give
 //! at all.
 
+use super::overload::number;
 use super::{
     Args, Eval, Ty, args_of, argument, object_method, outside, package_of, plain,
 };
@@ -169,10 +170,11 @@ fn of_kind<'a>(k: Kind, on: &Ty<'a>, args: &Args<'a>, name: &str) -> Option<Ty<'
         (Kind::Collection, "stream" | "parallelStream") => {
             of("java.util.stream.Stream", vec![at(0)])
         }
+        (Kind::Collection | Kind::Map, "size" | "indexOf") => outside("int"),
         (
             Kind::Collection | Kind::Map,
-            "size" | "isEmpty" | "contains" | "indexOf" | "containsKey" | "containsValue",
-        ) => outside("int"),
+            "isEmpty" | "contains" | "containsKey" | "containsValue",
+        ) => outside("boolean"),
         (
             Kind::Map,
             "get" | "put" | "remove" | "getOrDefault" | "putIfAbsent" | "computeIfAbsent"
@@ -257,8 +259,14 @@ pub(super) fn result<'a>(
         None => Ty::Unknown,
     };
     match (k, name) {
-        (Kind::Stream | Kind::Numbers, "mapToInt" | "mapToLong" | "mapToDouble") => {
+        (Kind::Stream | Kind::Numbers, "mapToInt" | "asIntStream") => {
             outside("java.util.stream.IntStream")
+        }
+        (Kind::Stream | Kind::Numbers, "mapToLong" | "asLongStream") => {
+            outside("java.util.stream.LongStream")
+        }
+        (Kind::Stream | Kind::Numbers, "mapToDouble" | "asDoubleStream") => {
+            outside("java.util.stream.DoubleStream")
         }
         (Kind::Stream, "map") => {
             let to = lambda(e, at(0));
@@ -270,13 +278,10 @@ pub(super) fn result<'a>(
         }
         (Kind::Stream | Kind::Optional, "flatMap") => lambda(e, at(0)),
         (Kind::Numbers, "mapToObj") => {
-            let to = lambda(e, outside("int"));
+            let to = lambda(e, number(path));
             of("java.util.stream.Stream", vec![to])
         }
-        (Kind::Numbers, "boxed") => of(
-            "java.util.stream.Stream",
-            vec![outside("java.lang.Integer")],
-        ),
+        (Kind::Numbers, "boxed") => of("java.util.stream.Stream", vec![boxed(path)]),
         (Kind::Numbers, "filter" | "map" | "sorted" | "distinct" | "limit" | "peek") => {
             on.clone()
         }
@@ -380,8 +385,26 @@ fn opaque<'a>(
     }
     let given = || Ty::Outside(Cow::Owned(package_of(path).to_string()), None);
     if gives_own(path) {
-        return match name {
-            "append" | "insert" | "reverse" => Ty::Outside(Cow::Owned(path.into()), None),
+        return match (path, name) {
+            ("java.lang.String", "length" | "indexOf" | "lastIndexOf" | "compareTo") => {
+                outside("int")
+            }
+            (
+                "java.lang.String",
+                "contains" | "endsWith" | "equalsIgnoreCase" | "isBlank" | "isEmpty"
+                | "matches" | "startsWith",
+            ) => outside("boolean"),
+            (
+                "java.lang.String",
+                "concat" | "copyValueOf" | "format" | "formatted" | "intern" | "join"
+                | "repeat" | "replace" | "replaceAll" | "replaceFirst" | "strip"
+                | "stripIndent" | "substring" | "toLowerCase" | "toUpperCase" | "trim"
+                | "valueOf",
+            ) => outside("java.lang.String"),
+            (
+                "java.lang.StringBuilder" | "java.lang.StringBuffer",
+                "append" | "insert" | "reverse",
+            ) => Ty::Outside(Cow::Owned(path.into()), None),
             _ => given(),
         };
     }
@@ -395,6 +418,21 @@ fn opaque<'a>(
         }
     }
     given()
+}
+
+/// A constant of the wrapper classes and of `Math`.
+pub(super) fn constant<'a>(path: &str, name: &str) -> Option<Ty<'a>> {
+    let of = path.strip_prefix("java.lang.")?;
+    if of == "Math" {
+        return matches!(name, "E" | "PI").then(|| outside("double"));
+    }
+    let of = super::overload::unboxed(path)?;
+    match name {
+        "MAX_VALUE" | "MIN_VALUE" | "MIN_NORMAL" | "NaN" | "NEGATIVE_INFINITY"
+        | "POSITIVE_INFINITY" => Some(outside(of)),
+        "BYTES" | "MAX_EXPONENT" | "MIN_EXPONENT" | "SIZE" => Some(outside("int")),
+        _ => None,
+    }
 }
 
 /// Types whose methods give only what the library declares, whatever they
@@ -486,7 +524,11 @@ pub(super) fn static_result<'a>(
             if name == "stream" || path == "java.util.stream.Stream" {
                 match item {
                     Ty::Outside(p, _) if matches!(&*p, "int" | "long" | "double") => {
-                        outside("java.util.stream.IntStream")
+                        outside(match &*p {
+                            "int" => "java.util.stream.IntStream",
+                            "long" => "java.util.stream.LongStream",
+                            _ => "java.util.stream.DoubleStream",
+                        })
                     }
                     t => of("java.util.stream.Stream", vec![t]),
                 }
@@ -537,15 +579,15 @@ pub(super) fn functional<'a>(
         _ => path.strip_prefix("java.util.function.")?,
     };
     let truth = || outside("boolean");
-    let number = || outside("int");
+    let number = || number(name);
     Some(match name {
         "Function" => (vec![at(0)], at(1)),
         "BiFunction" => (vec![at(0), at(1)], at(2)),
         "UnaryOperator" => (vec![at(0)], at(0)),
         "BinaryOperator" => (vec![at(0), at(0)], at(0)),
         "Supplier" => (Vec::new(), at(0)),
-        "Consumer" => (vec![at(0)], number()),
-        "BiConsumer" => (vec![at(0), at(1)], number()),
+        "Consumer" => (vec![at(0)], Ty::Unknown),
+        "BiConsumer" => (vec![at(0), at(1)], Ty::Unknown),
         "Predicate" => (vec![at(0)], truth()),
         "BiPredicate" => (vec![at(0), at(1)], truth()),
         "ToIntFunction" | "ToLongFunction" | "ToDoubleFunction" => {
@@ -555,7 +597,7 @@ pub(super) fn functional<'a>(
             (vec![at(0), at(1)], number())
         }
         "IntFunction" | "LongFunction" | "DoubleFunction" => (vec![number()], at(0)),
-        "ObjIntConsumer" | "ObjLongConsumer" => (vec![at(0), number()], number()),
+        "ObjIntConsumer" | "ObjLongConsumer" => (vec![at(0), number()], Ty::Unknown),
         "Comparator" => (vec![at(0), at(0)], number()),
         _ => return None,
     })
@@ -608,7 +650,7 @@ pub(super) fn lambda<'a>(
             0,
             0,
         ) => of(0),
-        (Kind::Numbers, ..) => outside("int"),
+        (Kind::Numbers, ..) => number(path),
         _ => Ty::Unknown,
     }
 }
@@ -678,5 +720,14 @@ fn item_of<'a>(e: &mut Eval<'_, 'a>, call: u32, depth: u32) -> Ty<'a> {
             _ => Ty::Unknown,
         },
         _ => Ty::Unknown,
+    }
+}
+
+/// The element of a numeric stream as an object.
+fn boxed<'a>(path: &str) -> Ty<'a> {
+    match path {
+        "java.util.stream.LongStream" => outside("java.lang.Long"),
+        "java.util.stream.DoubleStream" => outside("java.lang.Double"),
+        _ => outside("java.lang.Integer"),
     }
 }
