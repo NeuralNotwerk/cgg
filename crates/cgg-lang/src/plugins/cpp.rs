@@ -970,15 +970,10 @@ impl<'a> CppWalker<'a> {
                 "identifier" | "qualified_identifier" => {
                     Some(format!("{}()", self.text(f)))
                 }
-                // `this->make()`
-                "field_expression" => {
-                    let part = |n: &str| f.child_by_field_name(n);
-                    part("argument")
-                        .filter(|a| a.kind() == "this")
-                        .and_then(|_| part("field"))
-                        .filter(|m| m.kind() == "field_identifier")
-                        .map(|m| format!("this->{}()", self.text(m)))
-                }
+                // `this->make()`, `x.pool().make()`
+                "field_expression" => Some(self.text(f))
+                    .filter(|t| t.len() < LONGEST_VALUE)
+                    .map(|t| format!("{t}()")),
                 "template_function" => {
                     let cast = f.child_by_field_name("name").is_some_and(|n| {
                         cgg_core::stdlib::is_cast_intrinsic("cpp", self.text(n))
@@ -993,6 +988,17 @@ impl<'a> CppWalker<'a> {
                 }
                 _ => None,
             }),
+            // `&d`, `*p`, `&x.d`
+            "pointer_expression" => field("argument")
+                .map(unwrap_parens)
+                .filter(|a| {
+                    matches!(
+                        a.kind(),
+                        "identifier" | "field_expression" | "this" | "call_expression"
+                    )
+                })
+                .map(|_| self.text(value).to_string())
+                .filter(|t| t.len() < LONGEST_VALUE),
             _ => None,
         };
         if let Some(written) = written {
@@ -2428,6 +2434,9 @@ fn is_pointer_declarator(node: Node) -> bool {
         }
     }
 }
+
+/// The longest expression kept as what an `auto` variable is given.
+const LONGEST_VALUE: usize = 2_000;
 
 /// Rightmost `name` field. `math::Calc::add` nests qualified identifiers,
 /// and `child_by_field_name` returns the first, which is not the method.

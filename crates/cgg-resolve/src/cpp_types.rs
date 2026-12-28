@@ -9,7 +9,7 @@
 //! the propagator reads a declared type.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
 
 use cgg_core::stdlib::{CPP_SHARED_FROM_THIS, CPP_SMART_POINTER_MAKERS};
 use cgg_core::{
@@ -21,6 +21,10 @@ use rayon::prelude::*;
 use crate::cpp_scope::{join, last_segment, named_scopes, prefixes, scope_of};
 use crate::spans::SpanIndex;
 use crate::type_hints::enclosing_def;
+
+mod chains;
+
+use chains::{Chain, Vars};
 
 /// What a value is: its class, and the class `->` reaches through it when
 /// that is another.
@@ -52,16 +56,41 @@ struct Function<'a> {
     gives: OnceLock<Value>,
 }
 
+/// How a class declares a field.
+enum FieldAs<'a> {
+    /// By the class's name, or a class template's and what it holds.
+    Class {
+        file: &'a FileFacts,
+        class: Option<&'a str>,
+        held: Option<&'a str>,
+    },
+    /// With a type only the tree settles, in the class of the path `of`.
+    Written {
+        file: &'a FileFacts,
+        of: &'a str,
+        typed: &'a CppTyped,
+    },
+}
+
 /// The run's C++ classes, aliases and the functions asked about.
 struct Tables<'a> {
     /// Class paths, inline namespaces left out.
     classes: HashSet<String>,
+    /// Class name → the paths of the classes of the name.
+    paths: HashMap<String, Vec<String>>,
     /// Their last segments.
     names: HashSet<String>,
     aliases: HashMap<String, Vec<Alias<'a>>>,
     /// Class name → its bases as written, the scope and the file of each.
     bases: HashMap<String, Vec<Alias<'a>>>,
     functions: HashMap<&'a str, Vec<Function<'a>>>,
+    /// Name → class name → which of `functions` are members of it.
+    members: HashMap<&'a str, HashMap<String, Vec<usize>>>,
+    /// Class name and field → its declarations. Read for chains of members
+    /// only.
+    fields: HashMap<(&'a str, &'a str), Vec<FieldAs<'a>>>,
+    /// The bases of the classes asked about so far.
+    direct: RwLock<HashMap<String, Arc<Vec<String>>>>,
     inline: HashSet<String>,
 }
 
@@ -72,10 +101,14 @@ impl<'a> Tables<'a> {
     fn build(files: &[&'a FileFacts], asked: &HashSet<&str>) -> Self {
         let mut t = Self {
             classes: HashSet::new(),
+            paths: HashMap::new(),
             names: HashSet::new(),
             aliases: HashMap::new(),
             bases: HashMap::new(),
             functions: HashMap::new(),
+            members: HashMap::new(),
+            fields: HashMap::new(),
+            direct: RwLock::default(),
             inline: files
                 .iter()
                 .flat_map(|f| &f.cpp_using)
@@ -97,7 +130,9 @@ impl<'a> Tables<'a> {
                         file: f,
                     }));
                 }
-                t.classes.insert(path);
+                if t.classes.insert(path.clone()) {
+                    t.paths.entry(name.to_string()).or_default().push(path);
+                }
             }
             for a in &f.type_aliases {
                 // One written in a function's body is that body's.
@@ -132,18 +167,66 @@ impl<'a> Tables<'a> {
                     && !d.attributes.iter().any(|a| a == "macro")
                 {
                     let home = t.path(scope_of(&d.qualified_name).unwrap_or(""));
-                    t.functions.entry(d.simple_name.as_str()).or_default().push(
-                        Function {
-                            home,
-                            file: f,
-                            def: d,
-                            gives: OnceLock::new(),
-                        },
-                    );
+                    let name = d.simple_name.as_str();
+                    let of = t.functions.entry(name).or_default();
+                    if !home.is_empty() {
+                        let class = last_segment(&home).to_string();
+                        let members = t.members.entry(name).or_default();
+                        members.entry(class).or_default().push(of.len());
+                    }
+                    of.push(Function {
+                        home,
+                        file: f,
+                        def: d,
+                        gives: OnceLock::new(),
+                    });
                 }
             }
         }
         t
+    }
+
+    fn add_fields(&mut self, files: &[&'a FileFacts]) {
+        for f in files {
+            for x in &f.field_types {
+                let held = x.field.strip_suffix(DEREF_SUFFIX);
+                let field = held.unwrap_or(&x.field);
+                let of = self.fields.entry((&x.owner, field)).or_default();
+                let ty = Some(x.type_name.as_str());
+                // `Box<T> b;` is two entries.
+                if let Some(FieldAs::Class { file, class, held: h }) = of.last_mut()
+                    && std::ptr::eq(*file, *f)
+                {
+                    let slot = if held.is_some() { h } else { class };
+                    if slot.is_none() || *slot == ty {
+                        *slot = ty;
+                        continue;
+                    }
+                }
+                of.push(FieldAs::Class {
+                    file: f,
+                    class: ty.filter(|_| held.is_none()),
+                    held: ty.filter(|_| held.is_some()),
+                });
+            }
+            for t in &f.cpp_typed {
+                if let CppPlace::Field(of) = &t.place {
+                    let owner = crate::cross_file::cpp_class_name(of);
+                    // Its spelling said a part of it.
+                    let all = self.fields.entry((owner, &t.name)).or_default();
+                    if let Some(FieldAs::Class { file, .. }) = all.last()
+                        && std::ptr::eq(*file, *f)
+                    {
+                        all.pop();
+                    }
+                    all.push(FieldAs::Written {
+                        file: f,
+                        of,
+                        typed: t,
+                    });
+                }
+            }
+        }
     }
 
     /// A scope path without template arguments, unnamed and inline
@@ -301,7 +384,7 @@ impl<'a> Tables<'a> {
             return Value::default();
         }
         if on_this.is_some() {
-            return self.on_this(last, scope, f, depth);
+            return self.on_this(last, scope, depth);
         }
         let readings = self.readings(callee, scope, f);
         // `Name(1)` makes a `Name`.
@@ -314,16 +397,16 @@ impl<'a> Tables<'a> {
         let Some(all) = self.functions.get(last) else {
             return Value::default();
         };
-        let call = Call {
-            argument: sole_argument(callee),
+        let call = sole_argument(callee).map(|argument| Call {
+            argument,
             scope,
             file: f,
-        };
+        });
         for path in &readings {
             let home = scope_of(path).unwrap_or("");
             let mut here = all.iter().filter(|x| x.home == home).peekable();
             if here.peek().is_some() {
-                return self.agreed(here, &call, depth);
+                return self.agreed(here, call.as_ref(), depth);
             }
         }
         // Found by inheritance, a `using` elsewhere or an argument's type:
@@ -338,7 +421,7 @@ impl<'a> Tables<'a> {
                         || !self.classes.contains(&x.home)
                         || near.contains(last_segment(&x.home))
                 });
-                self.agreed(found, &call, depth)
+                self.agreed(found, call.as_ref(), depth)
             }
             Some(of) => {
                 let ends = |a: &str, b: &str| {
@@ -348,33 +431,28 @@ impl<'a> Tables<'a> {
                 let of_it = |x: &&Function| {
                     !x.home.is_empty() && (ends(&x.home, of) || ends(of, &x.home))
                 };
-                self.agreed(all.iter().filter(of_it), &call, depth)
+                self.agreed(all.iter().filter(of_it), call.as_ref(), depth)
             }
         }
     }
 
     /// What the member `name` that `this->name()` calls in `scope` gives:
     /// the class's own, else what every member of the name returns.
-    fn on_this(&self, name: &str, scope: &str, f: &FileFacts, depth: u8) -> Value {
+    fn on_this(&self, name: &str, scope: &str, depth: u8) -> Value {
         let all = self.functions.get(name).map_or(&[][..], Vec::as_slice);
         let class = prefixes(scope).find(|p| self.classes.contains(*p));
         let Some(class) = class else {
             return Value::default();
         };
-        let call = Call {
-            argument: None,
-            scope,
-            file: f,
-        };
         let mut own = all.iter().filter(|x| x.home == class).peekable();
         if own.peek().is_some() {
-            return self.agreed(own, &call, depth);
+            return self.agreed(own, None, depth);
         }
         let near = self.ancestors(scope);
         let members = all.iter().filter(|x| {
             self.classes.contains(&x.home) && near.contains(last_segment(&x.home))
         });
-        self.agreed(members, &call, depth)
+        self.agreed(members, None, depth)
     }
 
     /// The names of the classes around `scope` and of all their bases.
@@ -385,20 +463,23 @@ impl<'a> Tables<'a> {
             .map(|p| last_segment(p).to_string())
             .collect();
         while let Some(class) = open.pop() {
-            for b in self.bases.get(&class).into_iter().flatten() {
-                let base = self.named(b.target, &b.scope, b.file, DEPTH);
-                open.extend(base.class.filter(|c| !seen.contains(c)));
-            }
+            open.extend(self.bases_of(&class).filter(|c| !seen.contains(c)));
             seen.insert(class);
         }
         seen
+    }
+
+    /// The names of the classes `class` derives from.
+    fn bases_of(&self, class: &str) -> impl Iterator<Item = String> {
+        let all = self.bases.get(class).into_iter().flatten();
+        all.filter_map(|b| self.named(b.target, &b.scope, b.file, DEPTH).class)
     }
 
     /// What all of `functions` return, when that is one type.
     fn agreed<'f>(
         &self,
         functions: impl Iterator<Item = &'f Function<'a>>,
-        call: &Call<'_>,
+        call: Option<&Call<'_>>,
         depth: u8,
     ) -> Value
     where
@@ -422,12 +503,13 @@ impl<'a> Tables<'a> {
     /// What `x` returns, a template parameter in it read as the argument
     /// the call writes (`make<Dog>()` of `template <class T> Own<T>
     /// make();`).
-    fn returned(&self, x: &Function<'_>, call: &Call<'_>, depth: u8) -> Value {
+    fn returned(&self, x: &Function<'_>, call: Option<&Call<'_>>, depth: u8) -> Value {
         let written = &x.def.declared_return;
         let is_param = |t: &str| x.file.cpp_type_params.iter().any(|p| p == t);
         let given = || {
-            let argument = call.argument?;
-            self.named(argument, call.scope, call.file, depth - 1).class
+            let call = call?;
+            self.named(call.argument, call.scope, call.file, depth.saturating_sub(1))
+                .class
         };
         let ty = bare_type(written);
         if is_param(ty) {
@@ -452,6 +534,32 @@ impl<'a> Tables<'a> {
         }
     }
 
+    /// What `written`, the type or the value of a variable declared at `at`,
+    /// makes it.
+    fn valued(
+        &self,
+        written: &str,
+        vars: &Vars<'a>,
+        scope: &str,
+        at: u32,
+        depth: u8,
+    ) -> Value {
+        if written == "this" {
+            return Value {
+                class: self.around(scope),
+                pointee: None,
+            };
+        }
+        let own = whole_call(written).is_some_and(|c| c.starts_with(ON_THIS));
+        if let Some(chain) = chains::expression(written).filter(|_| !own) {
+            return self.chained(&chain, vars, scope, at, depth);
+        }
+        match written.strip_suffix("()") {
+            Some(callee) => self.called(callee, scope, vars.file, depth),
+            None => self.named(written, scope, vars.file, depth),
+        }
+    }
+
     /// The innermost class around `scope`.
     fn around(&self, scope: &str) -> Option<String> {
         prefixes(scope)
@@ -460,10 +568,9 @@ impl<'a> Tables<'a> {
     }
 }
 
-/// A call as its result's type reads it.
+/// The one template argument a call writes.
 struct Call<'a> {
-    /// The template argument it writes, when it writes one.
-    argument: Option<&'a str>,
+    argument: &'a str,
     scope: &'a str,
     file: &'a FileFacts,
 }
@@ -485,7 +592,7 @@ fn sole_argument(callee: &str) -> Option<&str> {
 }
 
 /// `const ns::T<U>* const` → `ns::T<U>`.
-fn bare_type(written: &str) -> &str {
+pub(crate) fn bare_type(written: &str) -> &str {
     let mut ty = written.trim();
     loop {
         let next = ["const ", "volatile ", "typename ", "struct ", "class "]
@@ -574,7 +681,14 @@ pub fn settle(all: &mut [FileFacts]) {
     let settled: Vec<Option<Settled>> = {
         let files: Vec<&FileFacts> = all.iter().filter(|f| f.language == "cpp").collect();
         let mut asked: HashSet<&str> = HashSet::new();
+        let mut chained = false;
         for f in &files {
+            let values = f.cpp_typed.iter();
+            let values = values.filter_map(|t| chains::expression(&t.written));
+            for c in values.chain(f.references.iter().filter_map(chains::receiver)) {
+                chained = true;
+                c.callees(&mut asked);
+            }
             let made = f.cpp_typed.iter().map(|t| t.written.as_str());
             let callees = made
                 .filter_map(|w| w.strip_suffix("()"))
@@ -595,7 +709,10 @@ pub fn settle(all: &mut [FileFacts]) {
             let cpp = |d: &DefRecord| d.cpp_member || !d.declared_return.is_empty();
             f.language == "objc" && f.definitions.iter().any(cpp)
         }));
-        let tables = Tables::build(&files, &asked);
+        let mut tables = Tables::build(&files, &asked);
+        if chained {
+            tables.add_fields(&files);
+        }
         all.par_iter()
             .map(|f| (f.language == "cpp").then(|| read(&tables, f)))
             .collect()
@@ -694,30 +811,30 @@ fn read(tables: &Tables<'_>, f: &FileFacts) -> Settled {
         .enumerate()
         .filter_map(|(i, r)| Some((i, called_receiver(r)?)))
         .collect();
-    if f.cpp_typed.is_empty() && calls.is_empty() {
+    let chains: Vec<(usize, Chain<'_>)> = f
+        .references
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| Some((i, chains::receiver(r)?)))
+        .collect();
+    if f.cpp_typed.is_empty() && calls.is_empty() && chains.is_empty() {
         return out;
     }
     let spans = SpanIndex::build(&f.definitions);
+    let vars = Vars::new(f, &spans);
     let scope_at = |byte: u32| {
         let d = enclosing_def(f, &spans, byte);
         tables.path(d.and_then(|d| scope_of(&d.qualified_name)).unwrap_or(""))
     };
-    let value = |written: &str, scope: &str| match written.strip_suffix("()") {
-        _ if written == "this" => Value {
-            class: tables.around(scope),
-            pointee: None,
-        },
-        Some(callee) => tables.called(callee, scope, f, DEPTH),
-        None => tables.named(written, scope, f, DEPTH),
-    };
-    for t in &f.cpp_typed {
-        let scope = match &t.place {
+    for (i, t) in f.cpp_typed.iter().enumerate() {
+        let (scope, at) = match &t.place {
             CppPlace::Local(at) | CppPlace::Lambda(at, _) | CppPlace::Param(at) => {
-                scope_at(*at)
+                (scope_at(*at), *at)
             }
-            CppPlace::Field(of) => tables.path(of),
+            CppPlace::Field(of) => (tables.path(of), 0),
         };
-        let v = value(&t.written, &scope);
+        let v = tables.valued(&t.written, &vars, &scope, at, DEPTH);
+        vars.learn(i, &v);
         if !v.is_known() {
             continue;
         }
@@ -766,6 +883,17 @@ fn read(tables: &Tables<'_>, f: &FileFacts) -> Settled {
             continue;
         }
         let v = tables.called(callee, &scope_at(r.site_byte), f, DEPTH);
+        let ty = if r.arrow {
+            v.pointee.or(v.class)
+        } else {
+            v.class
+        };
+        out.receivers.extend(ty.map(|ty| (i, ty)));
+    }
+    for (i, chain) in chains {
+        let r = &f.references[i];
+        let scope = scope_at(r.site_byte);
+        let v = tables.chained(&chain, &vars, &scope, r.site_byte, DEPTH);
         let ty = if r.arrow {
             v.pointee.or(v.class)
         } else {

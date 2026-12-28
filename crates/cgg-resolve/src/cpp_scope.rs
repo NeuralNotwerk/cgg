@@ -55,6 +55,121 @@ pub struct CppBases {
     placed: HashMap<String, Vec<Base>>,
 }
 
+/// A class alias of the run (`typedef Box<int> IntBox;`).
+struct AliasOf<'a> {
+    target: &'a str,
+    /// The scope it is written in.
+    scope: String,
+    file: FileId,
+    /// Its target is, or takes as an argument, a template parameter.
+    param: bool,
+    dependent: bool,
+}
+
+/// How many aliases of aliases are followed.
+const ALIAS_DEPTH: u8 = 6;
+
+/// The class aliases of the run by path, with their paths by bare name, and
+/// so its classes.
+struct ClassAliases<'a> {
+    of: HashMap<String, Vec<AliasOf<'a>>>,
+    by_name: HashMap<&'a str, Vec<String>>,
+    classes: &'a HashSet<String>,
+    class_names: &'a HashMap<&'a str, Vec<&'a str>>,
+}
+
+impl<'a> ClassAliases<'a> {
+    fn build(
+        facts: &'a [FileFacts],
+        classes: &'a HashSet<String>,
+        class_names: &'a HashMap<&'a str, Vec<&'a str>>,
+    ) -> Self {
+        let mut t = Self {
+            of: HashMap::new(),
+            by_name: HashMap::new(),
+            classes,
+            class_names,
+        };
+        for f in facts.iter().filter(|f| f.language == "cpp") {
+            // One written in a function's body is that body's.
+            for a in f.type_aliases.iter().filter(|a| !a.scope.ends_with("()")) {
+                let target = crate::cpp_types::bare_type(&a.replacement);
+                let is_param = |w: &str| f.cpp_type_params.iter().any(|p| p == w);
+                let mut words =
+                    target.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+                let scope = named_scopes(&a.scope);
+                let path = join(&scope, &a.name);
+                let named = t.by_name.entry(a.name.as_str()).or_default();
+                if !named.contains(&path) {
+                    named.push(path.clone());
+                }
+                t.of.entry(path).or_default().push(AliasOf {
+                    target,
+                    scope,
+                    file: f.file,
+                    param: is_param(target),
+                    dependent: words.any(is_param),
+                });
+            }
+        }
+        t
+    }
+
+    /// The class the alias at `path` stands for in `file`, and whether it
+    /// depends on a template parameter. An alias the file writes itself is
+    /// the one it means; those of other files have to agree.
+    fn class(&self, path: &str, file: FileId, depth: u8) -> Option<(String, bool)> {
+        let all = self.of.get(path).filter(|_| depth > 0)?;
+        let own = all.iter().any(|a| a.file == file);
+        let mut read = all.iter().filter(|a| !own || a.file == file).map(|a| {
+            if a.param {
+                return None;
+            }
+            let (class, dependent) =
+                self.place(a.target, &a.scope, a.file, depth - 1)?;
+            Some((class, dependent || a.dependent))
+        });
+        let first = read.next()??;
+        read.all(|r| r.as_ref() == Some(&first)).then_some(first)
+    }
+
+    /// Whether a scope around `from` has an alias `path`.
+    fn in_scope(&self, path: &str, from: &str) -> bool {
+        prefixes(from).any(|p| self.of.contains_key(&join(p, path)))
+    }
+
+    /// The class `written` names from the scope `from`: the innermost one
+    /// that has a class or an alias of the name, whichever it is.
+    fn place(
+        &self,
+        written: &str,
+        from: &str,
+        file: FileId,
+        depth: u8,
+    ) -> Option<(String, bool)> {
+        let rooted = written.starts_with("::");
+        let name = named_scopes(written.trim_start_matches("::"));
+        for path in prefixes(if rooted { "" } else { from }).map(|p| join(p, &name)) {
+            if self.of.contains_key(&path) && !self.classes.contains(&path) {
+                return self.class(&path, file, depth);
+            }
+            if self.classes.contains(&path) {
+                return Some((path, false));
+            }
+        }
+        // Through a `using namespace`.
+        let paths = self.by_name.get(last_segment(&name))?;
+        let below = format!("::{name}");
+        let mut ending = paths.iter().filter(|p| p.ends_with(&below));
+        let one = ending.next().filter(|_| ending.next().is_none())?;
+        let class = self.class_names.get(last_segment(&name));
+        if class.is_some_and(|all| all.iter().any(|c| c.ends_with(&below))) {
+            return None;
+        }
+        self.class(one, file, depth)
+    }
+}
+
 /// A base as a class writes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Base {
@@ -120,26 +235,40 @@ impl CppBases {
                     .chain(outer.match_indices("::").map(|(i, _)| &outer[i + 2..]))
                     .any(|o| opened.contains(o))
         };
-        let mut settle = |class: &str, written: &[String]| {
+        let aliases = ClassAliases::build(facts, &classes, &by_name);
+        let mut settle = |class: &str, written: &[String], file: FileId| {
             let class = named_scopes(class);
             for w in written {
                 let w = w.trim();
                 let absolute = w.starts_with("::");
                 let base = named_scopes(w.trim_start_matches("::"));
                 let bare = base.rsplit("::").next().unwrap_or(&base);
-                let Some(named) = by_name.get(bare) else {
-                    continue;
-                };
+                let named = by_name.get(bare);
                 let in_scope = classes.contains(&base)
                     || !absolute
                         && std::iter::successors(Some(class.as_str()), |p| {
                             p.rsplit_once("::").map(|(o, _)| o)
                         })
                         .any(|p| classes.contains(&format!("{p}::{base}")));
+                // `typedef B TB; struct A : TB {…}`: `A` derives from `B`.
+                if !in_scope && aliases.by_name.contains_key(bare) {
+                    let from = scope_of(&class).unwrap_or("");
+                    if let Some((path, _)) =
+                        aliases.place(w, from, file, ALIAS_DEPTH)
+                    {
+                        let slot = t.settled.entry(class.clone()).or_default();
+                        let bare = last_segment(&path);
+                        if !slot.iter().any(|b| b == bare) {
+                            slot.push(bare.to_string());
+                        }
+                        continue;
+                    }
+                }
                 let rest = base.split_once("::").map_or(bare, |(_, r)| r);
                 if in_scope
                     || named
-                        .iter()
+                        .into_iter()
+                        .flatten()
                         .any(|c| through_using(c, &base) || through_using(c, rest))
                 {
                     let slot = t.settled.entry(class.clone()).or_default();
@@ -151,18 +280,18 @@ impl CppBases {
         };
         for f in facts.iter().filter(|f| f.language == "cpp") {
             for c in &f.classes {
-                settle(&c.class_qn, &c.base_types);
+                settle(&c.class_qn, &c.base_types, f.file);
             }
             for d in f.definitions.iter().filter(|d| !d.base_types.is_empty()) {
                 if let Some(owner) = scope_of(&d.qualified_name) {
-                    settle(owner, &d.base_types);
+                    settle(owner, &d.base_types, f.file);
                 }
             }
         }
-        for s in facts
+        for (file, s) in facts
             .iter()
             .filter(|f| f.language == "cpp")
-            .flat_map(|f| &f.member_scopes)
+            .flat_map(|f| f.member_scopes.iter().map(|s| (f.file, s)))
         {
             let class = named_scopes(&s.owner);
             let from = scope_of(&class).unwrap_or("");
@@ -184,10 +313,25 @@ impl CppBases {
                     let one = ending.next()?;
                     ending.next().is_none().then(|| one.to_string())
                 };
-                Base {
-                    path: near.or_else(below),
-                    dependent: inner.is_some(),
-                    name,
+                let through = aliases
+                    .by_name
+                    .contains_key(name.as_str())
+                    .then(|| aliases.place(written, from, file, ALIAS_DEPTH))
+                    .flatten();
+                match through {
+                    Some((path, dependent)) => Base {
+                        name: last_segment(&path).to_string(),
+                        path: Some(path),
+                        dependent: dependent || inner.is_some(),
+                    },
+                    None => Base {
+                        // An alias read two ways hides an outer class.
+                        path: near
+                            .or_else(below)
+                            .filter(|_| !aliases.in_scope(&base, from)),
+                        dependent: inner.is_some(),
+                        name,
+                    },
                 }
             });
             let bases: Vec<Base> = bases.collect();
@@ -525,7 +669,9 @@ impl CppScope<'_> {
             .by_name
             .get(cpp_class_name(owner))
             .is_some_and(|named| named.len() > 1);
-        several && {
+        // `struct A : T::Base`, where `T` has an alias `Base` of another.
+        let alias = || self.tables.aliases.contains_key(cpp_class_name(owner));
+        (several || alias()) && {
             let owner = named_scopes(owner);
             self.tables.classes.contains(&owner) && self.tables.read.misses(class, &owner)
         }
@@ -749,6 +895,7 @@ impl CppScope<'_> {
             && self
                 .bases_of(class)
                 .iter()
+                .map(|b| self.aliased_class(b))
                 .all(|b| self.is_class_name(b) && self.knows_every_base(b, depth + 1))
     }
 
