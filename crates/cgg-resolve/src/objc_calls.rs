@@ -186,6 +186,8 @@ impl<'a> Program<'a> {
             p.swift.insert(name);
         }
         p.foreign.extend(bridge.declared.iter().map(String::as_str));
+        // What Swift writes the body of, a header may only declare.
+        let mut in_swift: HashSet<(&str, Slot)> = HashSet::new();
         for m in &bridge.methods {
             let slot = (m.class_side, m.selector.as_str());
             let c = p.classes.entry(&m.owner).or_default();
@@ -194,6 +196,7 @@ impl<'a> Program<'a> {
                 .or_default()
                 .push((m.file, &m.returns));
             c.methods.entry(slot).or_default().push((m.file, m.id));
+            in_swift.insert((&m.owner, slot));
         }
         for (file, m) in &bridge.members {
             let c = p.classes.entry(&m.owner).or_default();
@@ -269,9 +272,22 @@ impl<'a> Program<'a> {
                     .or_default()
                     .push((f.file, m));
             }
+            let bodies: HashSet<u32> = match in_swift.is_empty() {
+                true => HashSet::new(),
+                false => f
+                    .definitions
+                    .iter()
+                    .filter(|d| d.has_body)
+                    .map(|d| d.start_byte)
+                    .collect(),
+            };
             for m in &o.methods {
-                let id = at.get(&(f.file, m.start_byte)).copied();
                 let slot = (m.class_side, m.selector.as_str());
+                let id = at.get(&(f.file, m.start_byte)).copied().filter(|_| {
+                    m.protocol
+                        || !in_swift.contains(&(m.owner.as_str(), slot))
+                        || bodies.contains(&m.start_byte)
+                });
                 if m.protocol {
                     let q = p.protocols.entry(&m.owner).or_default();
                     let e = q.requires.entry(slot).or_insert((id, &m.returns));

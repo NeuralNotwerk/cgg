@@ -133,3 +133,31 @@ fn a_swift_type_of_the_name_comes_first() {
     ]);
     only(&es, "use", &[]);
 }
+
+/// A category that only declares what Swift writes the body of
+/// (`@interface NSAlert (Compat)`) is no second method.
+#[test]
+fn a_message_reaches_the_body_and_not_a_declaration_of_it() {
+    let es = edges(&[
+        (
+            "one/a.m",
+            "@interface NSAlert (Compat)\n\
+             + (void)warnWithTitle:(NSString *)t message:(NSString *)m;\n@end\n\
+             @implementation Doc\n\
+             - (void)go { [NSAlert warnWithTitle:@\"a\" message:@\"b\"]; }\n@end\n",
+        ),
+        (
+            "two/c.m",
+            "@implementation Far\n\
+             - (void)go { [NSAlert warnWithTitle:@\"a\" message:@\"b\"]; }\n@end\n",
+        ),
+        (
+            "ext/b.swift",
+            "import AppKit\n@objc extension NSAlert {\n\
+             @objc(warnWithTitle:message:)\n\
+             static func warn(title: String, message: String) {}\n}\n",
+        ),
+    ]);
+    only(&es, "Doc::go", &["NSAlert.warn high"]);
+    only(&es, "Far::go", &["NSAlert.warn high"]);
+}

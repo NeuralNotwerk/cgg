@@ -170,7 +170,7 @@ fn a_member_hides_the_modules_function() {
         ),
     ]);
     only(&es, "K.m", &["K.dup high"]);
-    only(&es, "Sub.n", &["K.dup medium"]);
+    only(&es, "Sub.n", &["K.dup high"]);
     // The library may declare another `send` of a type the tree extends.
     let es = edges(&[
         (
