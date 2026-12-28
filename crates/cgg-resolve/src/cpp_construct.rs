@@ -133,8 +133,15 @@ impl Constructions<'_> {
     ) -> Option<(Vec<CallableId>, Confidence)> {
         let decls = self.class_of(&c.type_name, caller_qn)?;
         let path = &decls.first()?.0;
-        self.declared(c, &decls)
-            .or_else(|| self.inherited(c, path, caller_qn))
+        let inherited = self.inherited(c, path, caller_qn);
+        let Some((mut own, confidence)) = self.declared(c, &decls) else {
+            return inherited;
+        };
+        let Some((of_base, _)) = inherited else {
+            return Some((own, confidence));
+        };
+        own.extend(of_base);
+        Some((own, Confidence::Medium))
     }
 
     /// The base's constructors that a `using Base::Base;` in the class
