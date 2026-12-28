@@ -387,3 +387,84 @@ func z(p pk) { p.Env.Make() }
     let x = ["app_test.setup", "app_test.spec", "dep.Helper.Plan"];
     assert_eq!(certain(&es, "app_test.TestX"), x);
 }
+
+#[test]
+fn a_type_parameter_is_what_the_type_is_used_with() {
+    let es = edges(&graph(
+        &[
+            ("store/store.go", STORE),
+            (
+                "box/box.go",
+                r##"package box
+
+import "iter"
+
+type Box[T any] struct{ V []T; in *node[T] }
+type node[T any] struct{ val T; next *node[T] }
+
+func (b *Box[T]) Get() T               { return b.V[0] }
+func (b *Box[T]) Self() *Box[T]        { return b }
+func (b *Box[T]) front() *node[T]      { return b.in }
+func (b *Box[E]) Last() (E, bool)      { return b.V[0], true }
+func (b *Box[T]) All() iter.Seq2[int, T] { return nil }
+
+func New[T any](xs ...T) *Box[T]           { return nil }
+func First[T any](xs []T) T                { return xs[0] }
+func Pick[T any](a, b T) T                 { return a }
+func Map[T, U any](xs []T, f func(T) U) []U { return nil }
+"##,
+            ),
+            (
+                "main.go",
+                r##"package main
+
+import (
+	"sync/atomic"
+
+	"ex.com/app/box"
+	"ex.com/app/store"
+)
+
+type Pinger interface{ Ping() }
+type Emb struct{ box.Box[*store.Item] }
+type Has struct{ b *box.Box[*store.Item]; p atomic.Pointer[store.Item] }
+
+func method(b *box.Box[*store.Item])  { b.Self().Get().Ping() }
+func element(b *box.Box[*store.Item]) { b.V[0].Ping() }
+func second(b *box.Box[*store.Item])  { if x, ok := b.Last(); ok { x.Ping() } }
+func seq(b *box.Box[*store.Item])     { for _, x := range b.All() { x.Ping() } }
+func field(h *Has)                    { h.b.Get().Ping() }
+func pointer(h *Has)                  { h.p.Load().Ping() }
+func embedded(e Emb)                  { e.Get().Ping() }
+func nested(b box.Box[box.Box[*store.Item]]) { b.V[0].V[0].Ping() }
+func inferred(o *store.Other)         { box.New(o).Get().Ping() }
+func slice(xs []*store.Other)         { box.First(xs).Ping() }
+func written()                        { box.New[*store.Item]().Get().Ping() }
+func mapped(xs []int) {
+	for _, x := range box.Map(xs, func(int) *store.Other { return nil }) { x.Ping() }
+}
+func bound[T Pinger](t T)             { t.Ping() }
+func hides[Item Pinger](t Item)       { t.Ping() }
+"##,
+            ),
+        ],
+        &[],
+    ));
+    let ping = |f: &str| -> Vec<String> {
+        let mut to = callees(&es, &format!("main.{f}"));
+        to.retain(|c| c.contains(".Ping "));
+        to
+    };
+    for f in [
+        "method", "element", "second", "seq", "field", "pointer", "embedded", "nested",
+        "written",
+    ] {
+        assert_eq!(ping(f), ["store.Item.Ping high"], "{f}");
+    }
+    for f in ["inferred", "slice", "mapped"] {
+        assert_eq!(ping(f), ["store.Other.Ping high"], "{f}");
+    }
+    for f in ["bound", "hides"] {
+        assert_eq!(ping(f), ["main.Pinger.Ping high"], "{f}");
+    }
+}
