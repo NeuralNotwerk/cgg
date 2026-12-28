@@ -233,3 +233,19 @@ fn too_many_overrides_leave_the_declared_method() {
     )]);
     only(&es, "a.f", &["a.P.go high", "a.mk high"]);
 }
+
+/// The same through a variable, whose type was only a guess before.
+#[test]
+fn a_variable_holding_a_protocol_reaches_its_implementations() {
+    let es = edges(&[(
+        "a.py",
+        "from typing import Protocol\nclass P(Protocol):\n    def go(self): ...\n\
+         class Base:\n    def go(self): return 1\nclass One(Base):\n    def go(self): return 2\n\
+         def get() -> P | None: ...\ndef f():\n    p = get()\n    assert p\n    p.go()\n",
+    )]);
+    only(
+        &es,
+        "a.f",
+        &["a.Base.go medium", "a.One.go medium", "a.get high"],
+    );
+}

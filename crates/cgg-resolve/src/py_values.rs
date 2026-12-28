@@ -529,8 +529,10 @@ impl<'w, 'a> Eval<'w, 'a> {
                 let v = self.value(self.at, written);
                 let mut to = self.settled(&v, key.1);
                 if let Some(Settled::To(call)) = &mut to
-                    && !typed.contains(&key)
                     && let Ty::Instance(c) = v.ty
+                    // A `Protocol` read off a guess is no nearer to what runs.
+                    && (!typed.contains(&key)
+                        || r.weak_receiver_type && world.is_protocol(c))
                     && !self.constructed(self.at, written, 0)
                 {
                     let others = others
