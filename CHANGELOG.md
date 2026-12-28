@@ -116,7 +116,28 @@ Objective-C++ node ids do (see Compatibility).
 
 ### Performance
 
-PERFORMANCE_TBD
+500 corpus repositories, 0.23.0 against 0.23.1, take 968.3 s and 937.6 s
+(-3.2%). For most of them the two builds were timed at different moments, so
+that difference is no more than the machine's load: instruction counts of 13
+repositories move by -2.6% to +0.5%, and those of a very small one (0.25
+billion) by +4.9%. The four repositories whose wall time grew most, timed again
+with both builds side by side, are at -2.5% to +2.5% of CPU time.
+
+| Over 500 repositories | 0.23.0 | 0.23.1 |
+| --- | --- | --- |
+| Callables | 5,969,489 | 5,970,944 |
+| Edges | 14,996,409 | 15,023,559 |
+| Unresolved call sites | 6,466,314 | 6,422,616 |
+| Dead-code findings | 1,470,444 | 1,465,540 |
+
+61 repositories change: 35 have more edges and 24 fewer. CodeQL's own library
+gains 32,513. The largest losses are references by name alone that now go to
+one target: `$ref`s in Kapua's OpenAPI files (-2,400) and one-argument
+constructor calls in PowerDNS (-1,751). In both, no call site lost all its
+edges.
+
+The first 479 repositories and the last 21 were compared in two runs, the last
+21 from fresh checkouts of the same commits with both builds timed then.
 
 - Files with very many definitions link faster: the call sites of a file are
   matched to its definitions by lookup, no longer by a scan of all of them. A
