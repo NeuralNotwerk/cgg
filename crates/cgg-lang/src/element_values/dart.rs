@@ -896,7 +896,7 @@ impl<'a> Walker<'a> {
             self.cascade = around;
             read
         });
-        self.off(callee, ElValue::Call(callee, closure, first))
+        self.off(callee, ElValue::Call(callee, closure, first, false))
     }
 
     /// What the first closure among the arguments returns, and the first

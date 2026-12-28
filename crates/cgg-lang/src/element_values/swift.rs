@@ -24,6 +24,30 @@ fn upper(name: &str) -> bool {
         .starts_with(|c: char| c.is_uppercase())
 }
 
+/// Whether every argument of a call is a literal or a case.
+fn plain_arguments(suffix: Node<'_>) -> bool {
+    kids(suffix).into_iter().all(|k| {
+        k.kind() == "value_arguments"
+            && kids(k).into_iter().all(|a| {
+                let value = a.child_by_field_name("value");
+                value.is_none_or(|v| match v.kind() {
+                    "nil" | "integer_literal" | "real_literal" | "boolean_literal" => {
+                        true
+                    }
+                    "line_string_literal" => kids(v)
+                        .iter()
+                        .all(|k| k.kind() != "interpolated_expression"),
+                    "prefix_expression" => {
+                        let case = v.child(0).is_some_and(|c| c.kind() == ".");
+                        let number = |k: &Node| k.kind().ends_with("_literal");
+                        kids(v).iter().all(|k| case || number(k))
+                    }
+                    _ => false,
+                })
+            })
+    })
+}
+
 impl<'a> Walker<'a> {
     pub(super) fn swift_file(&mut self, root: Node<'a>) {
         let src = std::str::from_utf8(self.src).unwrap_or("");
@@ -669,7 +693,8 @@ impl<'a> Walker<'a> {
         };
         let (closure, first) =
             suffix.map_or((EL_NONE, EL_NONE), |s| self.swift_arguments(s, callee));
-        self.off(callee, ElValue::Call(callee, closure, first))
+        let plain = suffix.is_some_and(plain_arguments);
+        self.off(callee, ElValue::Call(callee, closure, first, plain))
     }
 
     /// What the first closure among the arguments returns, and the first

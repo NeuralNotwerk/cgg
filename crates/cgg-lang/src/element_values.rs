@@ -78,7 +78,7 @@ fn operands(v: &mut ElValue, mut f: impl FnMut(&mut u32)) {
             f(a);
             f(b);
         }
-        ElValue::Call(a, b, c) => {
+        ElValue::Call(a, b, c, _) => {
             f(a);
             f(b);
             f(c);
@@ -296,12 +296,13 @@ impl<'a> Walker<'a> {
         let count = self.calls.entry((start as u32, name)).or_insert(0);
         let inner = *count;
         *count += 1;
-        if on != EL_NONE && self.taken[on as usize] {
+        if on != EL_NONE {
             self.out.sites.push(ElSite {
                 site_byte: start as u32,
                 name: name.to_string(),
                 inner,
                 on,
+                element: self.taken[on as usize],
             });
         }
     }
@@ -364,7 +365,15 @@ impl<'a> Walker<'a> {
             ElType::Named(name, args) => {
                 let param = self.types.iter().rev().find(|(n, _)| n == name);
                 if let Some((_, bound)) = param {
-                    *ty = bound.clone();
+                    let mut bound = bound.clone();
+                    // What its members give may be the caller's to choose.
+                    if let ElType::Named(_, args) = &mut bound
+                        && args.is_empty()
+                        && self.lang == "swift"
+                    {
+                        args.push(ElType::Unknown);
+                    }
+                    *ty = bound;
                 } else {
                     args.iter_mut().for_each(|a| self.bounded(a));
                 }

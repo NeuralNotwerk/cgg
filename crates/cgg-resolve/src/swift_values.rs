@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use cgg_core::{FileFacts, RefRecord, ViewRef};
 use cgg_lang::plugins::CLASS_BASES_KIND;
+use cgg_lang::plugins::objc::{OBJC_CLASS_KIND, OBJC_PROTOCOL_KIND};
 use cgg_lang::plugins::swift::{OPEN_TYPE_KIND, TYPE_KIND};
 
 use crate::member_types::{Members, last_segment, owner_of};
@@ -43,6 +44,8 @@ pub(crate) struct OutsideValues<'a> {
     declared: HashSet<&'a str>,
     /// Names that stand for a type, and types that take type arguments.
     open: HashSet<&'a str>,
+    /// Classes and protocols the Objective-C files declare.
+    objc: HashSet<&'a str>,
     /// Methods a value from outside may have.
     exposed: HashSet<&'a str>,
 }
@@ -60,11 +63,18 @@ impl<'a> OutsideValues<'a> {
             members,
             declared: HashSet::new(),
             open: HashSet::new(),
+            objc: HashSet::new(),
             exposed: HashSet::new(),
         };
         let swift = || facts.iter().filter(|f| f.language == "swift");
         if swift().next().is_none() {
             return out;
+        }
+        for f in facts {
+            let kinds = [OBJC_CLASS_KIND, OBJC_PROTOCOL_KIND];
+            for v in kinds.iter().flat_map(|k| records(f, k)) {
+                out.objc.insert(&v.name);
+            }
         }
         // The types an outside value may be of, by a base the tree does not
         // show, or through one derived from them.
@@ -113,6 +123,7 @@ impl<'a> OutsideValues<'a> {
             && ty.starts_with(char::is_uppercase)
             && !self.declared.contains(ty)
             && !self.open.contains(ty)
+            && !self.objc.contains(ty)
             && !HOLDERS.contains(&ty)
     }
 

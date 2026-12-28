@@ -43,8 +43,9 @@ pub enum ElValue {
     Part(u32, u32),
     Await(u32),
     /// A callee, what the closure handed to it returns, and the first other
-    /// argument.
-    Call(u32, u32, u32),
+    /// argument; `true` where every argument is a literal or a case, so that
+    /// the call is given nothing of the program's.
+    Call(u32, u32, u32, bool),
     /// `f<A>`, written in that declaration.
     Applied(u32, Vec<ElType>, u32),
     /// The value an optional holds.
@@ -84,6 +85,9 @@ pub struct ElSite {
     /// How many calls of the name inside this one start at the same byte.
     pub inner: u32,
     pub on: u32,
+    /// `v` was read out of a collection. Another one only tells that it is
+    /// of a type from outside the tree.
+    pub element: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

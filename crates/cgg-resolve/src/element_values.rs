@@ -44,7 +44,7 @@ enum Ty<'a> {
     /// A built-in container.
     Std(Holds, &'a str, Vec<Ty<'a>>),
     /// Another one from outside the tree.
-    Outside(&'a str),
+    Outside(&'a str, From),
     /// Swift `T?`.
     Optional(Box<Ty<'a>>),
     Tuple(Vec<(String, Ty<'a>)>),
@@ -57,10 +57,25 @@ enum Ty<'a> {
     Member(Box<Ty<'a>>, &'a str, Vec<Ty<'a>>),
 }
 
+/// How a value of a type from outside the tree was come by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum From {
+    /// It is of the type itself, which takes no type arguments.
+    Itself,
+    /// It is what a member of such a value gives, of a type not known.
+    Member,
+    /// It may hold something of the program's.
+    Open,
+}
+
+fn of(plain: bool) -> From {
+    if plain { From::Itself } else { From::Open }
+}
+
 impl Ty<'_> {
     fn size(&self) -> usize {
         1 + match self {
-            Ty::Unknown | Ty::Outside(_) => 0,
+            Ty::Unknown | Ty::Outside(..) => 0,
             Ty::Tree(_, args) | Ty::Std(_, _, args) => args.iter().map(Ty::size).sum(),
             Ty::Optional(t) | Ty::Function(t) | Ty::Static(t) => t.size(),
             Ty::Tuple(parts) => parts.iter().map(|(_, t)| t.size()).sum(),
@@ -99,6 +114,8 @@ struct Lang<'a> {
     extensions: HashMap<&'a str, Vec<(FileId, &'a ElDecl)>>,
     aliases: HashMap<&'a str, Vec<Alias<'a>>>,
     globals: HashMap<&'a str, Vec<(FileId, &'a ElType)>>,
+    /// The members extensions declare.
+    added: HashSet<&'a str>,
 }
 
 type Alias<'a> = (FileId, &'a [String], &'a ElType);
@@ -145,6 +162,9 @@ impl<'a> Elements<'a> {
                         .entry(d.name.as_str())
                         .or_default()
                         .push((f.file, d));
+                }
+                if d.on != ElType::Unknown {
+                    lang.added.extend(d.members.iter().map(|(n, _)| n.as_str()));
                 }
                 if let ElType::Named(on, _) = &d.on {
                     lang.extensions
@@ -244,7 +264,7 @@ impl<'a> Elements<'a> {
                 // `List` holds anything.
                 Some(_) => Ty::Unknown,
                 None if name == "Optional" => Ty::Unknown,
-                None => Ty::Outside(name),
+                None => Ty::Outside(name, of(given.is_empty())),
             },
             Found::Unclear => Ty::Unknown,
         }
@@ -328,7 +348,32 @@ impl<'a> Elements<'a> {
     /// What the member `name` of a value of `on` is; `Unknown` too when its
     /// declaration does not say.
     fn member(&self, lang: &'static str, on: &Ty<'a>, name: &'a str, n: u8) -> Ty<'a> {
-        self.find(lang, on, name, n).unwrap_or(Ty::Unknown)
+        self.find(lang, on, name, n)
+            .unwrap_or_else(|| match (lang, on) {
+                ("swift", Ty::Optional(on)) => self.outside_member(on, name),
+                ("swift", on) => self.outside_member(on, name),
+                _ => Ty::Unknown,
+            })
+    }
+
+    /// What the member `name` of a value of a type outside the tree gives.
+    /// Its own module knows the type, unless the tree adds the member.
+    fn outside_member(&self, on: &Ty<'a>, name: &str) -> Ty<'a> {
+        let (on, ours) = match on {
+            Ty::Static(t) => (&**t, name.starts_with(char::is_uppercase)),
+            on => (on, false),
+        };
+        match on {
+            Ty::Outside(ty, From::Itself | From::Member)
+                if !ours
+                    && self.outside.is_outside(ty)
+                    && !self.outside.exposes(name)
+                    && !self.swift.added.contains(name) =>
+            {
+                Ty::Outside(ty, From::Member)
+            }
+            _ => Ty::Unknown,
+        }
     }
 
     /// The same; `None` when no declaration of it was found.
@@ -343,7 +388,7 @@ impl<'a> Elements<'a> {
             return Some(Ty::Unknown);
         }
         match on {
-            Ty::Unknown | Ty::Function(_) | Ty::Member(..) | Ty::Outside(_) => None,
+            Ty::Unknown | Ty::Function(_) | Ty::Member(..) | Ty::Outside(..) => None,
             Ty::Optional(t) => match name {
                 "map" | "flatMap" => {
                     Some(Ty::Member(Box::new(on.clone()), name, Vec::new()))
@@ -607,7 +652,7 @@ impl<'a> Elements<'a> {
             }
             Gives::Numbered => {
                 let label = |l: &str| if swift { l.to_string() } else { String::new() };
-                let number = Ty::Outside(if swift { "Int" } else { "int" });
+                let number = Ty::Outside(if swift { "Int" } else { "int" }, From::Open);
                 let parts = vec![(label("offset"), number), (label("element"), element)];
                 list(array, Ty::Tuple(parts))
             }
@@ -958,6 +1003,9 @@ impl<'a> Elements<'a> {
             let Some(&j) = j.filter(|j| !f.references[**j].typed_receiver) else {
                 continue;
             };
+            if !s.element && !matches!(ty, Ty::Outside(..)) {
+                continue;
+            }
             let receiver = match lang {
                 "dart" => self.dart_receiver(f, j, ty, extensions),
                 _ => self.swift_receiver(f, j, ty, extensions),
@@ -998,7 +1046,7 @@ impl<'a> Elements<'a> {
         let r = &f.references[j];
         let name = match ty {
             Ty::Tree(name, _) => name.as_str(),
-            Ty::Std(_, name, _) | Ty::Outside(name) => name,
+            Ty::Std(_, name, _) | Ty::Outside(name, _) => name,
             _ => return None,
         };
         // A check may have given the variable another type.
@@ -1040,7 +1088,7 @@ impl<'a> Elements<'a> {
             }
             Ty::Std(_, name, _) => (!self.outside.exposes(call))
                 .then(|| Receiver::Outside((*name).to_string())),
-            Ty::Outside(name) => (!self.outside.exposes(call)
+            Ty::Outside(name, _) => (!self.outside.exposes(call)
                 && self.outside.is_outside(name))
             .then(|| Receiver::Outside(last_segment(name).to_string())),
             _ => None,
@@ -1105,7 +1153,11 @@ impl<'a> Elements<'a> {
                         _ => on,
                     }
                 }
-                ElValue::Call(callee, closure, first) => match raw(*callee) {
+                ElValue::Call(callee, closure, first, plain) => match raw(*callee) {
+                    Ty::Outside(ty, From::Member) if *plain => {
+                        Ty::Outside(ty, From::Member)
+                    }
+
                     Ty::Function(t) => (**t).clone(),
                     Ty::Static(t) => match &**t {
                         Ty::Std(kind, std, args) => self.built(
@@ -1115,6 +1167,7 @@ impl<'a> Elements<'a> {
                             &get(*closure),
                             &get(*first),
                         ),
+                        Ty::Outside(ty, _) if !*plain => Ty::Outside(ty, From::Open),
                         t => t.clone(),
                     },
                     Ty::Member(on, name, types)
@@ -1247,14 +1300,19 @@ impl<'a> Elements<'a> {
         let Some(d) = e.decls.get(decl as usize) else {
             return Ty::Unknown;
         };
+        let open = |ty: Ty<'a>| match ty {
+            Ty::Outside(ty, _) => Ty::Outside(ty, From::Open),
+            ty => ty,
+        };
         let bounds: Vec<Ty<'a>> = d
             .params
             .iter()
-            .map(|(_, b)| self.read(at, b, &vec![], 0))
+            .map(|(_, b)| open(self.read(at, b, &vec![], 0)))
             .collect();
         match &d.on {
             ElType::Unknown => kept(Ty::Tree(d.name.clone(), bounds)),
-            on => self.read(Place { within: "", ..at }, on, &vec![], 0),
+            // It may be an extension for some arguments of the type only.
+            on => open(self.read(Place { within: "", ..at }, on, &vec![], 0)),
         }
     }
 
