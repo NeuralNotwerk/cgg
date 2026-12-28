@@ -83,6 +83,7 @@ mod sql_names;
 pub mod stack_graphs_resolver;
 pub mod starlark_names;
 pub mod swift_modules;
+mod swift_objc;
 mod swift_values;
 pub mod ts_namespaces;
 pub mod type_hints;
