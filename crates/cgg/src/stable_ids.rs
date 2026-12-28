@@ -365,6 +365,44 @@ impl StableIds {
 mod tests {
     use super::*;
 
+    /// Going on where an identity's stream stands gives the ids that
+    /// reading it from its start each time does.
+    #[test]
+    fn redraws_are_those_of_a_stream_read_from_its_start() {
+        let from_start = |hasher: blake3::Hasher, seen: &mut HashSet<u64>| {
+            let mut xof = hasher.finalize_xof();
+            loop {
+                let id = xof_bits(&mut xof, DEFAULT_BITS);
+                if seen.insert(id) {
+                    return id;
+                }
+            }
+        };
+        let hasher = |name: &str| {
+            let mut h = blake3::Hasher::new();
+            h.update(name.as_bytes());
+            h
+        };
+        let (mut seen, mut drawn) = (HashSet::new(), HashMap::new());
+        let mut plain = HashSet::new();
+        // Another identity holds windows `a` would draw later.
+        let mut ahead = hasher("a").finalize_xof();
+        for i in 0..9 {
+            let id = xof_bits(&mut ahead, DEFAULT_BITS);
+            if i % 4 == 3 {
+                seen.insert(id);
+                plain.insert(id);
+            }
+        }
+        for name in ["a", "a", "b", "a", "a", "b", "a", "a", "a", "a", "c", "b"] {
+            assert_eq!(
+                allocate(hasher(name), &mut seen, &mut drawn),
+                from_start(hasher(name), &mut plain),
+                "{name}"
+            );
+        }
+    }
+
     /// The defect this keyed on: `cgg-walk` reports files under the
     /// root as typed, so hashing the raw path made an id a function of
     /// the invocation. `cgg /tmp/x`, `cgg x`, `cgg .` and `cgg t.py` all

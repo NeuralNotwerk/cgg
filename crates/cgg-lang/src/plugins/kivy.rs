@@ -1192,6 +1192,17 @@ mod tests {
     }
 
     #[test]
+    fn a_line_is_the_newlines_before_it_and_one() {
+        let text = b"\na\n\nbc\n";
+        let source = KvSource::new(text);
+        for at in 0..text.len() + 3 {
+            let before = &text[..at.min(text.len())];
+            let lines = before.iter().filter(|&&b| b == b'\n').count() as u32;
+            assert_eq!(line_at(&source, at), 1 + lines, "at {at}");
+        }
+    }
+
+    #[test]
     fn plugin_loads() {
         let plugin = KivyPlugin;
         assert_eq!(plugin.id(), "kivy");

@@ -782,6 +782,21 @@ fn record_local_function(
 mod tests {
     use super::*;
 
+    /// A method of a class with too many fields for all of them is given
+    /// those its text names.
+    #[test]
+    fn a_text_names_the_fields_it_reads_or_whose_accessors_it_calls() {
+        let mut by_name: std::collections::HashMap<&str, Vec<usize>> = Default::default();
+        for (i, name) in ["name", "open", "db", "_x", "URL", "db"].iter().enumerate() {
+            by_name.entry(name).or_default().push(i);
+        }
+        let named = |text: &str| fields_named(&by_name, text);
+        assert_eq!(named("db.run(this.name); rename()"), [0, 2, 5]);
+        assert_eq!(named("getName(); isOpen(); setURL(u); get()"), [0, 1, 4]);
+        assert_eq!(named("$this->db; \"${_x}\""), [2, 3, 5]);
+        assert!(named("names dbs renamed").is_empty());
+    }
+
     #[test]
     fn every_plugin_returns_a_language() {
         let mut reg = PluginRegistry::new();
