@@ -394,6 +394,30 @@ impl GoTypes {
         Arc::new(args.iter().map(|a| self.typed(a, file, env)).collect())
     }
 
+    /// Whether a type `file` writes names one of the tree, or one that
+    /// cannot be told.
+    fn may_be_ours(&self, ty: &GoType, file: FileId) -> bool {
+        match ty {
+            GoType::Named(n) => {
+                !matches!(self.named(n, file, Env::default()), Some(Ty::Dep(..)))
+            }
+            GoType::Inst(n, args) => {
+                self.may_be_ours(&GoType::Named(n.clone()), file)
+                    || args.iter().any(|a| self.may_be_ours(a, file))
+            }
+            GoType::Param(_) | GoType::Own(..) => true,
+            GoType::List(e) | GoType::Chan(e) => self.may_be_ours(e, file),
+            GoType::Map(kv) => {
+                self.may_be_ours(&kv.0, file) || self.may_be_ours(&kv.1, file)
+            }
+            GoType::Func(tys) => tys.iter().any(|t| self.may_be_ours(t, file)),
+            GoType::Struct(fields) => {
+                fields.iter().any(|(_, t)| self.may_be_ours(t, file))
+            }
+            GoType::Interface | GoType::Unknown => false,
+        }
+    }
+
     /// A type as `file` writes it.
     fn written(&self, ty: &Arc<GoType>, file: FileId, env: &Env) -> Option<Ty> {
         match &**ty {
@@ -409,7 +433,17 @@ impl GoTypes {
     fn typed(&self, ty: &GoType, file: FileId, env: &Env) -> Option<Ty> {
         match ty {
             GoType::Named(n) => self.named(n, file, Env::default()),
-            GoType::Inst(n, args) => self.named(n, file, self.given(args, file, env)),
+            GoType::Inst(n, args) => {
+                match self.named(n, file, self.given(args, file, env))? {
+                    // Given none of the tree's types, all it has is its own.
+                    Ty::Dep(path, name, _, env)
+                        if !args.iter().any(|a| self.may_be_ours(a, file)) =>
+                    {
+                        Some(Ty::Dep(path, name, Inner::Own, env))
+                    }
+                    ty => Some(ty),
+                }
+            }
             GoType::Param(i) => env.get(*i as usize)?.clone(),
             GoType::Own(t, i) => {
                 let pkg = &self.packages[*self.package_of.get(&file)?];
@@ -452,7 +486,15 @@ impl GoTypes {
                         (GoStep::Field(f), steps) => (self.function(&ps, f)?, steps),
                         _ => return None,
                     },
-                    Some(Import::Dep(path)) => return dep_function(path),
+                    Some(Import::Dep(path)) => {
+                        let ours = e.steps.iter().any(|s| match s {
+                            GoStep::Inst(args) => {
+                                args.iter().any(|a| self.may_be_ours(a, *file))
+                            }
+                            _ => false,
+                        });
+                        return dep_function(path).filter(|_| !ours);
+                    }
                 };
                 self.walk(f, steps, *file)
             }
@@ -1197,6 +1239,22 @@ impl Opener<'_> {
                             self.generic(ps, &member, &mut steps, at, site_line)
                     {
                         return Some(Chain { head, steps });
+                    }
+                    if matches!(import, Import::Dep(_)) {
+                        // `dep.F[T](x)` may give a `T`.
+                        match steps.first() {
+                            Some(GoStep::Inst(args))
+                                if args.iter().any(|a| {
+                                    self.types.may_be_ours(a, self.facts.file)
+                                }) =>
+                            {
+                                return None;
+                            }
+                            Some(GoStep::Inst(_) | GoStep::Infer(_)) => {
+                                steps.remove(0);
+                            }
+                            _ => {}
+                        }
                     }
                     let head = match import {
                         Import::Tree(ps) => {
