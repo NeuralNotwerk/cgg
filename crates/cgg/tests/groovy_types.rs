@@ -97,7 +97,7 @@ class U { Svc fld; Svc getProp() { fld }
     has(&c, "a.U.make", "");
     has(&c, "a.U.setFld", "");
     has(&c, "a.U.t11", "");
-    has(&c, "a.U.t7", "");
+    has(&c, "a.U.t7", "a.Decoy.run:5 high");
 }
 
 #[test]
@@ -215,7 +215,7 @@ class Third { def g() {}; def g(int a) {} }
     has(&c, "a.U.p3", "a.Other.go:10 high");
     has(&c, "a.U.p4", "a.Other.go:10 medium");
     has(&c, "a.U.p5", "a.Other.stat:10 high");
-    has(&c, "a.U.p6", "");
+    has(&c, "a.U.p6", "a.U.work:2 high");
     has(&c, "a.U.work", "");
 }
 
@@ -456,4 +456,127 @@ class U {
     has(&c, "a.U.setThree", "");
     has(&c, "a.U.setTwo", "");
     has(&c, "a.U.setZero", "");
+}
+
+#[test]
+fn a_local_without_a_type_has_that_of_the_value_it_holds() {
+    let c = calls(&[(
+        "A.groovy",
+        r#"package a
+class A { A me() { this }; def run() {} }
+class B { def run() {} }
+class U {
+  static un() { }
+  def straight() { def x = new A(); x = new B(); x.run() }
+  def around() { def x = new A(); x.run(); x = new B(); x.run() }
+  def later() { def x; x = new B(); x.run() }
+  def viaVar() { var x = new A(); x = new B(); x.run() }
+  def element(List<A> xs) { def x = xs[0]; x = new B(); x.run() }
+  def same() { def x = new A(); x = new A(); x.run() }
+  def toNull() { def x = new A(); x = null; x.run() }
+  def fromNull(boolean c) { def x = null; if (c) x = new A(); x.run() }
+  def chained() { def x = new A(); x = x.me(); x.run() }
+  def written() { A x = new A(); x = un(); x.run() }
+  def lent() { def x = new A(); x.with { run() }; x = new B(); x.with { run() } }
+  def each() { def x = [new A()]; x = [new B()]; for (y in x) y.run() }
+  def copied() { def x = new A(); def y = x; x = new B(); y.run() }
+  def pointer() { def x = new A().&run; x = new B().&run; x() }
+}
+"#,
+    )]);
+    has(&c, "a.U.around", "a.A.run:2 high, a.B.run:3 high");
+    has(&c, "a.U.chained", "a.A.me:2 high, a.A.run:2 high");
+    has(&c, "a.U.copied", "a.A.run:2 high");
+    has(&c, "a.U.each", "a.B.run:3 high");
+    has(&c, "a.U.element", "a.B.run:3 high");
+    has(&c, "a.U.fromNull", "a.A.run:2 high");
+    has(&c, "a.U.later", "a.B.run:3 high");
+    has(&c, "a.U.lent", "a.A.run:2 high, a.B.run:3 high");
+    has(&c, "a.U.pointer", "a.B.run:3 high");
+    has(&c, "a.U.same", "a.A.run:2 high");
+    has(&c, "a.U.straight", "a.B.run:3 high");
+    has(&c, "a.U.toNull", "a.A.run:2 high");
+    has(&c, "a.U.viaVar", "a.B.run:3 high");
+    has(&c, "a.U.written", "a.A.run:2 high, a.U.un:5 high");
+    has(&c, "a.A.me", "");
+    has(&c, "a.A.run", "");
+    has(&c, "a.U.un", "");
+}
+
+#[test]
+fn a_value_given_on_one_path_leaves_both_types() {
+    let c = calls(&[(
+        "A.groovy",
+        r#"package a
+class A { A me() { this }; def run() {} }
+class B { def run() {} }
+class U {
+  static un() { }
+  def inIf(boolean c) { def x = new A(); if (c) { x = new B() }; x.run() }
+  def inElse(boolean c) { def x; if (c) { x = new A() } else { x = new B() }; x.run() }
+  def bothSame(boolean c) { def x; if (c) { x = new A() } else { x = new A() }; x.run() }
+  def inClosure() { def x = new A(); [1].each { x = new B() }; x.run() }
+  def readInClosure() { def x = new A(); def k = { x.run() }; x = new B(); k() }
+  def inLoop() { def x = new A(); while (true) { x.run(); x = new B() } }
+  def inTry() { def x = new A(); try { x = new B() } finally { }; x.run() }
+  def inArgument() { def x = new A(); un(x = new B()); x.run() }
+  def unknown() { def x = new A(); x = un(); x.run() }
+  def unknownInIf(boolean c) { def x = new A(); if (c) { x = un() }; x.run() }
+  def plus() { def x = new A(); x += 1; x.run() }
+  def many() { def x = new A(); def y; (x, y) = un(); x.run() }
+}
+"#,
+    )]);
+    has(&c, "a.U.bothSame", "a.A.run:2 high");
+    has(&c, "a.U.inArgument", "a.A.run:2 medium, a.B.run:3 medium");
+    has(&c, "a.U.inClosure", "a.A.run:2 medium, a.B.run:3 medium");
+    has(&c, "a.U.inElse", "a.A.run:2 medium, a.B.run:3 medium");
+    has(&c, "a.U.inIf", "a.A.run:2 medium, a.B.run:3 medium");
+    has(&c, "a.U.inLoop", "a.A.run:2 medium, a.B.run:3 medium");
+    has(&c, "a.U.inTry", "a.A.run:2 medium, a.B.run:3 medium");
+    has(&c, "a.U.many", "a.A.run:2 medium, a.U.un:5 high");
+    has(
+        &c,
+        "a.U.readInClosure",
+        "a.A.run:2 medium, a.B.run:3 medium",
+    );
+    has(&c, "a.U.unknown", "a.U.un:5 high");
+    has(&c, "a.U.unknownInIf", "a.A.run:2 medium, a.U.un:5 high");
+    has(&c, "a.A.me", "");
+    has(&c, "a.A.run", "");
+    has(&c, "a.U.plus", "");
+    has(&c, "a.U.un", "");
+}
+
+#[test]
+fn a_reassigned_local_keeps_a_type_all_its_values_have() {
+    let c = calls(&[(
+        "A.groovy",
+        r#"package a
+class N { N next; N nx() { this }; def run() {}; void m(a) {}; void m(a, b) {}; void o(a) {} }
+class B { def run() {} }
+class U {
+  def follow(N s) { def n = s; while (n) { n.run(); n = n.next } }
+  def called() { def n = new N(); while (n) { n = n.nx(); n.run() } }
+  def head(N s) { def n = s; while ((n = n.nx()) != null) { n.run() } }
+  def counted() { for (def n = new N(); n; n = n.nx()) { n.run() } }
+  def swap() { def x = new N(); def y = new B(); while (x) { x.run(); def t = x; x = y; y = t } }
+  def shadow() { def x = new N(); un { def y = 1; y = 2 }; x.run() }
+  def other() { def x = new B(); x = un(); x }
+  def notOther() { def x = new N(); x.run() }
+  def caught() { try { un() } catch (e) { e = new B(); e.run() } }
+  def spread(xs) { N s = new N(); s.m(*xs); s.o(*xs) }
+}
+"#,
+    )]);
+    has(&c, "a.U.called", "a.N.nx:2 high, a.N.run:2 high");
+    has(&c, "a.U.caught", "a.B.run:3 high");
+    has(&c, "a.U.counted", "a.N.nx:2 high, a.N.run:2 high");
+    has(&c, "a.U.follow", "a.N.run:2 high");
+    has(&c, "a.U.head", "a.N.nx:2 high, a.N.run:2 high");
+    has(&c, "a.U.notOther", "a.N.run:2 high");
+    has(&c, "a.U.shadow", "a.N.run:2 high");
+    has(&c, "a.U.spread", "a.N.m:2 medium, a.N.o:2 high");
+    has(&c, "a.U.swap", "a.N.run:2 medium");
+    has(&c, "a.U.other", "");
 }

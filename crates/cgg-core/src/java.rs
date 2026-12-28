@@ -144,6 +144,9 @@ pub enum JavaBinding {
     Element(u32),
     /// A lambda's untyped parameter, by the lambda and its place.
     Param(u32, u16),
+    /// Groovy, a variable that may hold any of these values where it is
+    /// read: as many entries of [`JavaFacts::args`] from the first on.
+    AnyOf(u32, u16),
     Unknown,
 }
 

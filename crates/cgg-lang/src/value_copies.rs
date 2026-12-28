@@ -79,14 +79,14 @@ pub fn collect(
         by_name.entry(b.name.as_str()).or_default().push(b);
     }
     let text = |n: Node| n.utf8_text(src).unwrap_or("").trim();
-    // TypeScript: where a name is assigned. A `let` that is given another
+    // TypeScript, Groovy: where a name is assigned. One that is given another
     // value (`let e = this.e; e = new B()`) is no copy, as a constructed
     // `let` that is assigned again has no type.
     let mut assigned: Vec<(&str, u32)> = Vec::new();
     let mut cursor = tree.walk();
     loop {
         let n = cursor.node();
-        if lang == "typescript"
+        if matches!(lang, "typescript" | "groovy")
             && n.kind() == "assignment_expression"
             && let Some(left) = n.child_by_field_name("left")
             && left.kind() == "identifier"

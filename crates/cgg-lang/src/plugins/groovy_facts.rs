@@ -15,17 +15,37 @@ use super::java_facts::{Reader, named_child, squeezed};
 use cgg_core::DefRecord;
 use cgg_core::java::{
     ANY_COUNT, JavaBinding, JavaClassKind, JavaExpr, JavaFacts, JavaField, JavaFunction,
-    JavaImport, JavaLambda, JavaSite, JavaTarget, JavaType, JavaTypeParam, NONE,
+    JavaImport, JavaLambda, JavaLocal, JavaSite, JavaTarget, JavaType, JavaTypeParam,
+    NONE,
 };
 use std::collections::HashMap;
 use tree_sitter::{Node, Tree};
 
 /// `definitions` are the file's, with the members the compiler generates.
-pub(super) fn read(tree: &Tree, source: &[u8], definitions: &[DefRecord]) -> JavaFacts {
+/// Also gives the variables without a written type that are given values of
+/// more than one type, each by its name and where it is declared.
+pub(super) fn read(
+    tree: &Tree,
+    source: &[u8],
+    definitions: &[DefRecord],
+) -> (JavaFacts, Vec<(String, u32)>) {
     let root = tree.root_node();
     let mut g = Groovy {
         r: Reader::new(root, source),
         assigned: HashMap::new(),
+        untyped: HashMap::new(),
+        blocks: vec![Block {
+            around: NONE,
+            start: 0,
+            end: u32::MAX,
+            statement: 0,
+            joined: false,
+            later: false,
+        }],
+        block: 0,
+        statement: 0,
+        whole: 0,
+        body: 0,
     };
     g.r.out.groovy = true;
     let mut c = root.walk();
@@ -44,17 +64,56 @@ pub(super) fn read(tree: &Tree, source: &[u8], definitions: &[DefRecord]) -> Jav
     }
     g.block(root);
     g.r.owners.clear();
-    g.settle_assigned();
+    let reassigned = g.settle_assigned();
     g.r.generated(definitions);
     g.r.out.nested.sort_unstable();
-    g.r.out
+    (g.r.out, reassigned)
+}
+
+/// The values one variable may be given before it is read as unknown.
+const VALUES: usize = 256;
+
+/// A scope, as the settling of assignments sees it.
+struct Block {
+    around: u32,
+    start: u32,
+    end: u32,
+    /// Where the statement of the scope around that holds it starts.
+    statement: u32,
+    /// Runs once, as a part of the scope around: a function's body.
+    joined: bool,
+    /// Runs when it is called: a closure, a function.
+    later: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Assignment {
+    at: u32,
+    end: u32,
+    /// [`NONE`] for one that cannot be told.
+    value: u32,
+    block: u32,
+    /// Where the statement that holds it starts.
+    statement: u32,
+    /// Whether it is the whole statement.
+    whole: bool,
 }
 
 struct Groovy<'a> {
     r: Reader<'a>,
-    /// Name → where it is assigned and the value, [`NONE`] for one that
-    /// cannot be told.
-    assigned: HashMap<u32, Vec<(u32, u32)>>,
+    /// Name → where it is assigned.
+    assigned: HashMap<u32, Vec<Assignment>>,
+    /// The locals declared without a type, with where the declaration starts.
+    untyped: HashMap<u32, u32>,
+    /// The scopes, by where they start.
+    blocks: Vec<Block>,
+    /// The scope and the statement being read.
+    block: u32,
+    statement: u32,
+    /// The assignment that is a statement of its own.
+    whole: usize,
+    /// The block that is the body of what is being read.
+    body: usize,
 }
 
 impl<'a> Groovy<'a> {
@@ -67,50 +126,251 @@ impl<'a> Groovy<'a> {
 
     fn scoped(&mut self, node: Node, f: impl FnOnce(&mut Self)) {
         let end = node.end_byte() as u32;
-        let outer = std::mem::replace(&mut self.r.scope_end, end);
+        self.blocks.push(Block {
+            around: self.block,
+            start: node.start_byte() as u32,
+            end,
+            statement: self.statement,
+            joined: self.body == node.id(),
+            later: matches!(
+                node.kind(),
+                "closure"
+                    | "lambda_expression"
+                    | "method_declaration"
+                    | "constructor_declaration"
+                    | "compact_constructor_declaration"
+                    | "static_initializer"
+            ),
+        });
+        let around = (self.r.scope_end, self.block, self.statement);
+        self.r.scope_end = end;
+        self.block = self.blocks.len() as u32 - 1;
+        self.statement = node.start_byte() as u32;
         f(self);
-        self.r.scope_end = outer;
+        (self.r.scope_end, self.block, self.statement) = around;
     }
 
-    /// A variable with no written type has the type of the value it is
-    /// given, where it is given one value only.
-    fn settle_assigned(&mut self) {
-        // The value of an assignment is read before its name is noted.
-        for all in self.assigned.values_mut() {
-            all.sort_unstable();
+    /// Notes that the statement `node` of a block is read next.
+    fn begin_statement(&mut self, node: Node) {
+        self.statement = node.start_byte() as u32;
+        let e = match node.kind() {
+            "expression_statement" => node.named_child(0),
+            _ => Some(node),
+        };
+        if let Some(e) = e.filter(|e| e.kind() == "assignment_expression") {
+            self.whole = e.id();
         }
-        for l in &mut self.r.out.locals {
-            if matches!(l.of, JavaBinding::Type(_)) {
-                continue;
+    }
+
+    /// A variable with no written type has the type of the value it holds
+    /// where it is read. A statement `x = v` of the variable's own block
+    /// gives it from there on; what another statement holds (an `if`, a
+    /// loop) may give it from that statement on; and a closure may at any
+    /// time.
+    fn settle_assigned(&mut self) -> Vec<(String, u32)> {
+        let mut reassigned = Vec::new();
+        if self.assigned.is_empty() {
+            return reassigned;
+        }
+        let mut locals: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (i, l) in self.r.out.locals.iter().enumerate() {
+            if self.assigned.contains_key(&l.name) {
+                locals.entry(l.name).or_default().push(i);
             }
-            let Some(all) = self.assigned.get(&l.name) else {
+        }
+        let mut names: Vec<_> = std::mem::take(&mut self.assigned).into_iter().collect();
+        names.sort_unstable_by_key(|(n, _)| *n);
+        for (name, mut all) in names {
+            // The value of an assignment is read before its name is noted.
+            all.sort_unstable_by_key(|a| a.at);
+            let Some(mut of) = locals.remove(&name) else {
                 continue;
             };
-            let from = all.partition_point(|(at, _)| *at <= l.start_byte);
-            let mut inside = all[from..].iter().take_while(|(at, _)| *at < l.end_byte);
-            let Some((_, value)) = inside.next() else {
-                continue;
+            let span = |i: usize| {
+                let l = &self.r.out.locals[i];
+                (l.start_byte, l.end_byte)
             };
-            let empty = match l.of {
-                JavaBinding::Value(e) => {
-                    matches!(self.r.out.exprs[e as usize].1, JavaExpr::Null)
+            of.sort_by_key(|i| (span(*i).0, std::cmp::Reverse(span(*i).1)));
+            // Each belongs to the innermost variable of the name.
+            let mut given: Vec<Vec<Assignment>> = vec![Vec::new(); of.len()];
+            let mut open: Vec<usize> = Vec::new();
+            let mut next = 0;
+            for a in all {
+                while next < of.len() && span(of[next]).0 <= a.at {
+                    open.push(next);
+                    next += 1;
                 }
-                JavaBinding::Unknown => true,
-                _ => false,
+                while open.last().is_some_and(|k| span(of[*k]).1 <= a.at) {
+                    open.pop();
+                }
+                if let Some(k) = open.last() {
+                    given[*k].push(a);
+                }
+            }
+            for (i, mut given) in of.into_iter().zip(given) {
+                // `x = null` changes no type.
+                given.retain(|a| !self.is_null(a.value));
+                let l = self.r.out.locals[i];
+                if given.is_empty() || matches!(l.of, JavaBinding::Type(_)) {
+                    continue;
+                }
+                if let Some(decl) = self.untyped.get(&(i as u32))
+                    && !self.of_one_class(l.of, &given)
+                {
+                    let name = self.r.out.names[name as usize].clone();
+                    reassigned.push((name, *decl));
+                }
+                self.settle_local(i, given);
+            }
+        }
+        reassigned
+    }
+
+    /// Whether every value is written as one of the same class.
+    fn of_one_class(&self, first: JavaBinding, given: &[Assignment]) -> bool {
+        let class = |e: u32| match self.r.out.exprs.get(e as usize).map(|e| e.1) {
+            Some(JavaExpr::New { ty, .. } | JavaExpr::Value(ty)) => {
+                Some(&self.r.out.types[ty as usize])
+            }
+            _ => None,
+        };
+        let JavaBinding::Value(first) = first else {
+            return false;
+        };
+        class(first).is_some() && given.iter().all(|a| class(a.value) == class(first))
+    }
+
+    fn is_null(&self, e: u32) -> bool {
+        let e = self.r.out.exprs.get(e as usize);
+        e.is_some_and(|e| matches!(e.1, JavaExpr::Null))
+    }
+
+    fn settle_local(&mut self, i: usize, mut given: Vec<Assignment>) {
+        let l = self.r.out.locals[i];
+        if given.len() > VALUES {
+            self.r.out.locals[i].of = JavaBinding::Unknown;
+            return;
+        }
+        let mut any_time = false;
+        for a in &mut given {
+            let mut b = &self.blocks[a.block as usize];
+            while b.start > l.start_byte && b.around != NONE {
+                any_time |= b.later;
+                if !b.joined {
+                    a.whole = false;
+                    a.statement = b.statement;
+                }
+                b = &self.blocks[b.around as usize];
+            }
+            // In the head of the loop that declares the variable.
+            any_time |= !a.whole && a.statement <= l.start_byte;
+        }
+        let last = given.last().map_or(0, |a| a.at);
+        let closures = match any_time {
+            true => None,
+            false => self.closures(l.start_byte, last.min(l.end_byte)),
+        };
+        let Some(closures) = closures else {
+            let first = match l.of {
+                JavaBinding::Value(e) => e,
+                JavaBinding::Element(e) => {
+                    self.synthetic(l.start_byte, JavaExpr::Each(e))
+                }
+                _ => NONE,
             };
-            l.of = if empty && inside.next().is_none() && *value != NONE {
-                JavaBinding::Value(*value)
+            let values = given.iter().map(|a| a.value);
+            let of = std::iter::once(first).chain(values).collect();
+            self.r.out.locals[i].of = self.any_of(l.start_byte, of);
+            return;
+        };
+        let held = |g: &mut Self, at: u32| {
+            g.synthetic(at.saturating_sub(1), JavaExpr::Name(l.name))
+        };
+        let mut from = 0;
+        while from < given.len() {
+            let a = given[from];
+            let mut to = from + 1;
+            let (start_byte, of) = if a.whole {
+                (a.end, self.any_of(a.at, vec![a.value]))
             } else {
-                JavaBinding::Unknown
+                while to < given.len() && given[to].statement == a.statement {
+                    to += 1;
+                }
+                let mut of = vec![held(self, a.statement)];
+                of.extend(given[from..to].iter().map(|a| a.value));
+                (a.statement, self.any_of(a.at, of))
             };
+            self.r.out.locals.push(JavaLocal {
+                of,
+                start_byte,
+                ..l
+            });
+            from = to;
+        }
+        // One read in a closure may be given its value after the closure.
+        for (start_byte, end_byte) in closures {
+            let mut of = vec![held(self, start_byte)];
+            let later = given.partition_point(|a| a.at < start_byte);
+            of.extend(given[later..].iter().map(|a| a.value));
+            let of = self.any_of(start_byte, of);
+            self.r.out.locals.push(JavaLocal {
+                of,
+                start_byte,
+                end_byte,
+                ..l
+            });
         }
     }
 
-    fn assign(&mut self, name: Node, value: u32) {
+    /// The outermost closures that start between two bytes; `None` where
+    /// they are many.
+    fn closures(&self, from: u32, to: u32) -> Option<Vec<(u32, u32)>> {
+        let mut out: Vec<(u32, u32)> = Vec::new();
+        let first = self.blocks.partition_point(|b| b.start <= from);
+        for (n, b) in self.blocks[first..].iter().enumerate() {
+            if b.start >= to {
+                break;
+            }
+            if out.len() == 64 || n == 4096 {
+                return None;
+            }
+            if b.later && out.last().is_none_or(|l| l.1 <= b.start) {
+                out.push((b.start, b.end));
+            }
+        }
+        Some(out)
+    }
+
+    fn synthetic(&mut self, at: u32, e: JavaExpr) -> u32 {
+        self.r.out.exprs.push((at, e));
+        self.r.out.exprs.len() as u32 - 1
+    }
+
+    fn any_of(&mut self, at: u32, mut of: Vec<u32>) -> JavaBinding {
+        for e in &mut of {
+            if *e == NONE {
+                *e = self.synthetic(at, JavaExpr::Unknown);
+            }
+        }
+        if let [one] = of.as_slice() {
+            return JavaBinding::Value(*one);
+        }
+        let (from, count) = self.args_of(of);
+        JavaBinding::AnyOf(from, count)
+    }
+
+    fn assign(&mut self, node: Node, name: Node, value: u32) {
         if name.kind() == "identifier" {
             let n = self.r.sym(name);
-            let of = self.assigned.entry(n).or_default();
-            of.push((name.start_byte() as u32, value));
+            let a = Assignment {
+                at: name.start_byte() as u32,
+                end: node.end_byte() as u32,
+                value,
+                block: self.block,
+                statement: self.statement,
+                whole: self.whole == node.id(),
+            };
+            self.assigned.entry(n).or_default().push(a);
         }
     }
 
@@ -134,8 +394,20 @@ impl<'a> Groovy<'a> {
                 self.scoped(node, |g| g.children(node));
                 self.r.bodies.pop();
             }
-            "block" | "for_statement" | "catch_clause" | "try_statement" => {
-                self.scoped(node, |g| g.children(node));
+            "block" => self.scoped(node, |g| {
+                let mut c = node.walk();
+                for k in node.named_children(&mut c) {
+                    g.begin_statement(k);
+                    g.visit(k);
+                }
+            }),
+            "for_statement" | "catch_clause" | "try_statement" => {
+                self.scoped(node, |g| {
+                    if node.kind() == "catch_clause" {
+                        g.body = node.child_by_field_name("body").map_or(0, |b| b.id());
+                    }
+                    g.children(node);
+                });
             }
             "for_in_statement" => self.scoped(node, |g| g.for_in(node)),
             "resource" | "local_variable_declaration" => self.local(node),
@@ -189,7 +461,7 @@ impl<'a> Groovy<'a> {
             "multi_assignment_expression" => {
                 let mut c = node.walk();
                 for n in node.children_by_field_name("name", &mut c) {
-                    self.assign(n, NONE);
+                    self.assign(node, n, NONE);
                 }
                 if let Some(v) = node.child_by_field_name("value") {
                     self.expr(v);
@@ -465,6 +737,7 @@ impl<'a> Groovy<'a> {
         self.scoped(node, |g| {
             for f in ["parameters", "body", "default"] {
                 if let Some(k) = node.child_by_field_name(f) {
+                    g.body = k.id();
                     g.visit(k);
                 }
             }
@@ -535,6 +808,7 @@ impl<'a> Groovy<'a> {
         };
         self.r.bind(node.child_by_field_name("variable"), of);
         if let Some(b) = node.child_by_field_name("body") {
+            self.body = b.id();
             self.visit(b);
         }
     }
@@ -561,9 +835,13 @@ impl<'a> Groovy<'a> {
                 _ if broken => JavaBinding::Unknown,
                 (Some(t), _) => t,
                 (None, Some(v)) => JavaBinding::Value(v),
-                (None, None) => JavaBinding::Unknown,
+                (None, None) => JavaBinding::Value(self.r.push(d, JavaExpr::Null)),
             };
+            let first = self.r.out.locals.len() as u32;
             self.r.bind(d.child_by_field_name("name"), of);
+            if ty.is_none() && self.r.out.locals.len() as u32 > first {
+                self.untyped.insert(first, node.start_byte() as u32);
+            }
         }
     }
 
@@ -785,7 +1063,7 @@ impl<'a> Groovy<'a> {
                 }
                 let e = self.expr(r);
                 let plain = field("operator").is_some_and(|o| self.r.text(o) == "=");
-                self.assign(l, if plain { e } else { NONE });
+                self.assign(node, l, if plain { e } else { NONE });
                 if plain {
                     e
                 } else {
@@ -1098,7 +1376,7 @@ impl<'a> Groovy<'a> {
                 Some(l) => g.closure_params(at, l),
                 None => {
                     let name = g.r.intern("it");
-                    g.r.out.locals.push(cgg_core::java::JavaLocal {
+                    g.r.out.locals.push(JavaLocal {
                         name,
                         of: JavaBinding::Param(at, 0),
                         start_byte: node.start_byte() as u32,
@@ -1127,8 +1405,10 @@ impl<'a> Groovy<'a> {
             return;
         };
         for k in rest {
+            self.begin_statement(*k);
             self.visit(*k);
         }
+        self.begin_statement(*last);
         let value = match last.kind() {
             "expression_statement" => last.named_child(0),
             k if is_expression(k) => Some(*last),

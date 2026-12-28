@@ -1028,6 +1028,8 @@ struct Eval<'w, 'a> {
     /// What each call expression calls.
     calls: HashMap<u32, Called>,
     depth: u32,
+    /// What was read since a type was assumed (`groovy.rs`).
+    assumed: groovy::Assumed,
 }
 
 impl<'w, 'a> Eval<'w, 'a> {
@@ -1052,6 +1054,7 @@ impl<'w, 'a> Eval<'w, 'a> {
             closures: groovy::closures(java),
             calls: HashMap::new(),
             depth: 0,
+            assumed: Default::default(),
         }
     }
 
@@ -1117,6 +1120,16 @@ impl<'w, 'a> Eval<'w, 'a> {
                         .get(&ty)
                         .is_some_and(|m| m.contains(self.java.name(name))) => {}
                 Some(Called::Outside(ty)) => out.push((ri, Answer::Outside(ty))),
+                None if self.java.groovy
+                    && count != ANY_COUNT
+                    && matches!(self.eval(on), Ty::Unknown) =>
+                {
+                    let args = self.java.args_of(args, count);
+                    let name = self.java.name(name);
+                    if let Some(defs) = self.each_held(on, name, args) {
+                        out.push((ri, Answer::To(self.call(&defs, true))));
+                    }
+                }
                 None => {}
             }
         }
@@ -1177,10 +1190,15 @@ impl<'w, 'a> Eval<'w, 'a> {
             self.types[at as usize] = Slot::Busy;
             let t = self.read(at);
             self.types[at as usize] = Slot::Done(t);
+            self.assumed.read(at, false);
             self.depth -= 1;
         }
-        match &self.types[i as usize] {
-            Slot::Done(t) => t.clone(),
+        match (&self.types[i as usize], self.java.exprs[i as usize]) {
+            (Slot::Done(t), _) => t.clone(),
+            // `n = n.next()`, read for `n`, whose type is assumed.
+            (Slot::Busy, (byte, JavaExpr::Name(n))) if self.java.groovy => {
+                self.name(n, byte, self.w.class_at(self.file, byte))
+            }
             _ => Ty::Unknown,
         }
     }
@@ -1366,6 +1384,7 @@ impl<'w, 'a> Eval<'w, 'a> {
                 self.w.written(self.file, here, local.start_byte, t)
             }
             JavaBinding::Value(e) => match self.eval(e) {
+                Ty::Null if self.java.groovy => Ty::Null,
                 Ty::Null | Ty::Meta(_) | Ty::Super(_) | Ty::Package(_) => Ty::Unknown,
                 t => t,
             },
@@ -1374,9 +1393,11 @@ impl<'w, 'a> Eval<'w, 'a> {
                 self.element(&of)
             }
             JavaBinding::Param(lambda, at) => self.lambda_param(lambda, at),
+            JavaBinding::AnyOf(from, count) => self.any_of(l, from, count),
             JavaBinding::Unknown => Ty::Unknown,
         };
         self.bound[l as usize] = Slot::Done(t.clone());
+        self.assumed.read(l, true);
         t
     }
 

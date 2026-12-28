@@ -9,8 +9,8 @@
 
 use super::library::{self, Kind, gives_own, kind};
 use super::{
-    Args, Called, Class, Eval, Fun, Nest, Ty, World, args_of, argument, object_method,
-    outside, package_of, plain,
+    Args, Called, Class, Eval, Fun, Nest, Slot, Ty, World, args_of, argument,
+    object_method, outside, package_of, plain,
 };
 use cgg_core::java::{JavaBinding, JavaExpr, JavaFacts, NONE};
 use cgg_core::stdlib::hands_out_held;
@@ -30,6 +30,37 @@ pub(super) struct Tree<'a> {
     /// anything (a category's or a mixin's), or the type of the first
     /// parameter of a static method, with how many it has.
     extensions: HashMap<&'a str, HashSet<(Option<&'a str>, usize)>>,
+}
+
+/// What is read while the type of a variable is assumed, to be read again
+/// where the assumption does not hold.
+#[derive(Default)]
+pub(super) struct Assumed {
+    open: u32,
+    /// Expressions and, with `true`, variables.
+    since: Vec<(u32, bool)>,
+    forgotten: usize,
+}
+
+impl Assumed {
+    pub(super) fn read(&mut self, i: u32, local: bool) {
+        if self.open > 0 {
+            self.since.push((i, local));
+        }
+    }
+
+    fn start(&mut self) -> usize {
+        if self.open == 0 {
+            self.since.clear();
+        }
+        self.open += 1;
+        self.since.len()
+    }
+
+    /// Reading again has its limit in a file.
+    fn may_assume(&self) -> bool {
+        self.forgotten < 100_000
+    }
 }
 
 impl<'a> Tree<'a> {
@@ -286,8 +317,9 @@ impl<'a> Eval<'_, 'a> {
                     .find_map(|(k, _)| self.w.classes[*k].methods.get(name));
                 let mut defs: Vec<Fun> = nearest.cloned().unwrap_or_default();
                 defs.dedup_by_key(|f| (f.0, self.w.function(*f).start_byte));
-                if let [one] = defs.as_slice() {
-                    self.calls.insert(e, Called::To(vec![*one], false));
+                if !defs.is_empty() {
+                    let many = defs.len() > 1;
+                    self.calls.insert(e, Called::To(defs, many));
                 }
             }
             Ty::Outside(p, _) if p != "java.lang.Object" => {
@@ -588,6 +620,126 @@ impl<'a> Eval<'_, 'a> {
         let l = self.locals.get(&n)?.at(byte)?;
         let found = self.pointed(l, args)?;
         Some(found.into_iter().map(|(f, _)| f).collect())
+    }
+
+    /// The type of the variable `l`, which may hold any of `count` values:
+    /// theirs, where they have one.
+    pub(super) fn any_of(&mut self, l: u32, from: u32, count: u16) -> Ty<'a> {
+        let mut found = Ty::Null;
+        let mark = self.assumed.start();
+        for e in self.java.args_of(from, count) {
+            let t = match (self.eval(*e), &found) {
+                (Ty::Null, _) => continue,
+                (Ty::Unknown | Ty::Meta(_) | Ty::Super(_) | Ty::Package(_), _) => {
+                    Ty::Unknown
+                }
+                // `n = n.next` in a loop is read as if `n` had the type.
+                (t, Ty::Null) => {
+                    if self.assumed.may_assume() {
+                        self.bound[l as usize] = Slot::Done(t.clone());
+                    }
+                    t
+                }
+                (t, f) if t == *f => continue,
+                (Ty::Class(a, _), Ty::Class(b, _)) if a == *b => {
+                    Ty::Class(a, args_of(vec![Ty::Unknown]))
+                }
+                (Ty::Outside(a, _), Ty::Outside(b, _)) if a == *b => {
+                    Ty::Outside(a, args_of(vec![Ty::Unknown]))
+                }
+                _ => Ty::Unknown,
+            };
+            // What was read with another type is read again.
+            let again = !matches!(found, Ty::Null);
+            found = t;
+            if again {
+                self.forget(mark);
+                self.bound[l as usize] = Slot::Done(found.clone());
+            }
+            if matches!(found, Ty::Unknown) {
+                break;
+            }
+        }
+        self.assumed.open -= 1;
+        match found {
+            Ty::Null => Ty::Unknown,
+            t => t,
+        }
+    }
+
+    fn forget(&mut self, mark: usize) {
+        for (i, local) in self.assumed.since.split_off(mark) {
+            self.assumed.forgotten += 1;
+            if local {
+                self.bound[i as usize] = Slot::Open;
+            } else {
+                self.types[i as usize] = Slot::Open;
+                self.calls.remove(&i);
+            }
+        }
+    }
+
+    /// The methods `on.name(args)` may name, `on` a variable that may hold
+    /// one of several classes of the tree, and values of no known type.
+    pub(super) fn each_held(
+        &mut self,
+        on: u32,
+        name: &'a str,
+        args: &'a [u32],
+    ) -> Option<Vec<Fun>> {
+        let mut left = vec![on];
+        let mut types: Vec<Ty<'a>> = Vec::new();
+        let mut looked = 0;
+        while let Some(e) = left.pop() {
+            looked += 1;
+            if looked > 64 {
+                return None;
+            }
+            match self.eval(e) {
+                Ty::Unknown => {}
+                t => {
+                    if matches!(t, Ty::Class(..)) && !types.contains(&t) {
+                        types.push(t);
+                    }
+                    continue;
+                }
+            }
+            let (byte, e) = self.java.exprs[e as usize];
+            match e {
+                JavaExpr::Either(a, b) => left.extend([b, a]),
+                JavaExpr::Name(n) => match self.held_at(n, byte) {
+                    Some(JavaBinding::Value(v)) => left.push(v),
+                    Some(JavaBinding::AnyOf(from, count)) => {
+                        let of = self.java.args_of(from, count);
+                        left.extend(of.iter().rev());
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        let mut out: Vec<Fun> = Vec::new();
+        for t in &types {
+            if let (Some(Called::To(defs, _)), _) = self.invoke(t, name, args) {
+                for d in defs {
+                    if !out.contains(&d) {
+                        out.push(d);
+                    }
+                }
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
+    /// What gives the variable `n` its type at `byte`, where it is one of the
+    /// function's and no field of a class written in it.
+    fn held_at(&self, n: u32, byte: u32) -> Option<JavaBinding> {
+        let l = self.java.locals[self.locals.get(&n)?.at(byte)? as usize];
+        let start = self.w.class_at(self.file, byte).map_or(0, |c| {
+            let f = &self.w.files[self.file];
+            f.java.classes[c - f.first_class].start_byte
+        });
+        (l.start_byte >= start).then_some(l.of)
     }
 
     /// The methods `def g = on.&name` lets `g(args)` call.

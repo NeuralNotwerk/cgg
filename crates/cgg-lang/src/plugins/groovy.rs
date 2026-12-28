@@ -50,7 +50,16 @@ impl LanguagePlugin for GroovyPlugin {
         // Property accessors and `groovy.transform` members: call targets
         // the source never writes.
         super::generated::groovy(tree.root_node(), source, &mut facts);
-        let java = super::groovy_facts::read(tree, source, &facts.definitions);
+        let (java, reassigned) =
+            super::groovy_facts::read(tree, source, &facts.definitions);
+        // `x = new B()` further on: the declaration's value says no type.
+        if !reassigned.is_empty() {
+            let reassigned: std::collections::HashSet<_> =
+                reassigned.into_iter().collect();
+            facts
+                .local_types
+                .retain(|l| !reassigned.contains(&(l.var_name.clone(), l.scope_byte)));
+        }
         facts.java = Some(Box::new(java));
         facts
     }
