@@ -562,8 +562,6 @@ class U {
   def counted() { for (def n = new N(); n; n = n.nx()) { n.run() } }
   def swap() { def x = new N(); def y = new B(); while (x) { x.run(); def t = x; x = y; y = t } }
   def shadow() { def x = new N(); un { def y = 1; y = 2 }; x.run() }
-  def other() { def x = new B(); x = un(); x }
-  def notOther() { def x = new N(); x.run() }
   def caught() { try { un() } catch (e) { e = new B(); e.run() } }
   def spread(xs) { N s = new N(); s.m(*xs); s.o(*xs) }
 }
@@ -574,9 +572,30 @@ class U {
     has(&c, "a.U.counted", "a.N.nx:2 high, a.N.run:2 high");
     has(&c, "a.U.follow", "a.N.run:2 high");
     has(&c, "a.U.head", "a.N.nx:2 high, a.N.run:2 high");
-    has(&c, "a.U.notOther", "a.N.run:2 high");
     has(&c, "a.U.shadow", "a.N.run:2 high");
     has(&c, "a.U.spread", "a.N.m:2 medium, a.N.o:2 high");
     has(&c, "a.U.swap", "a.N.run:2 medium");
-    has(&c, "a.U.other", "");
+}
+
+#[test]
+fn a_reassigned_local_leaves_that_of_another_method() {
+    let c = calls(&[(
+        "A.groovy",
+        r#"package a
+class A { def run() {} }
+class B { def run() {} }
+class C { def run() {} }
+class U {
+  static un() { }
+  def typed() { def x = new C(); x.run() }
+  def given() { def x = Lib.find(1); x = un(); x }
+  def read() { def x = Lib.find(2); x.run() }
+}
+"#,
+    )]);
+    has(&c, "a.U.given", "a.U.un:6 high");
+    has(&c, "a.U.read", "a.C.run:4 medium");
+    has(&c, "a.U.typed", "a.C.run:4 high");
+    has(&c, "a.A.run", "");
+    has(&c, "a.U.un", "");
 }
