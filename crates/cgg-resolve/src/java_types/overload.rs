@@ -290,6 +290,9 @@ impl<'a> Eval<'_, 'a> {
             Ty::Outside(p, _) if is_primitive(p) || is_final(p) => return Fit::No,
             Ty::Outside(p, _) if &**p == "java.lang.Object" => return Fit::No,
             Ty::Array(_) => return Fit::No,
+            Ty::Outside(p, _) if cgg_core::stdlib::java_takes_no_lambda(p) => {
+                return Fit::No;
+            }
             Ty::Class(c, _) => {
                 let class = &self.w.classes[*c];
                 if class.kind != JavaClassKind::Interface {
@@ -314,25 +317,44 @@ impl<'a> Eval<'_, 'a> {
         if found.len() < 2 || found.len() > 64 {
             return found;
         }
-        let mut fits: Vec<(usize, Fit)> = Vec::new();
         let mut params: Vec<Vec<Ty>> = Vec::new();
-        for (i, (f, of)) in found.iter().enumerate() {
+        for (f, of) in &found {
             let owner = self.w.owner_of(*f);
-            let mut worst = Fit::Same;
-            let mut types = Vec::with_capacity(args.len());
-            for (at, a) in args.iter().enumerate().take(64) {
-                let t = match self.w.param(*f, owner, at, args.len()) {
+            let of = args.iter().enumerate().take(64).map(|(at, _)| {
+                match self.w.param(*f, owner, at, args.len()) {
                     Some(t) => self.w.with(&t, owner, of, &[]),
                     None => Ty::Unknown,
-                };
-                let fit = self.argument_fit(&t, *a);
-                worst = worst.min(fit);
-                types.push(t);
-            }
-            params.push(types);
-            fits.push((i, worst));
+                }
+            });
+            params.push(of.collect());
         }
-        fits.retain(|(_, w)| *w != Fit::No);
+        // A list of arguments of any length is tried last.
+        let mut fits: Vec<(usize, Fit)> = Vec::new();
+        for spread in [false, true] {
+            for (i, (f, _)) in found.iter().enumerate() {
+                let m = self.w.function(*f);
+                if spread && !m.varargs || !spread && m.params.len() != args.len() {
+                    continue;
+                }
+                if spread
+                    && m.params.len() == args.len()
+                    && let Some(last) = params[i].last_mut()
+                    && let Ty::Array(of) = last
+                {
+                    *last = (**of).clone();
+                }
+                let mut worst = Fit::Same;
+                for (t, a) in params[i].iter().zip(args) {
+                    worst = worst.min(self.argument_fit(t, *a));
+                }
+                if worst != Fit::No {
+                    fits.push((i, worst));
+                }
+            }
+            if !fits.is_empty() {
+                break;
+            }
+        }
         // None fits: one of the types is misread.
         let Some(top) = fits.iter().map(|f| f.1).max() else {
             return found;

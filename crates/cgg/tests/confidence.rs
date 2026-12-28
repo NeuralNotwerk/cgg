@@ -152,7 +152,7 @@ fn uncertain_edges_name_their_cause() {
         ),
         (
             "b/B.java",
-            "public class B {\n  public void go(A a) { a.m(1); }\n}\n",
+            "public class B {\n  public void go(A a, Unk u) { a.m(u.v()); }\n}\n",
         ),
     ]);
     let overloads: Vec<_> = edges

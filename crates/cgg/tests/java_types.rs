@@ -425,6 +425,78 @@ public class U {
 }
 
 #[test]
+fn a_list_of_arguments_is_tried_after_the_fixed_ones() {
+    check(
+        &[
+            A,
+            B,
+            (
+                "p/L.java",
+                "package p;
+import java.util.List;
+public class L {
+  static L of() { return null; }
+  L log(String m, Object... o) { return this; }
+  L log(Throwable t, String m) { return this; }
+  L in(A... all) { return this; }
+  L in(List<A> all) { return this; }
+}",
+            ),
+            (
+                "p/U.java",
+                "package p;
+import java.util.*;
+public class U {
+  void a(String s) { L.of().log(\"x\", s); }
+  void b(A x, A[] y) { L.of().in(x).in(y).in(x, x); }
+  void c(A x) { L.of().in(List.of(x)); }
+  void d() { L.of().in(new ArrayList<>()); }
+}",
+            ),
+        ],
+        &[
+            "p.U.a > p.L.of:4",
+            "p.U.a > p.L.log:5",
+            "p.U.b > p.L.of:4",
+            "p.U.b > p.L.in:7",
+            "p.U.c > p.L.of:4",
+            "p.U.c > p.L.in:8",
+            "p.U.d > p.L.of:4",
+            "p.U.d > p.L.in:8",
+        ],
+    );
+}
+
+/// Two source roots each hold `q.Copy`: a file of the same root names its
+/// own, one of a third root the nearest, which may be the wrong one.
+#[test]
+fn a_copied_class_is_read_in_its_own_source_root() {
+    let copy = "package q;
+public class Copy { static Copy of() { return null; } void go() {} }";
+    let user = "package q;
+class U { void a() { Copy.of().go(); } }";
+    check(
+        &[
+            ("m/one/q/Copy.java", copy),
+            ("m/one/q/U.java", user),
+            ("n/two/q/Copy.java", copy),
+            (
+                "m/three/r/V.java",
+                "package r;
+import q.Copy;
+class V { void a() { Copy.of().go(); } }",
+            ),
+        ],
+        &[
+            "q.U.a > q.Copy.of:2",
+            "q.U.a > q.Copy.go:2",
+            "r.V.a > q.Copy.of:2 ?",
+            "r.V.a > q.Copy.go:2 ?",
+        ],
+    );
+}
+
+#[test]
 fn an_interfaces_static_method_is_not_inherited() {
     check(
         &[

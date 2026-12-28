@@ -5724,19 +5724,21 @@ fn shaped_java_receivers_resolve_as_their_typed_form() {
         tmp.path(),
         "Main.java",
         concat!(
-            "class Main {\n  Unk make() { return null; }\n",
+            "class Main {\n  Object make() { return null; }\n",
             "  void run(Object o, Foo f) {\n",
             "    (f).m();\n    ((Foo) o).m();\n    new Foo().m();\n    (new Foo()).m();\n",
-            "  }\n  void near() { make().m(); }\n}\n",
+            "  }\n  void near(java.util.List l) { l.get(0).m(); }\n  void none() { make().m(); }\n}\n",
         )
         .as_bytes(),
     );
     let (dsts, _) = edges_and_external(tmp.path(), "Main.run");
     assert_eq!(dsts, vec!["Foo.m"; 4], "no edge to the Bar.m decoy");
-    // Near miss: a call's result has no known type, and keeps the
-    // by-name reading it always had.
+    // Near miss: an element of a raw list has no known type, and
+    // keeps the by-name reading; an `Object` has no such method.
     let (near, _) = edges_and_external(tmp.path(), "Main.near");
-    assert_eq!(near, vec!["Bar.m", "Foo.m", "Main.make"]);
+    assert_eq!(near, vec!["Bar.m", "Foo.m"]);
+    let (none, _) = edges_and_external(tmp.path(), "Main.none");
+    assert_eq!(none, vec!["Main.make"]);
 }
 
 /// Go: a composite literal, its address and a type assertion are values
@@ -6353,11 +6355,8 @@ fn declared_return_types_type_call_results_in_type_first_languages() {
     assert_eq!(to("F.a"), vec!["Tool.work@A.java high"]);
     assert_eq!(to("F.b"), vec!["Other.work@A.java high"]);
     assert_eq!(to("F.c"), vec!["Tool.work@A.java high"]);
-    // Near miss: `Object` says nothing; the by-name reading stays.
-    assert_eq!(
-        to("F.d"),
-        vec!["Other.work@A.java medium", "Tool.work@A.java medium"]
-    );
+    // Near miss: an `Object` has no method of the tree.
+    assert!(to("F.d").is_empty());
     assert_eq!(to("e"), vec!["Gear::spin@a.cpp high"]);
 }
 

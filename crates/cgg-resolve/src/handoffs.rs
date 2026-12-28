@@ -409,6 +409,8 @@ pub fn bind(
     let _s = cgg_core::profile::span("post::externals::handoffs");
     // Each file's records stand in for its references while this runs.
     let mut saved: Vec<Vec<RefRecord>> = Vec::with_capacity(facts.len());
+    // What was settled of a call goes by its place among the references.
+    let mut settled = Vec::with_capacity(facts.len());
     let mut forms: HashMap<(FileId, u32), Form> = HashMap::new();
     // The class whose body holds a bare or own-member hand-off, by the
     // tree (`ExternalUse::alias`), for a site outside every callable.
@@ -444,6 +446,12 @@ pub fn bind(
             ));
         }
         saved.push(std::mem::replace(&mut f.references, synth));
+        settled.push((
+            std::mem::take(&mut f.ns_calls),
+            std::mem::take(&mut f.ns_hidden),
+            std::mem::take(&mut f.dep_receivers),
+            std::mem::take(&mut f.js_through),
+        ));
     }
     // A name a local or parameter binds, a field, a name no callable
     // carries: data, never a callable (the value-reference reading).
@@ -843,8 +851,9 @@ pub fn bind(
         }
     }
 
-    for (f, refs) in facts.iter_mut().zip(saved) {
+    for ((f, refs), of) in facts.iter_mut().zip(saved).zip(settled) {
         f.references = refs;
+        (f.ns_calls, f.ns_hidden, f.dep_receivers, f.js_through) = of;
     }
     out
 }

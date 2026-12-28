@@ -2112,6 +2112,15 @@ pub fn java_gives_first(path: &str, name: &str) -> bool {
     }
 }
 
+/// Whether a type overloads commonly take beside a functional interface is
+/// a class, which no lambda is a value of.
+pub fn java_takes_no_lambda(path: &str) -> bool {
+    matches!(
+        path,
+        "groovy.lang.Closure" | "java.io.File" | "java.lang.Throwable"
+    )
+}
+
 /// Java packages whose methods give only types they declare or that the
 /// JDK does, whatever the arguments are.
 pub const JAVA_OWN_RESULTS: &[&str] = &[

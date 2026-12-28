@@ -232,6 +232,9 @@ struct World<'a> {
     lost: HashSet<&'a str>,
     /// The first parts of the paths the tree's own packages have.
     roots: HashSet<String>,
+    /// Outside type (none of the JDK's) → the methods classes of the tree
+    /// that extend or implement it have.
+    implemented: HashMap<String, HashSet<&'a str>>,
 }
 
 /// What a type's name means.
@@ -250,6 +253,7 @@ impl<'a> World<'a> {
             foreign: HashMap::new(),
             lost: HashSet::new(),
             roots: roots(facts),
+            implemented: HashMap::new(),
         };
         for (at, f) in facts.iter().enumerate() {
             match f.java.as_deref() {
@@ -444,6 +448,22 @@ impl<'a> World<'a> {
             c.beyond = beyond;
             c.open |= open;
         }
+        for c in &self.classes {
+            for b in &c.beyond {
+                let Ty::Outside(p, _) = b else { continue };
+                if p.starts_with("java.") || p.starts_with("javax.") {
+                    continue;
+                }
+                let of = self.implemented.entry(p.to_string()).or_default();
+                of.extend(c.methods.keys());
+                // What it inherits may be what implements the type's method.
+                if c.bases.contains(b) {
+                    for (k, _) in c.order.iter().skip(1) {
+                        of.extend(self.classes[*k].methods.keys());
+                    }
+                }
+            }
+        }
     }
 
     #[allow(clippy::type_complexity)]
@@ -534,6 +554,19 @@ impl<'a> World<'a> {
     fn class_at(&self, file: usize, byte: u32) -> Option<usize> {
         let f = &self.files[file];
         Some(f.first_class + f.spans.at(byte)? as usize)
+    }
+
+    /// The source root of a file: its directory without its package's.
+    fn root(&self, file: usize) -> &[&'a str] {
+        let f = &self.files[file];
+        let mut dir = f.dir.as_slice();
+        for name in f.java.package.rsplit('.') {
+            match dir.split_last() {
+                Some((last, rest)) if *last == name => dir = rest,
+                _ => return &f.dir,
+            }
+        }
+        dir
     }
 
     /// The top-level class `name` of a package, seen from `file`: of
@@ -816,15 +849,13 @@ impl<'a> World<'a> {
                 let own = *k == c || class.kind != JavaClassKind::Interface;
                 for f in class.methods.get(name).into_iter().flatten() {
                     if self.takes(*f, count, varargs)
+                        && !(varargs && self.takes(*f, count, false))
                         && (own || !self.function(*f).is_static)
                         && !out[..before].iter().any(|(g, _)| self.alike(*g, *f))
                     {
                         out.push((*f, self.above(c, args, of)));
                     }
                 }
-            }
-            if !out.is_empty() {
-                break;
             }
         }
         out
@@ -993,6 +1024,14 @@ impl<'w, 'a> Eval<'w, 'a> {
                 Some(Called::To(defs, doubt)) => {
                     out.push((ri, Answer::To(self.call(&defs, doubt))));
                 }
+                // The value may be of the class of the tree that implements
+                // the type: left to the search by name.
+                Some(Called::Outside(ty))
+                    if self
+                        .w
+                        .implemented
+                        .get(&ty)
+                        .is_some_and(|m| m.contains(self.java.name(name))) => {}
                 Some(Called::Outside(ty)) => out.push((ri, Answer::Outside(ty))),
                 None => {}
             }
@@ -1471,7 +1510,7 @@ impl<'w, 'a> Eval<'w, 'a> {
             let found = self.choose(found, args);
             let doubt = found.iter().any(|(f, _)| {
                 let k = self.w.owner_of(*f);
-                self.w.classes[k].copied && f.0 != self.file
+                self.w.classes[k].copied && self.w.root(f.0) != self.w.root(self.file)
             });
             let ty = self.result(&found, args);
             let defs = found.into_iter().map(|(f, _)| f).collect();
@@ -1575,7 +1614,18 @@ impl<'w, 'a> Eval<'w, 'a> {
                 JavaExpr::Lambda(_) | JavaExpr::MethodRef(..) => later.push((*a, param)),
                 _ => {
                     let t = self.eval(*a);
-                    self.unify(f.0, &param, &t, &mut bound, 0);
+                    let one = match &param {
+                        // One element given for `T... all`.
+                        Ty::Array(of)
+                            if self.w.function(f).varargs
+                                && i + 1 == args.len()
+                                && !matches!(t, Ty::Array(_) | Ty::Unknown) =>
+                        {
+                            of
+                        }
+                        _ => &param,
+                    };
+                    self.unify(f.0, one, &t, &mut bound, 0);
                 }
             }
         }
