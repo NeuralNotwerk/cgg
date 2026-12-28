@@ -124,9 +124,7 @@ impl<'a> OutsideValues<'a> {
     /// The outside type whose member gives the receiver of `call`, read as
     /// `chain` (`Node().parent()`), where it has no method of the tree.
     pub(crate) fn owner(&self, call: &RefRecord, chain: &str) -> Option<String> {
-        if self.exposes(&call.name)
-            || !says_nothing_ours(&call.receiver_hint)
-        {
+        if self.exposes(&call.name) || !says_nothing_ours(&call.receiver_hint) {
             return None;
         }
         let (head, members) = chain.split_once("().")?;

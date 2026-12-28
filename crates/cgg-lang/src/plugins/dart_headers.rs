@@ -106,6 +106,50 @@ fn skip_group(src: &[u8], i: usize) -> Option<usize> {
     None
 }
 
+/// Where the class whose primary constructor's parameters end at `i` has that
+/// constructor's body (`this {…}`, `this : …;`).
+fn body_of(src: &[u8], i: usize) -> Option<usize> {
+    let mut i = i;
+    // The depth of the brackets around `i`, the class's own the first.
+    let mut depth = 0usize;
+    let mut member = false;
+    while i < src.len() {
+        if let Some(next) = skip_opaque(src, i) {
+            i = next;
+            continue;
+        }
+        match src[i] {
+            b'{' | b'(' | b'[' if depth > 0 || src[i] == b'{' => {
+                depth += 1;
+                member = depth == 1;
+            }
+            b'}' | b')' | b']' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    return None;
+                }
+                member = depth == 1 && src[i] == b'}';
+            }
+            b';' => member = depth == 1,
+            b if b.is_ascii_whitespace() => {}
+            b if is_word(b) => {
+                let end = word_end(src, i);
+                let next = src.get(skip_space(src, end));
+                if member && &src[i..end] == b"this" && matches!(next, Some(b'{' | b':'))
+                {
+                    return Some(i);
+                }
+                member = false;
+                i = end;
+                continue;
+            }
+            _ => member = false,
+        }
+        i += 1;
+    }
+    None
+}
+
 /// The primary constructor of the class (or enum) whose header goes on at
 /// `i`, right after the `class` keyword or after its name.
 pub(crate) fn primary(src: &[u8], i: usize) -> Option<Primary> {
@@ -345,10 +389,17 @@ pub(super) fn rewrite(src: &[u8]) -> Option<Vec<u8>> {
                 blank(out, r);
             }
             blank(out, p.params.clone());
-            if let Some(end) = p.semicolon {
-                blank(out, p.params.end..end + 1);
-                out[p.params.start] = b'{';
-                out[p.params.end - 1] = b'}';
+            match p.semicolon {
+                Some(end) => {
+                    blank(out, p.params.end..end + 1);
+                    out[p.params.start] = b'{';
+                    out[p.params.end - 1] = b'}';
+                }
+                None => {
+                    if let Some(this) = body_of(src, p.params.end) {
+                        out[this..this + 4].copy_from_slice(b"x() ");
+                    }
+                }
             }
             continue;
         }
@@ -427,6 +478,18 @@ mod tests {
         assert_eq!(
             rewritten("  int a;\n  this {\n  }\n"),
             "  int a;\n  x()  {\n  }\n"
+        );
+    }
+
+    #[test]
+    fn a_body_beside_its_class_is_read() {
+        assert_eq!(
+            rewritten("class X(int a) { int b = f({1}); this { g(); } void h() {} }\n"),
+            "class X        { int b = f({1}); x()  { g(); } void h() {} }\n"
+        );
+        assert_eq!(
+            rewritten("class X(int a) { var b = c ? this : 1; }\n"),
+            "class X        { var b = c ? this : 1; }\n"
         );
     }
 

@@ -13,7 +13,9 @@ use std::collections::{HashMap, HashSet};
 use cgg_core::FileFacts;
 use cgg_core::elements::{EL_NONE, ElDecl, ElFacts, ElType, ElValue};
 use cgg_core::ids::FileId;
-use cgg_core::stdlib::element_types::{Gives, Holds, gives, holds, swift_takes_two, takes};
+use cgg_core::stdlib::element_types::{
+    Gives, Holds, dart_property, extended_as, gives, holds, swift_takes_two, takes,
+};
 
 use crate::member_types::{Extensions, Members, last_segment};
 use crate::swift_values::OutsideValues;
@@ -305,7 +307,8 @@ impl<'a> Elements<'a> {
         let head = written.split('.').next().unwrap_or(written);
         let last = last_segment(written);
         if types.nested.contains(head)
-            || head != written && (types.nested.contains(last) || types.types.contains(last))
+            || head != written
+                && (types.nested.contains(last) || types.types.contains(last))
         {
             return (written, Found::Unclear);
         }
@@ -372,7 +375,10 @@ impl<'a> Elements<'a> {
                 {
                     return Some(Ty::Member(Box::new(on.clone()), name, Vec::new()));
                 }
-                self.extended(lang, std, args, on, name)
+                let wider = extended_as(lang, *kind).iter().copied();
+                std::iter::once(*std)
+                    .chain(wider.filter(|w| w != std))
+                    .find_map(|std| self.extended(lang, std, args, on, name))
             }
             Ty::Tree(ty, args) => {
                 if let Some(found) = self.declared(lang, ty, args, on, name) {
@@ -565,11 +571,10 @@ impl<'a> Elements<'a> {
             }
             ty => ty,
         };
-        let future =
-            |ty: Ty<'a>| match ty {
-                Ty::Unknown => Ty::Unknown,
-                ty => kept(Ty::Std(Holds::Future, "Future", vec![ty])),
-            };
+        let future = |ty: Ty<'a>| match ty {
+            Ty::Unknown => Ty::Unknown,
+            ty => kept(Ty::Std(Holds::Future, "Future", vec![ty])),
+        };
         match what {
             Gives::Element => maybe(element),
             Gives::Same if kind == Holds::Elements && name.starts_with("to") => {
@@ -727,8 +732,12 @@ impl<'a> Elements<'a> {
         let Some(e) = f.elements.as_deref().filter(|e| !e.sites.is_empty()) else {
             return Vec::new();
         };
-        let lang = if f.language == "dart" { "dart" } else { "swift" };
-        let (values, taken) = self.values(f, lang, e);
+        let lang = if f.language == "dart" {
+            "dart"
+        } else {
+            "swift"
+        };
+        let values = self.values(f, lang, e);
         let mut calls: HashMap<(u32, &str), Vec<usize>> = HashMap::new();
         let sites: HashSet<u32> = e.sites.iter().map(|s| s.site_byte).collect();
         for (j, r) in f.references.iter().enumerate() {
@@ -739,7 +748,7 @@ impl<'a> Elements<'a> {
         let mut out = Vec::new();
         for s in &e.sites {
             let ty = &values[s.on as usize];
-            if !taken[s.on as usize] || *ty == Ty::Unknown {
+            if *ty == Ty::Unknown {
                 continue;
             }
             // The outermost call of the name is recorded first.
@@ -817,24 +826,23 @@ impl<'a> Elements<'a> {
         }
     }
 
-    /// The type of each value of `f`, and whether it came out of a container.
+    /// The type of each value of `f`.
     fn values(
         &self,
         f: &'a FileFacts,
         lang: &'static str,
         e: &'a ElFacts,
-    ) -> (Vec<Ty<'a>>, Vec<bool>) {
+    ) -> Vec<Ty<'a>> {
         let mut out: Vec<Ty<'a>> = Vec::with_capacity(e.values.len());
-        let mut taken: Vec<bool> = Vec::with_capacity(e.values.len());
         let mut names: HashMap<(&str, u32), Ty<'a>> = HashMap::new();
         for v in &e.values {
             let get = |i: u32| match i {
-                EL_NONE => (Ty::Unknown, false),
-                i => (self.rested(lang, &out[i as usize]), taken[i as usize]),
+                EL_NONE => Ty::Unknown,
+                i => self.rested(lang, &out[i as usize]),
             };
             let raw = |i: u32| match i {
-                EL_NONE => (&Ty::Unknown, false),
-                i => (&out[i as usize], taken[i as usize]),
+                EL_NONE => &Ty::Unknown,
+                i => &out[i as usize],
             };
             let place = |decl: u32| Place {
                 file: f.file,
@@ -844,32 +852,20 @@ impl<'a> Elements<'a> {
                     d => &e.decls[d as usize].name,
                 },
             };
-            let (ty, from) = match v {
-                ElValue::Of(ty) => (self.read(place(EL_NONE), ty, &vec![], 0), false),
-                ElValue::Given(ty) => (self.read(place(EL_NONE), ty, &vec![], 0), true),
+            let ty = match v {
+                ElValue::Of(ty, at) | ElValue::Given(ty, at) => {
+                    self.read(place(*at), ty, &vec![], 0)
+                }
                 ElValue::Name(name, decl) => {
-                    let ty = names
-                        .entry((name, *decl))
-                        .or_insert_with(|| self.name(e, place(*decl), *decl, name));
-                    (ty.clone(), false)
+                    let read = || self.name(e, place(*decl), *decl, name);
+                    names.entry((name, *decl)).or_insert_with(read).clone()
                 }
-                ElValue::This(decl) => (self.this(place(*decl), e, *decl), false),
-                ElValue::Member(on, name) => {
-                    let (on, from) = get(*on);
-                    let ty = self.member(lang, &on, name, 0);
-                    let std = matches!(&ty, Ty::Member(on, ..) if !matches!(**on, Ty::Static(_)));
-                    (ty, from || std)
-                }
-                ElValue::Index(on, slice) => {
-                    let (on, _) = get(*on);
-                    (self.index(lang, &on, *slice), true)
-                }
-                ElValue::Element(on, waits) => {
-                    (self.element(lang, &get(*on).0, *waits), true)
-                }
+                ElValue::This(decl) => self.this(place(*decl), e, *decl),
+                ElValue::Member(on, name) => self.member(lang, &get(*on), name, 0),
+                ElValue::Index(on, slice) => self.index(lang, &get(*on), *slice),
+                ElValue::Element(on, waits) => self.element(lang, &get(*on), *waits),
                 ElValue::Part(on, at) => {
-                    let (on, from) = get(*on);
-                    let ty = match on {
+                    let ty = match get(*on) {
                         Ty::Tuple(parts) => match lang {
                             "dart" => parts
                                 .into_iter()
@@ -879,42 +875,47 @@ impl<'a> Elements<'a> {
                         },
                         _ => None,
                     };
-                    (ty.map_or(Ty::Unknown, |(_, t)| t), from)
+                    ty.map_or(Ty::Unknown, |(_, t)| t)
                 }
                 ElValue::Await(on) => {
-                    let (on, from) = get(*on);
+                    let on = get(*on);
                     match self.container(lang, &on, 0) {
-                        Some(Ty::Std(Holds::Future, _, args)) => (args[0].clone(), from),
-                        _ => (on, from),
+                        Some(Ty::Std(Holds::Future, _, args)) => args[0].clone(),
+                        _ => on,
                     }
                 }
-                ElValue::Call(callee, closure, first) => {
-                    let (on, from) = raw(*callee);
-                    let ty = match on {
-                        Ty::Function(t) => (**t).clone(),
-                        Ty::Static(t) => match &**t {
-                            Ty::Std(kind, std, args) => self.built(
-                                lang,
-                                (*kind, std, args),
-                                "",
-                                &get(*closure).0,
-                                &get(*first).0,
-                            ),
-                            t => t.clone(),
-                        },
-                        Ty::Member(on, name, types) => {
-                            let (closure, first) = (get(*closure).0, get(*first).0);
-                            self.given(lang, on, name, types, Some((&closure, &first)))
+                ElValue::Call(callee, closure, first) => match raw(*callee) {
+                    Ty::Function(t) => (**t).clone(),
+                    Ty::Static(t) => match &**t {
+                        Ty::Std(kind, std, args) => self.built(
+                            lang,
+                            (*kind, std, args),
+                            "",
+                            &get(*closure),
+                            &get(*first),
+                        ),
+                        t => t.clone(),
+                    },
+                    Ty::Member(on, name, types)
+                        if lang == "dart"
+                            && !matches!(**on, Ty::Static(_))
+                            && dart_property(name) =>
+                    {
+                        match self.given(lang, on, name, types, None) {
+                            Ty::Function(t) => *t,
+                            _ => Ty::Unknown,
                         }
-                        _ => Ty::Unknown,
-                    };
-                    (ty, from)
-                }
-                ElValue::Applied(on, args) => {
-                    let (on, from) = raw(*on);
-                    let at = place(EL_NONE);
+                    }
+                    Ty::Member(on, name, types) => {
+                        let (closure, first) = (get(*closure), get(*first));
+                        self.given(lang, on, name, types, Some((&closure, &first)))
+                    }
+                    _ => Ty::Unknown,
+                },
+                ElValue::Applied(on, args, at) => {
+                    let at = place(*at);
                     let given = args.iter().map(|a| self.read(at, a, &vec![], 0));
-                    let ty = match on {
+                    match raw(*on) {
                         Ty::Member(on, name, _) => {
                             kept(Ty::Member(on.clone(), name, given.collect()))
                         }
@@ -933,27 +934,24 @@ impl<'a> Elements<'a> {
                             _ => Ty::Unknown,
                         },
                         _ => Ty::Unknown,
-                    };
-                    (ty, from)
+                    }
                 }
-                ElValue::Unwrap(on) => {
-                    let (on, from) = get(*on);
-                    (unwrapped(on), from)
-                }
+                ElValue::Unwrap(on) => unwrapped(get(*on)),
                 ElValue::Either(a, b) => {
                     let (a, b) = (get(*a), get(*b));
-                    let same = unwrapped(a.0.clone()) == unwrapped(b.0);
-                    (if same { a.0 } else { Ty::Unknown }, a.1 || b.1)
+                    if unwrapped(a.clone()) == unwrapped(b) {
+                        a
+                    } else {
+                        Ty::Unknown
+                    }
                 }
-                ElValue::Spread(on) => (get(*on).0, false),
+                ElValue::Spread(on) => get(*on),
                 ElValue::List(parts, set) => {
                     let mut of: Option<Ty<'a>> = None;
                     for p in parts {
-                        let mut ty = get(*p).0;
-                        let spreads = matches!(
-                            e.values.get(*p as usize),
-                            Some(ElValue::Spread(_))
-                        );
+                        let mut ty = get(*p);
+                        let spreads =
+                            matches!(e.values.get(*p as usize), Some(ElValue::Spread(_)));
                         if spreads {
                             ty = self.element(lang, &ty, false);
                         }
@@ -968,32 +966,30 @@ impl<'a> Elements<'a> {
                         ("dart", true) => "Set",
                         _ => "Array",
                     };
-                    let ty = match of {
+                    match of {
                         None | Some(Ty::Unknown) => Ty::Unknown,
                         Some(of) => kept(Ty::Std(Holds::Elements, name, vec![of])),
-                    };
-                    (ty, false)
+                    }
                 }
                 ElValue::Dict(k, v) => {
                     let name = if lang == "dart" { "Map" } else { "Dictionary" };
-                    let args = vec![get(*k).0, get(*v).0];
-                    (kept(Ty::Std(Holds::Pairs, name, args)), false)
+                    let args = vec![get(*k), get(*v)];
+                    kept(Ty::Std(Holds::Pairs, name, args))
                 }
                 ElValue::Tuple(parts) => {
-                    let parts = parts.iter().map(|(l, v)| (l.clone(), get(*v).0));
-                    (kept(Ty::Tuple(parts.collect())), false)
+                    let parts = parts.iter().map(|(l, v)| (l.clone(), get(*v)));
+                    kept(Ty::Tuple(parts.collect()))
                 }
                 ElValue::Param(callee, at, n) => {
-                    (self.parameter(lang, raw(*callee).0, *at, *n), true)
+                    self.parameter(lang, raw(*callee), *at, *n)
                 }
             };
             out.push(ty);
-            taken.push(from);
         }
         for ty in &mut out {
             *ty = unwrapped(self.rested(lang, ty));
         }
-        (out, taken)
+        out
     }
 
     /// A member of a container that nothing calls, as the value it is.
@@ -1034,15 +1030,7 @@ impl<'a> Elements<'a> {
             .collect();
         match &d.on {
             ElType::Unknown => kept(Ty::Tree(d.name.clone(), bounds)),
-            on => self.read(
-                Place {
-                    within: "",
-                    ..at
-                },
-                on,
-                &vec![],
-                0,
-            ),
+            on => self.read(Place { within: "", ..at }, on, &vec![], 0),
         }
     }
 

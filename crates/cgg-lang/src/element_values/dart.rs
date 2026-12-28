@@ -146,6 +146,21 @@ impl<'a> Walker<'a> {
             ..ElDecl::default()
         };
         let mut name = n.child_by_field_name("name");
+        let mut applies = Vec::new();
+        if let Some(a) = child(n, "mixin_application_class") {
+            name = a.named_child(0);
+            decl.params = self.dart_type_params(a);
+            let applied = child(a, "mixin_application").map_or("", |m| self.text(m));
+            let (base, mixins) = applied.split_once(" with ").unwrap_or((applied, ""));
+            let base = super::parse("dart", base);
+            let mixins = dart_headers::pieces(mixins, true);
+            applies.push(base.clone());
+            applies.extend(mixins.iter().map(|m| super::parse("dart", m)));
+            if let (Some(name), ElType::Named(..)) = (name, &base) {
+                let name = self.text(name).to_string();
+                self.out.applications.push((name, base));
+            }
+        }
         if let Some(e) = name.filter(|e| e.kind() == "extension_type_name") {
             name = e.named_child(0);
             decl.params = self.dart_type_params(e);
@@ -189,6 +204,7 @@ impl<'a> Walker<'a> {
                 .iter()
                 .chain(&header)
                 .map(|b| super::parse("dart", b.strip_prefix("on ").unwrap_or(b)))
+                .chain(applies)
                 .filter(|b| *b != ElType::Unknown)
                 .collect();
         }
@@ -235,9 +251,7 @@ impl<'a> Walker<'a> {
                 }
                 let mut of = items.into_iter().map(|k| self.dart_built(k));
                 match of.next() {
-                    Some(first)
-                        if first != ElType::Unknown && of.all(|t| t == first) =>
-                    {
+                    Some(first) if first != ElType::Unknown && of.all(|t| t == first) => {
                         list("List", vec![first])
                     }
                     _ => ElType::Unknown,
@@ -351,14 +365,14 @@ impl<'a> Walker<'a> {
             && let Some(name) = sig.child_by_field_name("name")
         {
             let own = self.dart_type_params(*sig);
-            let ty = sig
-                .child_by_field_name("return_type")
-                .map_or(ElType::Unknown, |t| {
-                    let ty = self.declared(self.text(t), &own);
-                    let mut ty = ty;
-                    self.bounded(&mut ty);
-                    ty
-                });
+            let ty =
+                sig.child_by_field_name("return_type")
+                    .map_or(ElType::Unknown, |t| {
+                        let ty = self.declared(self.text(t), &own);
+                        let mut ty = ty;
+                        self.bounded(&mut ty);
+                        ty
+                    });
             let v = self.of(ElType::Function(Box::new(ty)));
             self.bind(self.text(name), v);
         }
@@ -504,18 +518,23 @@ impl<'a> Walker<'a> {
     fn dart_on(&mut self, n: Node<'a>) -> u32 {
         let field = |f: &str| n.child_by_field_name(f);
         match n.kind() {
-            "annotation" | "type" | "type_arguments" | "type_parameters" | "label"
-            | "import_or_export" | "part_directive" | "part_of_directive"
-            | "library_name" | "static_member_shorthand" => EL_NONE,
+            "annotation"
+            | "type"
+            | "type_arguments"
+            | "type_parameters"
+            | "label"
+            | "import_or_export"
+            | "part_directive"
+            | "part_of_directive"
+            | "library_name"
+            | "static_member_shorthand" => EL_NONE,
             "identifier" => self.name(self.text(n)),
             "this" | "super" => self.this(),
             "string_literal" => {
                 self.dart_all(n);
                 self.of(ElType::Named("String".into(), Vec::new()))
             }
-            "member_expression" | "null_aware_member_expression" => {
-                self.dart_member(n).1
-            }
+            "member_expression" | "null_aware_member_expression" => self.dart_member(n).1,
             "index_expression" | "null_aware_index_expression" => {
                 let on = field("object").map_or(EL_NONE, |o| self.dart_on_child(o));
                 if let Some(i) = field("index") {
@@ -531,7 +550,7 @@ impl<'a> Walker<'a> {
                 match field("type_arguments").map(|a| self.dart_types(a)) {
                     Some(mut args) => {
                         args.iter_mut().for_each(|a| self.bounded(a));
-                        self.off(on, ElValue::Applied(on, args))
+                        self.off(on, ElValue::Applied(on, args, self.decl))
                     }
                     None => on,
                 }
@@ -741,7 +760,7 @@ impl<'a> Walker<'a> {
         if let Some(t) = types.filter(|_| callee != EL_NONE) {
             let mut args = self.dart_types(t);
             args.iter_mut().for_each(|a| self.bounded(a));
-            callee = self.push(ElValue::Applied(callee, args));
+            callee = self.push(ElValue::Applied(callee, args, self.decl));
         }
         let args = n.child_by_field_name("arguments");
         let (closure, first) = args.map_or((EL_NONE, EL_NONE), |a| {
@@ -1087,9 +1106,9 @@ impl<'a> Walker<'a> {
                             let of = match label.take() {
                                 Some("") => {
                                     let name = own_name(k).map_or("", |n| self.text(n));
-                                    self.member(v, name)
+                                    self.part(v, name)
                                 }
-                                Some(l) => self.member(v, l),
+                                Some(l) => self.part(v, l),
                                 None if object => EL_NONE,
                                 None => {
                                     place += 1;

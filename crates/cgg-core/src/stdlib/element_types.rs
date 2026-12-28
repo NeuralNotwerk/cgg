@@ -54,15 +54,34 @@ pub fn holds(lang: &str, name: &str) -> Option<(Holds, usize)> {
     Some(match (lang, name) {
         (
             "dart",
-            "List" | "Iterable" | "Set" | "Queue" | "ListQueue" | "DoubleLinkedQueue"
-            | "HashSet" | "LinkedHashSet" | "SplayTreeSet" | "ListBase" | "ListMixin"
-            | "SetBase" | "SetMixin" | "IterableBase" | "IterableMixin"
-            | "UnmodifiableListView" | "UnmodifiableSetView",
+            "List"
+            | "Iterable"
+            | "Set"
+            | "Queue"
+            | "ListQueue"
+            | "DoubleLinkedQueue"
+            | "HashSet"
+            | "LinkedHashSet"
+            | "SplayTreeSet"
+            | "ListBase"
+            | "ListMixin"
+            | "SetBase"
+            | "SetMixin"
+            | "IterableBase"
+            | "IterableMixin"
+            | "UnmodifiableListView"
+            | "UnmodifiableSetView",
         ) => (Elements, 1),
         (
             "dart",
-            "Map" | "HashMap" | "LinkedHashMap" | "SplayTreeMap" | "MapBase" | "MapMixin"
-            | "MapView" | "UnmodifiableMapView",
+            "Map"
+            | "HashMap"
+            | "LinkedHashMap"
+            | "SplayTreeMap"
+            | "MapBase"
+            | "MapMixin"
+            | "MapView"
+            | "UnmodifiableMapView",
         ) => (Pairs, 2),
         ("dart", "MapEntry") => (Entry, 2),
         ("dart", "Future" | "FutureOr") => (Future, 1),
@@ -70,11 +89,22 @@ pub fn holds(lang: &str, name: &str) -> Option<(Holds, usize)> {
         ("dart", "Iterator") => (Iterator, 1),
         (
             "swift",
-            "Array" | "ArraySlice" | "ContiguousArray" | "Set" | "AnySequence"
-            | "AnyCollection" | "AnyBidirectionalCollection"
-            | "AnyRandomAccessCollection" | "CollectionOfOne" | "ReversedCollection"
-            | "LazySequence" | "Sequence" | "Collection" | "BidirectionalCollection"
-            | "RandomAccessCollection" | "MutableCollection"
+            "Array"
+            | "ArraySlice"
+            | "ContiguousArray"
+            | "Set"
+            | "AnySequence"
+            | "AnyCollection"
+            | "AnyBidirectionalCollection"
+            | "AnyRandomAccessCollection"
+            | "CollectionOfOne"
+            | "ReversedCollection"
+            | "LazySequence"
+            | "Sequence"
+            | "Collection"
+            | "BidirectionalCollection"
+            | "RandomAccessCollection"
+            | "MutableCollection"
             | "RangeReplaceableCollection",
         ) => (Elements, 1),
         ("swift", "Dictionary") => (Pairs, 2),
@@ -140,15 +170,28 @@ pub fn gives(lang: &str, holds: Holds, name: &str) -> Option<Gives> {
         (
             "swift",
             Holds::Elements | Holds::Pairs,
-            "filter" | "sorted" | "reversed" | "shuffled" | "prefix" | "suffix"
-            | "dropFirst" | "dropLast" | "drop" | "lazy" | "union" | "intersection"
-            | "subtracting" | "symmetricDifference",
+            "filter"
+            | "sorted"
+            | "reversed"
+            | "shuffled"
+            | "prefix"
+            | "suffix"
+            | "dropFirst"
+            | "dropLast"
+            | "drop"
+            | "lazy"
+            | "union"
+            | "intersection"
+            | "subtracting"
+            | "symmetricDifference",
         ) => Same,
         ("swift", Holds::Elements | Holds::Pairs, "enumerated") => Numbered,
         ("swift", Holds::Pairs, "first" | "randomElement" | "min" | "max") => Element,
-        ("swift", Holds::Elements | Holds::Pairs | Holds::Stream, "map" | "compactMap") => {
-            Mapped
-        }
+        (
+            "swift",
+            Holds::Elements | Holds::Pairs | Holds::Stream,
+            "map" | "compactMap",
+        ) => Mapped,
         ("swift", Holds::Elements | Holds::Pairs, "flatMap") => Flattened,
         ("swift", Holds::Pairs, "mapValues" | "compactMapValues") => MappedValues,
         ("swift", Holds::Pairs, "keys") => Keys,
@@ -205,7 +248,12 @@ pub fn takes(lang: &str, holds: Holds, name: &str, at: u32) -> Option<Gives> {
             | "max",
             0,
         )
-        | ("swift", Holds::Elements | Holds::Pairs, "sorted" | "sort" | "min" | "max", 1)
+        | (
+            "swift",
+            Holds::Elements | Holds::Pairs,
+            "sorted" | "sort" | "min" | "max",
+            1,
+        )
         | ("swift", Holds::Elements | Holds::Pairs, "reduce", 1)
         | (
             "swift",
@@ -240,4 +288,33 @@ pub fn may_hand_out(lang: &str, name: &str) -> bool {
                 )
             })
         })
+}
+
+/// Whether the member `name` of a built-in Dart type is read, not called:
+/// brackets after it call what it holds.
+pub fn dart_property(name: &str) -> bool {
+    matches!(
+        name,
+        "first"
+            | "last"
+            | "single"
+            | "firstOrNull"
+            | "lastOrNull"
+            | "singleOrNull"
+            | "current"
+            | "key"
+            | "value"
+    )
+}
+
+/// The built-in types whose extensions a container of the kind takes, beside
+/// those of its own name.
+pub fn extended_as(lang: &str, holds: Holds) -> &'static [&'static str] {
+    match (lang, holds) {
+        ("dart", Holds::Elements) => &["Iterable"],
+        ("swift", Holds::Elements | Holds::Pairs) => {
+            &["Collection", "Sequence", "RandomAccessCollection"]
+        }
+        _ => &[],
+    }
 }

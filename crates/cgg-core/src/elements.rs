@@ -25,12 +25,12 @@ pub enum ElType {
 /// [`ElFacts::values`]).
 #[derive(Clone, Debug, PartialEq)]
 pub enum ElValue {
-    /// Of a written type.
-    Of(ElType),
+    /// Of a written type, and the place in [`ElFacts::decls`] of the
+    /// declaration it is written in ([`EL_NONE`]: in none).
+    Of(ElType, u32),
     /// A closure's parameter or a pattern's variable of a written type.
-    Given(ElType),
-    /// A name no scope of the function binds, written in the type at the
-    /// place in [`ElFacts::decls`] ([`EL_NONE`]: in none).
+    Given(ElType, u32),
+    /// A name no scope of the function binds, and where it is written.
     Name(String, u32),
     /// `this` in that type.
     This(u32),
@@ -45,8 +45,8 @@ pub enum ElValue {
     /// A callee, what the closure handed to it returns, and the first other
     /// argument.
     Call(u32, u32, u32),
-    /// `f<A>`.
-    Applied(u32, Vec<ElType>),
+    /// `f<A>`, written in that declaration.
+    Applied(u32, Vec<ElType>, u32),
     /// The value an optional holds.
     Unwrap(u32),
     /// `a ?? b`, `c ? a : b`.
@@ -95,6 +95,8 @@ pub struct ElFacts {
     pub decls: Vec<ElDecl>,
     /// `typedef As = List<A>;`: name (in Swift its path), parameters, type.
     pub aliases: Vec<(String, Vec<String>, ElType)>,
+    /// Dart's `class App = B with M;`, whose constructors are `B`'s.
+    pub applications: Vec<(String, ElType)>,
     /// The functions and variables of the file's level.
     pub globals: Vec<(String, ElType)>,
 }

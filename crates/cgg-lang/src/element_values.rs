@@ -62,13 +62,13 @@ enum Value<'a> {
 /// Calls `f` with the place of each value `v` is read off.
 fn operands(v: &mut ElValue, mut f: impl FnMut(&mut u32)) {
     match v {
-        ElValue::Of(_) | ElValue::Given(_) | ElValue::Name(..) | ElValue::This(_) => {}
+        ElValue::Of(..) | ElValue::Given(..) | ElValue::Name(..) | ElValue::This(_) => {}
         ElValue::Member(a, _)
         | ElValue::Index(a, _)
         | ElValue::Element(a, _)
         | ElValue::Part(a, _)
         | ElValue::Await(a)
-        | ElValue::Applied(a, _)
+        | ElValue::Applied(a, ..)
         | ElValue::Unwrap(a)
         | ElValue::Spread(a)
         | ElValue::Param(a, ..) => f(a),
@@ -174,13 +174,16 @@ impl<'a> Walker<'a> {
         let empty = o.sites.is_empty()
             && o.decls.is_empty()
             && o.aliases.is_empty()
+            && o.applications.is_empty()
             && o.globals.is_empty();
         (!empty).then_some(self.out)
     }
 
     fn text(&self, n: Node) -> &'a str {
         let src = self.src;
-        std::str::from_utf8(&src[n.byte_range()]).unwrap_or("").trim()
+        std::str::from_utf8(&src[n.byte_range()])
+            .unwrap_or("")
+            .trim()
     }
 
     // ---- values ----
@@ -198,7 +201,8 @@ impl<'a> Walker<'a> {
                 | ElValue::Element(..)
                 | ElValue::Param(..)
                 | ElValue::Part(..)
-                | ElValue::Given(_)
+                | ElValue::Given(..)
+                | ElValue::Await(_)
         );
         let mut v = v;
         operands(&mut v, |o| {
@@ -218,7 +222,7 @@ impl<'a> Walker<'a> {
         if ty == ElType::Unknown {
             EL_NONE
         } else {
-            self.push(ElValue::Of(ty))
+            self.push(ElValue::Of(ty, self.decl))
         }
     }
 
@@ -227,7 +231,7 @@ impl<'a> Walker<'a> {
         if ty == ElType::Unknown {
             EL_NONE
         } else {
-            self.push(ElValue::Given(ty))
+            self.push(ElValue::Given(ty, self.decl))
         }
     }
 
@@ -235,8 +239,19 @@ impl<'a> Walker<'a> {
         if on == EL_NONE || name.is_empty() {
             return EL_NONE;
         }
-        let taken = self.taken[on as usize] || may_hand_out(self.lang, name);
+        let taken = self.taken[on as usize]
+            || may_hand_out(self.lang, name)
+            || name.starts_with('$');
         self.put(Value::Member(on, name), taken)
+    }
+
+    /// [`Self::member`], which a pattern binds to a name.
+    fn part(&mut self, on: u32, name: &'a str) -> u32 {
+        let v = self.member(on, name);
+        if v != EL_NONE {
+            self.taken[v as usize] = true;
+        }
+        v
     }
 
     /// What the name `name` is here.
@@ -244,7 +259,11 @@ impl<'a> Walker<'a> {
         match self.locals.get(name) {
             Some(v) => *v,
             None if name.is_empty() => EL_NONE,
-            None => self.put(Value::Name(name, self.decl), false),
+            // `first` in a type that is a collection.
+            None => {
+                let taken = self.decl != EL_NONE && may_hand_out(self.lang, name);
+                self.put(Value::Name(name, self.decl), taken)
+            }
         }
     }
 

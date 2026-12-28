@@ -533,6 +533,7 @@ pub fn settle_type_members(
         }
     }
     let _s = cgg_core::profile::span("resolve::member-types");
+    crate::dart_aliases::settle(graph, facts);
     let extensions = extension_members(facts);
     type Edits = (
         [Vec<Option<String>>; 3],

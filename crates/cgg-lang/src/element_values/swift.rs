@@ -77,7 +77,10 @@ impl<'a> Walker<'a> {
                 self.declares("[]", ElType::Function(Box::new(ty)));
             }
             "enum_entry" => {
-                let own = ElType::Named(self.path.join("."), Vec::new());
+                let own = ElType::Named(
+                    self.path.last().cloned().unwrap_or_default(),
+                    Vec::new(),
+                );
                 let mut last = None;
                 for k in kids(n) {
                     match k.kind() {
@@ -106,8 +109,7 @@ impl<'a> Walker<'a> {
     /// What a function gives to those who call it.
     fn swift_returns(&self, n: Node<'a>) -> ElType {
         let own = self.swift_type_params(n);
-        type_after(n, "->")
-            .map_or(ElType::Unknown, |t| self.declared(self.text(t), &own))
+        type_after(n, "->").map_or(ElType::Unknown, |t| self.declared(self.text(t), &own))
     }
 
     fn annotation(&self, n: Node<'a>) -> &'a str {
@@ -167,10 +169,20 @@ impl<'a> Walker<'a> {
         if extends && !matches!(&decl.on, ElType::Named(_, args) if !args.is_empty()) {
             decl.name.clone_from(&name);
         }
+        let every_case = decl
+            .bases
+            .contains(&ElType::Named("CaseIterable".into(), Vec::new()));
         let body = n.child_by_field_name("body");
         // The path holds full names.
         self.within(decl, &name, |w| {
             if let Some(body) = body {
+                if every_case {
+                    let own = ElType::Named(
+                        w.path.last().cloned().unwrap_or_default(),
+                        Vec::new(),
+                    );
+                    w.declares("allCases", ElType::Named("Array".into(), vec![own]));
+                }
                 for k in kids(body) {
                     w.swift_declares(k);
                 }
@@ -215,7 +227,8 @@ impl<'a> Walker<'a> {
                         let name = self.text(on);
                         let path = name.split('.').all(upper);
                         // `Set(xs)` holds what `xs` does.
-                        let holds = |n| cgg_core::stdlib::element_types::holds("swift", n);
+                        let holds =
+                            |n| cgg_core::stdlib::element_types::holds("swift", n);
                         if path && holds(name).is_none() {
                             list(name, Vec::new())
                         } else {
@@ -236,9 +249,7 @@ impl<'a> Walker<'a> {
                 }
                 let mut of = items.into_iter().map(|k| self.swift_built(k, depth + 1));
                 match of.next() {
-                    Some(first)
-                        if first != ElType::Unknown && of.all(|t| t == first) =>
-                    {
+                    Some(first) if first != ElType::Unknown && of.all(|t| t == first) => {
                         list("Array", vec![first])
                     }
                     _ => ElType::Unknown,
@@ -330,9 +341,13 @@ impl<'a> Walker<'a> {
                 }
             }
             None => {
-                let at = self.seconds.partition_point(|s| (*s as usize) < f.start_byte());
-                let two =
-                    self.seconds.get(at).is_some_and(|s| (*s as usize) < f.end_byte());
+                let at = self
+                    .seconds
+                    .partition_point(|s| (*s as usize) < f.start_byte());
+                let two = self
+                    .seconds
+                    .get(at)
+                    .is_some_and(|s| (*s as usize) < f.end_byte());
                 let n = 1 + u32::from(two);
                 for (i, name) in ["$0", "$1", "$2"].into_iter().enumerate() {
                     let i = i as u32;
@@ -378,15 +393,24 @@ impl<'a> Walker<'a> {
     fn swift(&mut self, n: Node<'a>) -> u32 {
         let field = |f: &str| n.child_by_field_name(f);
         match n.kind() {
-            "modifiers" | "attribute" | "type_annotation" | "type_arguments"
-            | "type_parameters" | "type_constraints" | "import_declaration"
-            | "user_type" | "value_argument_label" | "inheritance_specifier" => EL_NONE,
+            "modifiers"
+            | "attribute"
+            | "type_annotation"
+            | "type_arguments"
+            | "type_parameters"
+            | "type_constraints"
+            | "import_declaration"
+            | "user_type"
+            | "value_argument_label"
+            | "inheritance_specifier" => EL_NONE,
             "simple_identifier" => match self.text(n) {
                 "self" => self.this(),
                 name => self.name(name),
             },
             "self_expression" => self.this(),
-            "line_string_literal" | "multi_line_string_literal" | "raw_string_literal" => {
+            "line_string_literal"
+            | "multi_line_string_literal"
+            | "raw_string_literal" => {
                 self.swift_all(n);
                 self.of(ElType::Named("String".into(), Vec::new()))
             }
@@ -541,9 +565,10 @@ impl<'a> Walker<'a> {
 
     fn optional(&mut self, v: u32) -> u32 {
         match self.values.get(v as usize) {
-            Some(super::Value::Other(ElValue::Of(ty))) => {
+            Some(super::Value::Other(ElValue::Of(ty, at))) => {
+                let at = *at;
                 let ty = ElType::Optional(Box::new(ty.clone()));
-                self.push(ElValue::Of(ty))
+                self.push(ElValue::Of(ty, at))
             }
             _ => v,
         }
@@ -934,7 +959,12 @@ impl<'a> Walker<'a> {
             }
         }
         if held {
-            v = EL_NONE;
+            // `.some(let x)`.
+            let some = child(p, "simple_identifier").map(|k| self.text(k));
+            v = match some {
+                Some("some") => self.off(v, ElValue::Unwrap(v)),
+                _ => EL_NONE,
+            };
         }
         if let Some(name) = p.child_by_field_name("bound_identifier") {
             self.bind(self.text(name), v);
@@ -948,7 +978,7 @@ impl<'a> Walker<'a> {
                     let of = if held || !tuple {
                         v
                     } else if let Some(label) = label.take() {
-                        self.member(v, label)
+                        self.part(v, label)
                     } else {
                         self.off(v, ElValue::Part(v, place))
                     };

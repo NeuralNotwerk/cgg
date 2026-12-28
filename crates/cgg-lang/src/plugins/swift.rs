@@ -95,7 +95,8 @@ impl LanguagePlugin for SwiftPlugin {
         if path.file_name().is_some_and(|n| n == "Package.swift") {
             record_targets(tree.root_node(), source, &mut facts);
         }
-        facts.elements = crate::element_values::collect(false, tree, source).map(Box::new);
+        facts.elements =
+            crate::element_values::collect(false, tree, source).map(Box::new);
         facts
     }
 }

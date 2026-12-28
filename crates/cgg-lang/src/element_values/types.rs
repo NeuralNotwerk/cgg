@@ -321,10 +321,7 @@ mod tests {
             ("A Function(int)?", ElType::Function(Box::new(a.clone()))),
             (
                 "(int, {A a})",
-                ElType::Tuple(vec![
-                    (String::new(), named("int", &[])),
-                    ("a".into(), a),
-                ]),
+                ElType::Tuple(vec![(String::new(), named("int", &[])), ("a".into(), a)]),
             ),
             ("dynamic", ElType::Unknown),
             ("List<A", ElType::Unknown),
