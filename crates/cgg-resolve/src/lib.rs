@@ -27,6 +27,7 @@ pub mod cpp_types;
 mod cpp_visible;
 mod crate_scope;
 pub mod cross_file;
+mod crowd;
 mod cs_types;
 pub mod cs_values;
 mod dart_extensions;
