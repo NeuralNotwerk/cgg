@@ -2397,18 +2397,24 @@ impl<'a> JsWalker<'a> {
             let Some(value) = child.child_by_field_name("value") else {
                 continue;
             };
-            if value.kind() != "call_expression" {
+            // `const { save } = await import('./mod')` binds the same names.
+            let loaded = match value.kind() {
+                "await_expression" => value.named_child(0),
+                _ => Some(value),
+            };
+            let Some(call) = loaded.filter(|v| v.kind() == "call_expression") else {
                 continue;
-            }
-            let func = value.child_by_field_name("function");
-            if func.map(|f| self.text(f)) != Some("require") {
+            };
+            let func = call.child_by_field_name("function");
+            let loader = if call == value { "require" } else { "import" };
+            if func.map(|f| self.text(f)) != Some(loader) {
                 // `const app = require('fastify')()`: the module is loaded
                 // and called in place, and nothing here names it.
                 self.record_called_require(func, node);
                 continue;
             }
             // Extract the path from arguments
-            let args = value.child_by_field_name("arguments");
+            let args = call.child_by_field_name("arguments");
             let path = args.and_then(|a| {
                 let count = a.child_count();
                 for i in 0..count {
@@ -3238,6 +3244,22 @@ impl<'a> JsWalker<'a> {
                     .unwrap_or_default();
                 (prop, obj)
             }
+            // `api['load']()` is `api.load()`.
+            "subscript_expression" => {
+                let key = func.child_by_field_name("index").map(|k| self.text(k));
+                let key = key.and_then(|k| {
+                    let k = k.trim_matches(['"', '\'']);
+                    let ident = k.starts_with(|c: char| !c.is_ascii_digit())
+                        && k.chars().all(|c| c.is_alphanumeric() || "_$".contains(c));
+                    (ident && func.child_by_field_name("index")?.kind() == "string")
+                        .then(|| k.to_string())
+                });
+                let (Some(key), Some(object)) = (key, func.child_by_field_name("object"))
+                else {
+                    return;
+                };
+                (key, self.text(object).to_string())
+            }
             // `super(…)` in a derived class's constructor: the base's
             // constructor, reached through the base chain.
             "super" => ("constructor".to_string(), "super".to_string()),
@@ -3245,6 +3267,9 @@ impl<'a> JsWalker<'a> {
         };
         if name.is_empty() {
             return;
+        }
+        if let Some(loaded) = awaited_module(&recv) {
+            shaped = Some(loaded);
         }
         // `P.f()` / `new P()` through `import P = A.B;`: `A.B.f()`.
         let (name, recv) =
@@ -3548,6 +3573,16 @@ impl<'a> JsWalker<'a> {
             });
         }
     }
+}
+
+/// `(await import('./m')).api` as `require('./m').api`: the module is loaded
+/// where it is used, and nothing names it.
+fn awaited_module(receiver: &str) -> Option<String> {
+    let inner = receiver.strip_prefix("(await import(")?;
+    let quote = inner.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let (spec, rest) = inner[1..].split_once(quote)?;
+    let rest = rest.strip_prefix("))")?;
+    Some(format!("require({quote}{spec}{quote}){rest}"))
 }
 
 /// `ak.Producer`, the whole of a type written through one name.
