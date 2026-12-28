@@ -4905,6 +4905,7 @@ pub fn resolve(
                     lang.as_str(),
                     "apex"
                         | "fortran"
+                        | "groovy"
                         | "julia"
                         | "lua"
                         | "nix"
@@ -5497,7 +5498,8 @@ pub fn resolve(
                             // The methods of one Julia function: the callee
                             // is known, as in `one_method`; the
                             // overloads of one Java method.
-                            && (!matches!(lang.as_str(), "julia" | "java") || fanout_cap == 0)
+                            && (!matches!(lang.as_str(), "julia" | "java" | "groovy")
+                                || fanout_cap == 0)
                         {
                             capped = cids.len() as u32;
                             None
@@ -6091,7 +6093,7 @@ pub fn resolve(
                         lang.as_str()
                     };
                     // An overload the declared types selected stands.
-                    let selected = matches!(lang.as_str(), "apex" | "java")
+                    let selected = matches!(lang.as_str(), "apex" | "java" | "groovy")
                         && facts.ns_calls.contains_key(&ri);
                     let cids = if !selected
                         && (r.arity.is_some()

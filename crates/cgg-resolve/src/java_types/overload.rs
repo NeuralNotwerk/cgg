@@ -318,9 +318,25 @@ impl<'a> Eval<'_, 'a> {
             JavaExpr::MethodRef(..) => None,
             _ => {
                 let t = self.eval(a);
-                return self.w.fit(param, &t, 0);
+                let fit = self.w.fit(param, &t, 0);
+                // Groovy chooses by what the argument is, not by its
+                // declared type: `f(Circle)` for a `Shape` that is one.
+                let exact = matches!(
+                    self.java.exprs[a as usize].1,
+                    JavaExpr::New { .. } | JavaExpr::Value(_)
+                ) || matches!(&t, Ty::Outside(p, _) if is_primitive(p));
+                if fit == Fit::No && self.java.groovy && !exact {
+                    return match self.w.fit(&t, param, 0) {
+                        Fit::Same | Fit::Wider => Fit::Maybe,
+                        _ => Fit::No,
+                    };
+                }
+                return fit;
             }
         };
+        if self.java.groovy {
+            return self.closure_fit(param);
+        }
         // A lambda is a value of a functional interface only.
         match param {
             Ty::Outside(p, _) if is_primitive(p) || is_final(p) => return Fit::No,
@@ -339,6 +355,19 @@ impl<'a> Eval<'_, 'a> {
         }
         match (self.functional(param), takes) {
             (Some((params, _)), Some(n)) if params.len() != n => Fit::No,
+            _ => Fit::Maybe,
+        }
+    }
+
+    /// The same for a Groovy closure, which becomes a value of any type with
+    /// one method to implement.
+    fn closure_fit(&self, param: &Ty<'a>) -> Fit {
+        match param {
+            Ty::Outside(p, _) if &**p == "groovy.lang.Closure" => Fit::Same,
+            Ty::Outside(p, _) if &**p == "java.lang.Object" => Fit::Wider,
+            Ty::Outside(p, _) if is_primitive(p) || is_final(p) => Fit::No,
+            Ty::Outside(p, _) if library::container(p).is_some() => Fit::No,
+            Ty::Array(_) => Fit::No,
             _ => Fit::Maybe,
         }
     }
@@ -398,7 +427,11 @@ impl<'a> Eval<'_, 'a> {
         let settled = fits.iter().all(|f| f.1 != Fit::Maybe);
         if top == Fit::Same || settled && top == Fit::Wider {
             // Boxing is tried only where nothing else fits.
-            fits.retain(|f| f.1 == top || top == Fit::Wider && f.1 == Fit::Same);
+            fits.retain(|f| {
+                f.1 == top
+                    || top == Fit::Wider && f.1 == Fit::Same
+                    || self.java.groovy && f.1 == Fit::Maybe
+            });
         }
         if settled && fits.len() > 1 {
             let most = fits.iter().position(|(i, ..)| {

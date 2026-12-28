@@ -14,19 +14,7 @@ use tree_sitter::{Node, Tree};
 /// generate, which the tree does not show.
 pub(super) fn read(tree: &Tree, source: &[u8], definitions: &[DefRecord]) -> JavaFacts {
     let root = tree.root_node();
-    let mut r = Reader {
-        source,
-        out: JavaFacts {
-            broken: root.has_error(),
-            names: vec![String::new()],
-            ..Default::default()
-        },
-        known: HashMap::from([("", 0)]),
-        owners: Vec::new(),
-        bodies: Vec::new(),
-        scope_end: root.end_byte() as u32,
-        pattern_end: root.end_byte() as u32,
-    };
+    let mut r = Reader::new(root, source);
     r.children(root);
     r.generated(definitions);
     r.out.nested.sort_unstable();
@@ -34,32 +22,48 @@ pub(super) fn read(tree: &Tree, source: &[u8], definitions: &[DefRecord]) -> Jav
 }
 
 /// The function or lambda whose body is read.
-struct Body {
+pub(super) struct Body {
     /// What a lambda it returns is given to.
-    result: JavaTarget,
-    returns: Vec<u32>,
+    pub(super) result: JavaTarget,
+    pub(super) returns: Vec<u32>,
 }
 
-struct Reader<'a> {
-    source: &'a [u8],
-    out: JavaFacts,
+pub(super) struct Reader<'a> {
+    pub(super) source: &'a [u8],
+    pub(super) out: JavaFacts,
     known: HashMap<&'a str, u32>,
     /// The classes around the node, innermost last.
-    owners: Vec<u32>,
-    bodies: Vec<Body>,
+    pub(super) owners: Vec<u32>,
+    pub(super) bodies: Vec<Body>,
     /// Where the innermost block, loop, function or lambda ends.
-    scope_end: u32,
+    pub(super) scope_end: u32,
     /// Where a variable that a condition's `instanceof` binds goes out of
     /// scope.
     pattern_end: u32,
 }
 
 impl<'a> Reader<'a> {
-    fn text(&self, n: Node) -> &'a str {
+    pub(super) fn new(root: Node, source: &'a [u8]) -> Self {
+        Reader {
+            source,
+            out: JavaFacts {
+                broken: root.has_error(),
+                names: vec![String::new()],
+                ..Default::default()
+            },
+            known: HashMap::from([("", 0)]),
+            owners: Vec::new(),
+            bodies: Vec::new(),
+            scope_end: root.end_byte() as u32,
+            pattern_end: root.end_byte() as u32,
+        }
+    }
+
+    pub(super) fn text(&self, n: Node) -> &'a str {
         n.utf8_text(self.source).unwrap_or("")
     }
 
-    fn intern(&mut self, s: &'a str) -> u32 {
+    pub(super) fn intern(&mut self, s: &'a str) -> u32 {
         if let Some(i) = self.known.get(s) {
             return *i;
         }
@@ -70,7 +74,7 @@ impl<'a> Reader<'a> {
     }
 
     /// A name that is not written so in the source.
-    fn intern_owned(&mut self, s: String) -> u32 {
+    pub(super) fn intern_owned(&mut self, s: String) -> u32 {
         if let Some(i) = self.known.get(s.as_str()) {
             return *i;
         }
@@ -78,7 +82,7 @@ impl<'a> Reader<'a> {
         self.out.names.len() as u32 - 1
     }
 
-    fn sym(&mut self, n: Node) -> u32 {
+    pub(super) fn sym(&mut self, n: Node) -> u32 {
         let s = self.text(n);
         self.intern(s)
     }
@@ -91,7 +95,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Runs `f` in a scope that ends with `node`.
-    fn scoped(&mut self, node: Node, f: impl FnOnce(&mut Self)) {
+    pub(super) fn scoped(&mut self, node: Node, f: impl FnOnce(&mut Self)) {
         let end = node.end_byte() as u32;
         let outer = std::mem::replace(&mut self.scope_end, end);
         let pattern = std::mem::replace(&mut self.pattern_end, end);
@@ -199,6 +203,7 @@ impl<'a> Reader<'a> {
             path,
             star,
             is_static,
+            alias: None,
         });
     }
 
@@ -276,7 +281,7 @@ impl<'a> Reader<'a> {
         });
     }
 
-    fn enter(
+    pub(super) fn enter(
         &mut self,
         node: Node,
         name: u32,
@@ -313,7 +318,11 @@ impl<'a> Reader<'a> {
     }
 
     /// Runs `f` for the body of a function, which returns to `result`.
-    fn body(&mut self, result: JavaTarget, f: impl FnOnce(&mut Self)) -> Vec<u32> {
+    pub(super) fn body(
+        &mut self,
+        result: JavaTarget,
+        f: impl FnOnce(&mut Self),
+    ) -> Vec<u32> {
         self.bodies.push(Body {
             result,
             returns: Vec::new(),
@@ -395,7 +404,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn push_type(&mut self, ty: JavaType) -> u32 {
+    pub(super) fn push_type(&mut self, ty: JavaType) -> u32 {
         // Most types repeat the one before (`String a, String b`).
         if self.out.types.last() != Some(&ty) {
             self.out.types.push(ty);
@@ -403,7 +412,7 @@ impl<'a> Reader<'a> {
         self.out.types.len() as u32 - 1
     }
 
-    fn named_type(&mut self, name: &'static str) -> u32 {
+    pub(super) fn named_type(&mut self, name: &'static str) -> u32 {
         let name = self.intern(name);
         self.push_type(JavaType {
             name,
@@ -502,7 +511,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn bind(&mut self, name: Option<Node>, of: JavaBinding) {
+    pub(super) fn bind(&mut self, name: Option<Node>, of: JavaBinding) {
         let end = self.scope_end;
         self.bind_until(name, of, end);
     }
@@ -653,13 +662,13 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn push(&mut self, node: Node, e: JavaExpr) -> u32 {
+    pub(super) fn push(&mut self, node: Node, e: JavaExpr) -> u32 {
         self.out.exprs.push((node.start_byte() as u32, e));
         self.out.exprs.len() as u32 - 1
     }
 
     /// Says what the value `e` is given to, where it is a lambda.
-    fn give(&mut self, e: u32, target: JavaTarget) {
+    pub(super) fn give(&mut self, e: u32, target: JavaTarget) {
         match self.out.exprs[e as usize].1 {
             JavaExpr::Lambda(l) => self.out.lambdas[l as usize].target = target,
             JavaExpr::Either(a, b) => {
@@ -699,7 +708,7 @@ impl<'a> Reader<'a> {
         self.push(node, JavaExpr::Unknown)
     }
 
-    fn value(&mut self, node: Node, name: &'static str) -> u32 {
+    pub(super) fn value(&mut self, node: Node, name: &'static str) -> u32 {
         let ty = self.named_type(name);
         self.push(node, JavaExpr::Value(ty))
     }
@@ -998,6 +1007,8 @@ impl<'a> Reader<'a> {
         });
         self.out.lambdas.push(JavaLambda {
             start_byte: node.start_byte() as u32,
+            end_byte: node.end_byte() as u32,
+            delegate: NONE,
             count,
             target: JavaTarget::Unknown,
             returns: Vec::new(),
@@ -1063,7 +1074,7 @@ impl<'a> Reader<'a> {
 
     /// The members Lombok and the compiler generate, and the classes they
     /// are in where the source does not write them (`Foo.FooBuilder`).
-    fn generated(&mut self, definitions: &[DefRecord]) {
+    pub(super) fn generated(&mut self, definitions: &[DefRecord]) {
         let written: std::collections::HashSet<u32> =
             self.out.functions.iter().map(|f| f.start_byte).collect();
         let made = |d: &&DefRecord| {
@@ -1122,7 +1133,10 @@ impl<'a> Reader<'a> {
                 start_byte: d.start_byte,
                 owner,
                 name,
-                constructor: head.result.is_empty(),
+                // An untyped Groovy property's getter has no type either.
+                constructor: head.result.is_empty()
+                    && self.out.name(self.out.classes[owner as usize].name)
+                        == d.simple_name,
                 is_static: head.is_static,
                 declared_only: false,
                 varargs: false,
@@ -1286,7 +1300,7 @@ fn signature<'s>(sig: &'s str, name: &str) -> Option<(Head<'s>, Vec<&'s str>)> {
     ))
 }
 
-fn named_child<'t>(node: Node<'t>, kinds: &[&str]) -> Option<Node<'t>> {
+pub(super) fn named_child<'t>(node: Node<'t>, kinds: &[&str]) -> Option<Node<'t>> {
     let mut c = node.walk();
     node.named_children(&mut c)
         .find(|k| kinds.contains(&k.kind()))
@@ -1298,7 +1312,7 @@ fn operand(node: Node) -> Option<Node> {
         .find(|k| !k.kind().contains("comment"))
 }
 
-fn squeezed(s: &str) -> String {
+pub(super) fn squeezed(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 

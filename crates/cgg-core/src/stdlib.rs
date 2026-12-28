@@ -2076,6 +2076,55 @@ pub fn java_package_declares(package: &str, name: &str) -> Option<bool> {
         .map(|types| types.contains(name))
 }
 
+/// The path of the class a Groovy file knows as `name` without an import,
+/// `java.lang`'s aside.
+pub fn groovy_default_import(name: &str) -> Option<String> {
+    let package = match name {
+        "BigDecimal" | "BigInteger" => "java.math",
+        "Binding"
+        | "Closure"
+        | "EmptyRange"
+        | "GString"
+        | "GroovyClassLoader"
+        | "GroovyObject"
+        | "GroovyObjectSupport"
+        | "GroovyRuntimeException"
+        | "GroovyShell"
+        | "IntRange"
+        | "MetaClass"
+        | "MetaMethod"
+        | "MetaProperty"
+        | "MissingMethodException"
+        | "MissingPropertyException"
+        | "ObjectRange"
+        | "Range"
+        | "Reference"
+        | "Script"
+        | "Tuple"
+        | "Tuple1"
+        | "Tuple2"
+        | "Tuple3"
+        | "Writable" => "groovy.lang",
+        "BuilderSupport"
+        | "ConfigObject"
+        | "ConfigSlurper"
+        | "Expando"
+        | "FactoryBuilderSupport"
+        | "GroovyScriptEngine"
+        | "Node"
+        | "NodeBuilder"
+        | "NodeList"
+        | "ObservableList"
+        | "ObservableMap"
+        | "Observable"
+        | "ObservableSet" => "groovy.util",
+        _ => ["java.util", "java.io", "java.net"]
+            .into_iter()
+            .find(|p| java_package_declares(p, name) == Some(true))?,
+    };
+    Some(format!("{package}.{name}"))
+}
+
 /// The JDK type a Java library's own type gives its type arguments like:
 /// an `ImmutableList<T>` reads as a `List<T>`.
 pub fn java_reads_as(path: &str) -> Option<&'static str> {

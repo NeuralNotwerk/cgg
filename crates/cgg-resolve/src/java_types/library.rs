@@ -11,7 +11,7 @@ use cgg_core::stdlib::{JAVA_OWN_RESULTS, java_gives_first, java_reads_as};
 use std::borrow::Cow;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Collection,
     Map,
     Entry,
@@ -24,7 +24,7 @@ enum Kind {
     Holder,
 }
 
-fn kind(path: &str) -> Option<Kind> {
+pub(super) fn kind(path: &str) -> Option<Kind> {
     let path = java_reads_as(path).unwrap_or(path);
     let name = path.strip_prefix("java.")?;
     Some(match name {
@@ -115,6 +115,10 @@ fn kind(path: &str) -> Option<Kind> {
 /// Whether a value of the type holds elements of its one type argument.
 pub(super) fn is_iterable(path: &str) -> bool {
     kind(path) == Some(Kind::Collection)
+}
+
+pub(super) fn is_map(path: &str) -> bool {
+    kind(path) == Some(Kind::Map)
 }
 
 fn of<'a>(path: &'static str, args: Vec<Ty<'a>>) -> Ty<'a> {
@@ -422,7 +426,7 @@ pub(super) fn constant<'a>(path: &str, name: &str) -> Option<Ty<'a>> {
 
 /// Types whose methods give only what the library declares, whatever they
 /// are given.
-fn gives_own(path: &str) -> bool {
+pub(super) fn gives_own(path: &str) -> bool {
     const TYPES: &[&str] = &[
         "Boolean",
         "Byte",

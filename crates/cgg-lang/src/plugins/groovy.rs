@@ -50,6 +50,8 @@ impl LanguagePlugin for GroovyPlugin {
         // Property accessors and `groovy.transform` members: call targets
         // the source never writes.
         super::generated::groovy(tree.root_node(), source, &mut facts);
+        let java = super::groovy_facts::read(tree, source, &facts.definitions);
+        facts.java = Some(Box::new(java));
         facts
     }
 }
@@ -64,7 +66,7 @@ const STRING_NAMED: &str = "string-named";
 const BLOCK_LABELLED: &str = "block-labelled";
 
 /// Type declarations: each names a scope for the members inside it.
-const TYPE_DECLARATIONS: &[&str] = &[
+pub(super) const TYPE_DECLARATIONS: &[&str] = &[
     "class_declaration",
     "interface_declaration",
     "enum_declaration",
@@ -109,7 +111,7 @@ fn member_owner(node: Node) -> Option<Node> {
 /// static n() { … }`, `@A f(x) { … }`; dekobon-tree-sitter-groovy issue
 /// #91), and `def Foo(…) { … }`, a constructor of `Foo` since `def` is a
 /// modifier, as a `method_declaration`; the node kind decides neither.
-fn is_constructor(node: Node, src: &[u8]) -> bool {
+pub(super) fn is_constructor(node: Node, src: &[u8]) -> bool {
     if node.child_by_field_name("return_type").is_some()
         || node.child_by_field_name("body").is_none()
     {
@@ -131,7 +133,7 @@ fn is_constructor(node: Node, src: &[u8]) -> bool {
 
 /// Member accesses through which a call names its method: the receiver is
 /// `object`, the name `field` or `property`.
-const MEMBER_ACCESSES: &[&str] = &[
+pub(super) const MEMBER_ACCESSES: &[&str] = &[
     "field_access",
     "safe_navigation_expression",
     "safe_chain_dot_expression",
@@ -141,7 +143,7 @@ const MEMBER_ACCESSES: &[&str] = &[
 /// The name a method declaration or a member access writes: an identifier,
 /// or the content of a string (`def "stops when …"()`, `obj.'NAME'()`),
 /// with whether it was a string.
-fn member_name(n: Node, src: &[u8]) -> (String, bool) {
+pub(super) fn member_name(n: Node, src: &[u8]) -> (String, bool) {
     let text = n.utf8_text(src).unwrap_or("");
     if n.kind() == "quoted_identifier" {
         let inner = text
@@ -157,7 +159,7 @@ fn member_name(n: Node, src: &[u8]) -> (String, bool) {
 /// Whether `n` is a statement that continues a command chain the grammar
 /// splits (`module('a') tries('1')`, Groovy's `module('a').tries('1')`):
 /// the statement before it ends on its line, with no `;` between them.
-fn continues_a_command_chain(n: Node, src: &[u8]) -> bool {
+pub(super) fn continues_a_command_chain(n: Node, src: &[u8]) -> bool {
     let stmt = match n.parent() {
         Some(p) if p.kind() == "expression_statement" => p,
         _ if n.kind() == "command_chain" => n,
