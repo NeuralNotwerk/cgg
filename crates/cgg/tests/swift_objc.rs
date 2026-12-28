@@ -161,3 +161,23 @@ fn a_message_reaches_the_body_and_not_a_declaration_of_it() {
     only(&es, "Doc::go", &["NSAlert.warn high"]);
     only(&es, "Far::go", &["NSAlert.warn high"]);
 }
+
+/// A `String` of a Swift class is an `NSString` where Objective-C reads it.
+#[test]
+fn a_swift_string_is_an_ns_string() {
+    let es = edges(&[
+        (
+            "a.m",
+            "@interface NSString (Quote)\n- (NSString *)quoted;\n@end\n\
+             @implementation NSString (Quote)\n- (NSString *)quoted { return self; }\n\
+             @end\n@implementation Doc\n\
+             - (void)go:(Task *)t { [[t table] quoted]; }\n@end\n",
+        ),
+        (
+            "b.swift",
+            "@objcMembers class Task: NSObject {\n  let table: String = \"\"\n\
+             \x20 func f() {}\n}\n",
+        ),
+    ]);
+    only(&es, "Doc::go", &["NSString::quoted high"]);
+}

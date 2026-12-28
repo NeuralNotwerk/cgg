@@ -142,6 +142,26 @@ fn labels(d: &DefRecord) -> Option<(Vec<&str>, bool)> {
     (!has("async")).then_some((out, has("throws")))
 }
 
+/// A Swift type as Objective-C sees it: the values of the standard types
+/// arrive there as objects of Foundation's classes.
+fn bridged(ty: &str) -> ObjcType {
+    let name = ty.trim().trim_end_matches(['?', '!']);
+    let name = name.split('<').next().unwrap_or(name);
+    let name = name.strip_prefix("Foundation.").unwrap_or(name);
+    let class = match name {
+        "String" | "Substring" => "NSString",
+        "Array" => "NSArray",
+        "Dictionary" => "NSDictionary",
+        "Set" => "NSSet",
+        "Data" => "NSData",
+        "Date" => "NSDate",
+        "URL" => "NSURL",
+        _ if name.starts_with('[') => return ObjcType::Unknown,
+        _ => return ObjcType::Named(ty.to_string()),
+    };
+    ObjcType::Named(class.to_string())
+}
+
 /// The selector of a Swift method.
 fn selector(d: &DefRecord) -> Option<String> {
     let given = d.attributes.iter().find_map(|a| {
@@ -319,7 +339,7 @@ impl Bridge {
                 };
                 let returns = match crate::type_hints::declared_return("swift", d) {
                     Some("Self") => ObjcType::Instance,
-                    Some(ty) => ObjcType::Named(ty.to_string()),
+                    Some(ty) => bridged(ty),
                     None => ObjcType::Unknown,
                 };
                 out.methods.push(Method {
@@ -340,7 +360,7 @@ impl Bridge {
                     let member = ObjcMember {
                         owner: owner.clone(),
                         name: t.field.clone(),
-                        ty: ObjcType::Named(t.type_name.clone()),
+                        ty: bridged(&t.type_name),
                         property: true,
                         class_side,
                         getter: String::new(),

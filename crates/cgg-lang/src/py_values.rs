@@ -26,6 +26,8 @@ const MAX_DEPTH: u32 = 64;
 const MAX_NARROWED: usize = 200;
 /// Bindings of one name that are read together.
 const MAX_BINDINGS: usize = 16;
+/// Checks of one name looked at from one read of it.
+const MAX_CHECKS: usize = 16;
 
 pub fn collect(tree: &Tree, src: &[u8]) -> PyValues {
     let mut w = Walker {
@@ -37,6 +39,9 @@ pub fn collect(tree: &Tree, src: &[u8]) -> PyValues {
         fields: Vec::new(),
         comprehensions: HashMap::new(),
         assigned: BTreeSet::new(),
+        checks: HashMap::new(),
+        checked: HashSet::new(),
+        writes: HashMap::new(),
     };
     let root = tree.root_node();
     let block = w.block(PY_NONE, root, false);
@@ -140,6 +145,22 @@ struct Walker<'t> {
     /// The scope of each comprehension, by its node.
     comprehensions: HashMap<usize, u32>,
     assigned: BTreeSet<&'t str>,
+    /// By the scope that holds statements, and the name.
+    checks: HashMap<(u32, &'t str), Vec<Check<'t>>>,
+    /// Where a name was read as what a check tells.
+    checked: HashSet<u32>,
+    /// Where checked names of a declared type are given values.
+    writes: HashMap<(u32, &'t str), Vec<u32>>,
+}
+
+/// `isinstance(name, class)`, and where it holds.
+#[derive(Clone, Copy)]
+struct Check<'t> {
+    at: u32,
+    class: Node<'t>,
+    scope: u32,
+    start: u32,
+    end: u32,
 }
 
 impl<'t> Walker<'t> {
@@ -205,7 +226,175 @@ impl<'t> Walker<'t> {
         s.bound.entry(name).or_default().push(binding);
     }
 
+    /// The checks that hold where `n` is true (`is`), or where it is not.
+    fn tells(&self, n: Node<'t>, is: bool, out: &mut Vec<(Node<'t>, Node<'t>)>) {
+        match n.kind() {
+            "parenthesized_expression" => {
+                if let Some(e) = n.named_child(0) {
+                    self.tells(e, is, out);
+                }
+            }
+            "not_operator" => {
+                if let Some(e) = n.child_by_field_name("argument") {
+                    self.tells(e, !is, out);
+                }
+            }
+            "boolean_operator" => {
+                let and = n
+                    .child_by_field_name("operator")
+                    .is_some_and(|o| o.kind() == "and");
+                if and == is {
+                    for side in ["left", "right"] {
+                        if let Some(e) = n.child_by_field_name(side) {
+                            self.tells(e, is, out);
+                        }
+                    }
+                }
+            }
+            "call" if is => {
+                let function = n.child_by_field_name("function");
+                let given = n.child_by_field_name("arguments");
+                if let (Some(f), Some(given)) = (function, given)
+                    && self.text(f) == "isinstance"
+                    && let (Some(of), Some(class), None) = (
+                        given.named_child(0),
+                        given.named_child(1),
+                        given.named_child(2),
+                    )
+                    && of.kind() == "identifier"
+                {
+                    out.push((of, class));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// What `test` tells where it is true (`is`) or not holds from `start`
+    /// to `end`.
+    fn holds(&mut self, test: Node<'t>, is: bool, scope: u32, start: usize, end: usize) {
+        let mut found = Vec::new();
+        self.tells(test, is, &mut found);
+        let holder = self.holder(scope);
+        for (name, class) in found {
+            let check = Check {
+                at: name.start_byte() as u32,
+                class,
+                scope,
+                start: start as u32,
+                end: end as u32,
+            };
+            let of = self.checks.entry((holder, self.text(name))).or_default();
+            of.push(check);
+        }
+    }
+
+    /// The checks a statement or an expression makes of names.
+    fn check(&mut self, n: Node<'t>, scope: u32) {
+        let field = |f: &str| n.child_by_field_name(f);
+        match n.kind() {
+            "if_statement" | "elif_clause" | "while_statement" => {
+                let (Some(test), Some(body)) =
+                    (field("condition"), field("consequence").or(field("body")))
+                else {
+                    return;
+                };
+                self.holds(test, true, scope, body.start_byte(), body.end_byte());
+                if n.kind() != "if_statement" {
+                    return;
+                }
+                match (field("alternative"), n.parent()) {
+                    (Some(other), _) if other.kind() == "else_clause" => {
+                        self.holds(
+                            test,
+                            false,
+                            scope,
+                            other.start_byte(),
+                            other.end_byte(),
+                        );
+                    }
+                    (None, Some(around)) if leaves(body) => {
+                        self.holds(test, false, scope, n.end_byte(), around.end_byte());
+                    }
+                    _ => {}
+                }
+            }
+            "assert_statement" => {
+                if let (Some(test), Some(around)) = (n.named_child(0), n.parent()) {
+                    self.holds(test, true, scope, n.end_byte(), around.end_byte());
+                }
+            }
+            "boolean_operator" => {
+                let (Some(a), Some(b), Some(o)) =
+                    (field("left"), field("right"), field("operator"))
+                else {
+                    return;
+                };
+                self.holds(a, o.kind() == "and", scope, b.start_byte(), b.end_byte());
+            }
+            "conditional_expression" => {
+                let part = |i| n.named_child(i);
+                if let (Some(a), Some(test), Some(b)) = (part(0), part(1), part(2)) {
+                    self.holds(test, true, scope, a.start_byte(), a.end_byte());
+                    self.holds(test, false, scope, b.start_byte(), b.end_byte());
+                }
+            }
+            "if_clause" => {
+                let body = n.parent().and_then(|c| c.child_by_field_name("body"));
+                if let (Some(test), Some(body)) = (n.named_child(0), body) {
+                    self.holds(test, true, scope, body.start_byte(), body.end_byte());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The class an `isinstance` told of `name`, bound in `scope`, where it
+    /// is read, if it still holds what it held.
+    fn told(&self, name: &'t str, scope: u32, at: At, pos: u32) -> Option<PyType> {
+        let checks = self.checks.get(&(self.holder(at.scope), name))?;
+        let near = checks.iter().rev().take(MAX_CHECKS);
+        let check = near
+            .filter(|c| c.start <= pos && pos < c.end)
+            .max_by_key(|c| c.at)?;
+        let s = &self.scopes[scope as usize];
+        // Another's name, a comprehension's or a parameter's.
+        if self.blocks[s.block as usize].start > check.at {
+            return None;
+        }
+        // A loop that begins after the check may come back with another.
+        let mut again = pos;
+        let mut block = at.block;
+        while block != PY_NONE {
+            let b = &self.blocks[block as usize];
+            if b.repeats && b.start > check.at {
+                again = again.max(b.end);
+            }
+            block = b.parent;
+        }
+        let stale = |w: u32| w > check.at && w <= again;
+        let written = match self.writes.get(&(scope, name)) {
+            Some(writes) => writes.iter().any(|w| stale(*w)),
+            None => s.bound[name]
+                .iter()
+                .any(|b| stale(b.at) || b.at == 0 && matches!(b.to, To::Unknown)),
+        };
+        if written {
+            return None;
+        }
+        let one = |n: Node| self.annotation(n, check.scope);
+        let class = check.class;
+        Some(match class.kind() {
+            "tuple" => {
+                let mut c = class.walk();
+                PyType::Union(class.named_children(&mut c).map(one).collect())
+            }
+            _ => one(class),
+        })
+    }
+
     fn visit(&mut self, n: Node<'t>, scope: u32, block: u32) {
+        self.check(n, scope);
         match n.kind() {
             "identifier" | "string" | "integer" | "float" | "comment" | "true"
             | "false" | "none" | "pass_statement"
@@ -888,19 +1077,24 @@ impl<'t> Walker<'t> {
     // ---- values ----
 
     fn finish(mut self) -> PyValues {
-        for s in &mut self.scopes {
+        for (i, s) in self.scopes.iter_mut().enumerate() {
             let whole = s.block;
             let function = s.kind == ScopeKind::Function;
             let start = self.blocks[whole as usize].start;
-            for bindings in s.bound.values_mut() {
+            for (name, bindings) in s.bound.iter_mut() {
                 // A type declared for a local holds for all it is given.
                 let declared = bindings
                     .iter_mut()
                     .find(|b| matches!(b.to, To::Written(_)) && b.at != start)
                     .filter(|_| function);
                 if let Some(b) = declared {
+                    let mut b = b.clone();
+                    if s.narrowed.contains(name) {
+                        let writes = bindings.iter().map(|b| b.at).collect();
+                        self.writes.insert((i as u32, name), writes);
+                    }
                     (b.at, b.block) = (0, whole);
-                    *bindings = vec![b.clone()];
+                    *bindings = vec![b];
                 } else {
                     // A loop's target is bound where its body starts.
                     bindings.sort_by_key(|b| b.at);
@@ -977,7 +1171,7 @@ impl<'t> Walker<'t> {
                 continue;
             };
             let v = self.read(&mut r, on, at);
-            let on = match self.out.values.get(v as usize) {
+            let v_on = match self.out.values.get(v as usize) {
                 // What these are is read where they are resolved by name.
                 None
                 | Some(
@@ -993,7 +1187,8 @@ impl<'t> Walker<'t> {
             self.out.sites.push(PySite {
                 site_byte: node.start_byte() as u32,
                 name: self.text(name).to_string(),
-                on,
+                on: v_on,
+                checked: self.checked.contains(&(on.start_byte() as u32)),
             });
         }
         self.out.sites.sort_by_key(|s| s.site_byte);
@@ -1074,7 +1269,14 @@ impl<'t> Walker<'t> {
                 continue;
             }
             if self.is_tested(name, at.scope) {
-                return PY_NONE;
+                let told = inline.then(|| self.told(name, scope, at, pos)).flatten();
+                return match told {
+                    Some(ty) => {
+                        self.checked.insert(pos);
+                        self.put(PyValue::Of(ty))
+                    }
+                    None => PY_NONE,
+                };
             }
             let bindings = &s.bound[name];
             let one = match inline {
@@ -1437,6 +1639,23 @@ struct Reader {
     /// Those being read.
     open: HashSet<usize>,
     depth: u32,
+}
+
+/// Whether nothing after the statements of `body` runs next.
+fn leaves(body: Node) -> bool {
+    let mut c = body.walk();
+    let last = body
+        .named_children(&mut c)
+        .filter(|n| n.kind() != "comment");
+    last.last().is_some_and(|n| {
+        matches!(
+            n.kind(),
+            "return_statement"
+                | "raise_statement"
+                | "continue_statement"
+                | "break_statement"
+        )
+    })
 }
 
 fn unread<'t>(scope: u32, block: u32) -> Binding<'t> {

@@ -420,6 +420,14 @@ impl<'a> World<'a> {
         !spec.starts_with('.') && !spec.is_empty() && !self.names.contains(head(spec))
     }
 
+    /// Whether the last part of `name` is the class's own.
+    fn is_named(&self, (m, c): Class, name: &str) -> bool {
+        let class = self.modules[m as usize].values;
+        class
+            .and_then(|v| v.classes.get(c as usize))
+            .is_some_and(|c| c.path.rsplit('.').next() == name.rsplit('.').next())
+    }
+
     /// Whether `c` names `Protocol` among its bases.
     fn is_protocol(&self, (m, c): Class) -> bool {
         let class = self.modules[m as usize].values;
@@ -485,11 +493,12 @@ impl<'w, 'a> Eval<'w, 'a> {
         let known = |name: &str| {
             world.declaring.contains_key(name) || world.functions.contains(name)
         };
-        let mut sites: HashMap<(u32, &str), Vec<u32>> = HashMap::new();
+        let mut sites: HashMap<(u32, &str), Vec<(u32, bool)>> = HashMap::new();
         for s in values.sites.iter().filter(|s| known(&s.name)) {
-            sites.entry((s.site_byte, &s.name)).or_default().push(s.on);
+            let at = sites.entry((s.site_byte, &s.name)).or_default();
+            at.push((s.on, s.checked));
         }
-        sites.retain(|_, on| on.iter().any(|v| *v != PY_NONE));
+        sites.retain(|_, on| on.iter().any(|(v, _)| *v != PY_NONE));
         if sites.is_empty() {
             return out;
         }
@@ -520,16 +529,32 @@ impl<'w, 'a> Eval<'w, 'a> {
             if on.len() != at.len() {
                 continue;
             }
-            for (ri, v) in at.iter().zip(on) {
+            for (ri, (v, checked)) in at.iter().zip(on) {
                 let r = &f.references[*ri];
-                if *v == PY_NONE
-                    || r.typed_receiver && !r.weak_receiver_type
-                    || f.ns_calls.contains_key(ri)
-                {
+                let declared = r.typed_receiver && !r.weak_receiver_type;
+                if *v == PY_NONE || declared && !checked || f.ns_calls.contains_key(ri) {
                     continue;
                 }
                 let written = *v;
+                if *checked
+                    && let Some(PyValue::Of(PyType::Union(of))) =
+                        values.values.get(written as usize)
+                {
+                    if !declared {
+                        let any = self.any_of(of, key.1);
+                        out.extend(any.map(|c| (*ri, Settled::To(c))));
+                    }
+                    continue;
+                }
                 let v = self.value(self.at, written);
+                // A check tells more than a declaration only where it names
+                // a class derived from the declared one.
+                let of = r.receiver_hint.as_str();
+                if declared && !self.narrows(&v, of)
+                    || *checked && typed.contains(&key) && self.widens(&v, of)
+                {
+                    continue;
+                }
                 let mut to = self.settled(&v, key.1);
                 if let Some(Settled::To(call)) = &mut to
                     && let Ty::Instance(c) = v.ty
@@ -557,6 +582,48 @@ impl<'w, 'a> Eval<'w, 'a> {
         }
         out.sort_unstable_by_key(|(ri, _)| *ri);
         out
+    }
+
+    /// What a call of `name` may run on an object of any of these types,
+    /// where each has it.
+    fn any_of(&mut self, of: &[PyType], name: &'w str) -> Option<NsCall> {
+        let mut all: Option<NsCall> = None;
+        for ty in of {
+            let on = sure(self.written(self.at, ty));
+            let Some(Settled::To(call)) = self.settled(&on, name) else {
+                return None;
+            };
+            match &mut all {
+                None => all = Some(call),
+                Some(a) => {
+                    a.defs.extend(call.defs);
+                    a.doubtful = true;
+                }
+            }
+        }
+        let mut all = all.filter(|a| !a.defs.is_empty())?;
+        let mut seen = HashSet::new();
+        all.defs.retain(|d| seen.insert(*d));
+        Some(all)
+    }
+
+    /// Whether `on` is of a class derived from the one named `declared`.
+    fn narrows(&mut self, on: &Val, declared: &str) -> bool {
+        let Ty::Instance(c) = on.ty else { return false };
+        let world = self.world;
+        self.line(c).iter().skip(1).any(|b| match b {
+            Base::Class(c) => world.is_named(*c, declared),
+            _ => false,
+        })
+    }
+
+    /// Whether the class named `declared` is the one `on` is of, or derives
+    /// from it.
+    fn widens(&self, on: &Val, declared: &str) -> bool {
+        let Ty::Instance(c) = on.ty else { return false };
+        let below = self.world.below.get(&c).map_or(&[][..], Vec::as_slice);
+        self.world.is_named(c, declared)
+            || below.iter().any(|b| self.world.is_named(*b, declared))
     }
 
     /// What a call of `name` on `on` gets.

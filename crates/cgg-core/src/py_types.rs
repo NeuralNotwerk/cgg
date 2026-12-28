@@ -131,6 +131,8 @@ pub struct PySite {
     pub site_byte: u32,
     pub name: String,
     pub on: u32,
+    /// `on` is what an `isinstance` before it tells.
+    pub checked: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

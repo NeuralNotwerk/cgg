@@ -275,3 +275,47 @@ fn an_own_attribute_keeps_its_class_whatever_others_assign() {
     // Here it may be the object `t` was given.
     only(&es, "b.u", &["a.F.go medium"]);
 }
+
+/// `isinstance` tells the class where it holds, until the name is assigned.
+#[test]
+fn a_checked_name_is_of_the_class_it_was_checked_for() {
+    let classes = "class A:\n    def run(self): pass\n\
+                   class B:\n    def run(self): pass\n\
+                   class A3(B):\n    def run(self): pass\n";
+    let body = "def branch(x):\n    if isinstance(x, A): x.run()\n\
+        def other(x):\n    if isinstance(x, A): pass\n    else: x.run()\n\
+        def negated(x):\n    if not isinstance(x, A): pass\n    else: x.run()\n\
+        def early(x):\n    if not isinstance(x, A): return\n    x.run()\n\
+        def raises(x):\n    if not isinstance(x, A):\n        raise TypeError\n\
+        \x20   for _ in x: x.run()\n\
+        def falls(x):\n    if not isinstance(x, A): print(x)\n    x.run()\n\
+        def again(x, y):\n    if isinstance(x, A):\n        x = y\n        x.run()\n\
+        def loop(x, y):\n    if isinstance(x, A):\n        for i in y:\n\
+        \x20           x.run()\n            x = i\n\
+        def both(x):\n    return isinstance(x, A) and x.run()\n\
+        def either(x):\n    return not isinstance(x, A) or x.run()\n\
+        def open(x):\n    return isinstance(x, A) or x.run()\n\
+        def one(x):\n    return x.run() if isinstance(x, A) else None\n\
+        def many(xs):\n    return [x.run() for x in xs if isinstance(x, A)]\n\
+        def holds(x):\n    assert isinstance(x, A)\n    x.run()\n\
+        def inner(x):\n    if isinstance(x, A):\n        return lambda x: x.run()\n\
+        def narrower(x: B):\n    if isinstance(x, A3): x.run()\n    x.run()\n\
+        def wider(x: A3):\n    if isinstance(x, B): x.run()\n\
+        def two(x: object):\n    if isinstance(x, (A, B)): x.run()\n\
+        def text(x):\n    if isinstance(x, str): x.run()\n";
+    let src = format!("{classes}{body}");
+    let es = edges(&[("m.py", src.as_str())]);
+    for f in [
+        "branch", "negated", "early", "raises", "both", "either", "one", "many", "holds",
+    ] {
+        only(&es, &format!("m.{f}"), &["m.A.run high"]);
+    }
+    // Several classes have a `run`: a value of no known type binds none.
+    for f in ["other", "falls", "again", "loop", "open", "inner"] {
+        only(&es, &format!("m.{f}"), &[]);
+    }
+    only(&es, "m.narrower", &["m.A3.run high", "m.B.run high"]);
+    only(&es, "m.wider", &["m.A3.run high"]);
+    only(&es, "m.two", &["m.A.run medium", "m.B.run medium"]);
+    only(&es, "m.text", &[]);
+}
