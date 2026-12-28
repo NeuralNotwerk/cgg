@@ -33,6 +33,7 @@ mod dart_extensions;
 pub mod deadcode;
 pub mod descriptor;
 pub mod dispatch;
+mod element_values;
 pub mod externals;
 pub mod factories;
 pub mod ffi;

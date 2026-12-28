@@ -15,13 +15,13 @@
 use std::ops::Range;
 
 /// The primary constructor in a class header.
-pub(super) struct Primary {
+pub(crate) struct Primary {
     /// `const`, where the header starts with it.
     konst: Option<Range<usize>>,
     /// `._` of `class Tile._(…)`.
     suffix: Option<Range<usize>>,
     /// The parameter list, parentheses included; empty after a bare `const`.
-    pub(super) params: Range<usize>,
+    pub(crate) params: Range<usize>,
     /// The `;` that ends a class with no body.
     semicolon: Option<usize>,
 }
@@ -108,7 +108,7 @@ fn skip_group(src: &[u8], i: usize) -> Option<usize> {
 
 /// The primary constructor of the class (or enum) whose header goes on at
 /// `i`, right after the `class` keyword or after its name.
-pub(super) fn primary(src: &[u8], i: usize) -> Option<Primary> {
+pub(crate) fn primary(src: &[u8], i: usize) -> Option<Primary> {
     let mut at = skip_space(src, i);
     let mut end = word_end(src, at);
     let mut konst = None;
@@ -161,26 +161,26 @@ pub(super) fn primary(src: &[u8], i: usize) -> Option<Primary> {
 
 impl Primary {
     /// The name of a named one (`Tile._(…)`).
-    pub(super) fn name<'s>(&self, src: &'s [u8]) -> Option<&'s str> {
+    pub(crate) fn name<'s>(&self, src: &'s [u8]) -> Option<&'s str> {
         let suffix = self.suffix.as_ref()?;
         std::str::from_utf8(&src[suffix.start + 1..suffix.end]).ok()
     }
 
     /// The types a class with no body names as its bases, which the rewrite
     /// leaves out of the tree.
-    pub(super) fn bases(&self, src: &[u8]) -> Vec<String> {
+    pub(crate) fn bases(&self, src: &[u8]) -> Vec<String> {
         pieces(self.clauses(src).unwrap_or_default(), true)
     }
 
     /// The `extends`, `with` and `implements` clauses of a class with no
     /// body.
-    pub(super) fn clauses<'s>(&self, src: &'s [u8]) -> Option<&'s str> {
+    pub(crate) fn clauses<'s>(&self, src: &'s [u8]) -> Option<&'s str> {
         std::str::from_utf8(&src[self.params.end..self.semicolon?]).ok()
     }
 
     /// `(name, type)` of each parameter that declares a field (`final Db
     /// db`); the type is empty where none is written.
-    pub(super) fn fields(&self, src: &[u8]) -> Vec<(String, String)> {
+    pub(crate) fn fields(&self, src: &[u8]) -> Vec<(String, String)> {
         let inner = self.params.start + 1..self.params.end.saturating_sub(1);
         let text = src.get(inner).and_then(|s| std::str::from_utf8(s).ok());
         let mut out = Vec::new();
@@ -228,7 +228,7 @@ pub(super) fn mixins(clauses: &str) -> Vec<String> {
 /// and default values left out, whitespace folded. Braces and square
 /// brackets around optional parameters count as commas, as do the words
 /// opening a base clause when `clauses`.
-fn pieces(text: &str, clauses: bool) -> Vec<String> {
+pub(crate) fn pieces(text: &str, clauses: bool) -> Vec<String> {
     let src = text.as_bytes();
     let mut out: Vec<String> = Vec::new();
     let mut piece: Vec<u8> = Vec::new();

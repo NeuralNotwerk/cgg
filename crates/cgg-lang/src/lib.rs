@@ -26,6 +26,7 @@ pub mod csharp_di;
 pub mod deploy;
 pub mod detect;
 pub mod eex;
+mod element_values;
 pub mod embedded_sql;
 pub mod erb;
 pub mod externals;

@@ -53,6 +53,7 @@ impl LanguagePlugin for DartPlugin {
         w.walk(tree.root_node());
         w.facts.promotions = w.flow.finish();
         let entered = std::mem::take(&mut w.entered);
+        facts.elements = crate::element_values::collect(true, tree, source).map(Box::new);
         if ctx.deadcode_signals {
             facts.property_uses = super::dart_properties::collect(tree, source);
             super::dart_properties::constructors(&mut facts, entered);

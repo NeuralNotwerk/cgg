@@ -2190,6 +2190,10 @@ pub struct FileFacts {
     /// methods on. In-memory only.
     #[serde(skip)]
     pub typescript: Option<Box<crate::typescript::TsFacts>>,
+    /// Dart and Swift: the types the file declares, and the values it reads
+    /// out of collections. In-memory only.
+    #[serde(skip)]
+    pub elements: Option<Box<crate::elements::ElFacts>>,
     /// Python: what the file declares, and the values it calls methods on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub py_values: Option<Box<crate::py_types::PyValues>>,
@@ -4113,6 +4117,7 @@ impl FileFacts {
             go: None,
             csharp: None,
             typescript: None,
+            elements: None,
             py_values: None,
             renamed_classes: Vec::new(),
             operator_uses: Vec::new(),

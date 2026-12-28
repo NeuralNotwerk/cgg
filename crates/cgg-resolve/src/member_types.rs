@@ -8,6 +8,7 @@
 //! read: [`settle_type_members`] replaces each such entry by that type, or
 //! drops it.
 
+use crate::element_values::{Elements, Receiver};
 use crate::type_hints::ClassBases;
 use cgg_core::{DefRecord, DefVariant, FileFacts, Graph, RefRecord, ids::FileId};
 use rayon::prelude::*;
@@ -247,10 +248,20 @@ impl<'a> Members<'a> {
 
     /// Whether `ty`, as `f` writes it, comes from outside the tree although
     /// the tree declares a type of the name.
-    fn outside(&self, f: &FileFacts, ty: &str) -> bool {
+    pub(crate) fn outside(&self, f: &FileFacts, ty: &str) -> bool {
         self.types
             .contains(&(f.language.as_str(), last_segment(ty)))
             && self.lib.type_outside(f.file, &f.language, ty)
+    }
+
+    /// Whether `name` is a named constructor of the Dart class `ty`.
+    pub(crate) fn constructors(&self, ty: &str, name: &str) -> bool {
+        self.constructors.contains(&(ty, name))
+    }
+
+    /// Whether some Dart class of the tree is derived from `ty`.
+    pub(crate) fn based_on(&self, ty: &str) -> bool {
+        self.based_on.contains(ty)
     }
 
     /// `ty`, as a declaration of the type `within` in `f` writes it.
@@ -527,9 +538,11 @@ pub fn settle_type_members(
         [Vec<Option<String>>; 3],
         Vec<(usize, String)>,
         Vec<cgg_core::ScopedType>,
+        Vec<(usize, Receiver)>,
     );
     let edits: Vec<(usize, Edits)> = {
         let members = Members::build(graph, facts, aliases);
+        let elements = Elements::build(facts, &members);
         facts
             .par_iter()
             .enumerate()
@@ -664,7 +677,8 @@ pub fn settle_type_members(
                         })
                         .collect(),
                 ];
-                (i, (types, receivers, promoted))
+                let taken = elements.receivers(f, &extensions);
+                (i, (types, receivers, promoted, taken))
             })
             .collect()
     };
@@ -682,7 +696,7 @@ pub fn settle_type_members(
             None => false,
         });
     }
-    for (i, ([locals, fields, modules], receivers, promoted)) in edits {
+    for (i, ([locals, fields, modules], receivers, promoted, taken)) in edits {
         let f = &mut facts[i];
         f.promotions = Vec::new();
         f.scoped_types.extend(promoted);
@@ -693,6 +707,16 @@ pub fn settle_type_members(
         for (j, ty) in receivers {
             type_receiver(f, j, ty);
         }
+        for (j, on) in taken {
+            match on {
+                _ if f.references[j].typed_receiver => {}
+                Receiver::Typed(ty) => type_receiver(f, j, ty),
+                Receiver::Outside(ty) => {
+                    f.dep_receivers.insert(j, ty);
+                }
+            }
+        }
+        f.elements = None;
     }
 }
 

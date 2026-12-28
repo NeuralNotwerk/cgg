@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 pub mod csharp_types;
+pub mod element_types;
 pub mod python_types;
 pub mod sql_text;
 pub use sql_text::{

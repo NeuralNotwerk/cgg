@@ -107,7 +107,7 @@ impl<'a> OutsideValues<'a> {
         out
     }
 
-    fn is_outside(&self, ty: &str) -> bool {
+    pub(crate) fn is_outside(&self, ty: &str) -> bool {
         let ty = last_segment(ty);
         ty.len() > 1
             && ty.starts_with(char::is_uppercase)
@@ -116,10 +116,15 @@ impl<'a> OutsideValues<'a> {
             && !HOLDERS.contains(&ty)
     }
 
+    /// Whether a value from outside the tree may have the method `name`.
+    pub(crate) fn exposes(&self, name: &str) -> bool {
+        self.exposed.contains(name)
+    }
+
     /// The outside type whose member gives the receiver of `call`, read as
     /// `chain` (`Node().parent()`), where it has no method of the tree.
     pub(crate) fn owner(&self, call: &RefRecord, chain: &str) -> Option<String> {
-        if self.exposed.contains(call.name.as_str())
+        if self.exposes(&call.name)
             || !says_nothing_ours(&call.receiver_hint)
         {
             return None;
