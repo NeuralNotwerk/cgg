@@ -418,7 +418,7 @@ pub(crate) struct JsWalker<'a> {
     ns_depth: usize,
     /// TypeScript: the type the function around the walk is written to
     /// return, when it names one.
-    returns: Option<String>,
+    returns: Option<(String, bool)>,
     /// `extends`/`implements` of the enclosing class, innermost last.
     bases: Vec<Vec<String>>,
     /// Names a `let`/`var` declared from a construction (`let t = new
@@ -1856,18 +1856,39 @@ impl<'a> JsWalker<'a> {
         while let Some(o) = object.filter(|o| o.kind() == "parenthesized_expression") {
             object = o.named_child(0);
         }
-        if let (Some(o), Some(ty)) = (object.filter(|o| o.kind() == "object"), ty) {
-            super::record_anonymous_body(self.facts, o, vec![ty]);
+        let (Some(o), Some((ty, listed))) = (object, ty) else {
+            return;
+        };
+        match o.kind() {
+            "object" if !listed => {
+                super::record_anonymous_body(self.facts, o, vec![ty]);
+            }
+            "array" if listed => {
+                for e in o.named_children(&mut o.walk()) {
+                    if e.kind() == "object" {
+                        super::record_anonymous_body(self.facts, e, vec![ty.clone()]);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
-    /// The type `ty` when it names one (`Job`, `ns.Job`, `Job<T>`).
-    fn nominal_type(&self, ty: Node) -> Option<String> {
-        matches!(
-            ty.kind(),
-            "type_identifier" | "nested_type_identifier" | "generic_type"
-        )
-        .then(|| self.text(ty).to_string())
+    /// The type `ty` when it names one (`Job`, `ns.Job`, `Job<T>`), or the
+    /// element type of an array of one (`Job[]`, `readonly Job[]`) with
+    /// `true`.
+    fn nominal_type(&self, ty: Node) -> Option<(String, bool)> {
+        match ty.kind() {
+            "type_identifier" | "nested_type_identifier" | "generic_type" => {
+                Some((self.text(ty).to_string(), false))
+            }
+            "array_type" | "readonly_type" => {
+                let (of, listed) = self.nominal_type(ty.named_child(0)?)?;
+                let array = ty.kind() == "array_type";
+                (array != listed).then_some((of, true))
+            }
+            _ => None,
+        }
     }
 
     /// A TypeScript function's return type annotation as written, without

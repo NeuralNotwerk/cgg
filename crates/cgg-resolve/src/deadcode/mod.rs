@@ -861,7 +861,7 @@ impl<'a> Contracts<'a> {
         }
     }
 
-    /// As written, the bases of the anonymous class body `nd` is a member of.
+    /// The bases of the anonymous class body `nd` is a member of.
     fn unnamed_bases(&self, nd: &CallableNode) -> Option<&[String]> {
         self.hierarchy.unnamed_bases(nd.file, nd.start_byte)
     }
@@ -873,8 +873,7 @@ impl<'a> Contracts<'a> {
             (Some(bases), _) => {
                 let mut out: Vec<String> = Vec::new();
                 for b in bases {
-                    let b = crate::dispatch::type_stem(b);
-                    out.push(b.to_string());
+                    out.push(b.clone());
                     out.extend(self.hierarchy.ancestors(lang, b).iter().cloned());
                 }
                 out
@@ -931,11 +930,12 @@ impl<'a> Contracts<'a> {
             if !seen.insert((l, a.clone())) {
                 continue;
             }
-            if let Some(a) = a.strip_prefix(crate::class_scope::OUTSIDE_BASE) {
-                outside.get_or_insert_with(|| a.to_string());
-                continue;
-            }
-            if self.hierarchy.declares(l, &a) {
+            // A marked name is none of the language's own classes, but may
+            // be the one a sibling language declares.
+            let marked = a.strip_prefix(crate::class_scope::OUTSIDE_BASE);
+            let own = marked.is_none() && self.hierarchy.declares(l, &a);
+            let a = marked.map(str::to_string).unwrap_or(a);
+            if own {
                 if unnamed_member
                     || self.declares_member(l, &a, name) && l != lang
                     || values.contains(&(l, a.as_str(), name))

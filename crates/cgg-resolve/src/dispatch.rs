@@ -274,16 +274,44 @@ impl ClassHierarchy {
             std::collections::HashSet::new();
         let mut unnamed: HashMap<(cgg_core::FileId, u32), Vec<String>> = HashMap::new();
         for f in facts {
-            for b in &f.anonymous_bodies {
-                unnamed.extend(b.members.iter().map(|m| ((f.file, *m), b.bases.clone())));
+            let java = f.language == "java";
+            if !java && f.anonymous_bodies.is_empty() {
+                continue;
             }
-            if f.language == "java"
-                && let Some(l) = links
-            {
-                let own = f.definitions.iter();
-                let own = own.filter(|d| l.in_anonymous_class(f.file, d.start_byte));
-                unnamed
-                    .extend(own.map(|d| ((f.file, d.start_byte), d.base_types.clone())));
+            let recorded: HashMap<u32, &[String]> = f
+                .anonymous_bodies
+                .iter()
+                .flat_map(|b| b.members.iter().map(|m| (*m, b.bases.as_slice())))
+                .collect();
+            for d in &f.definitions {
+                let of_java = || {
+                    let l = links.filter(|_| java)?;
+                    l.in_anonymous_class(f.file, d.start_byte)
+                        .then_some(d.base_types.as_slice())
+                };
+                let Some(written) = recorded.get(&d.start_byte).copied().or_else(of_java)
+                else {
+                    continue;
+                };
+                // A type outside the tree with a namesake in it is marked
+                // here too: no class record of the file may write it.
+                let stem = |b: &String| {
+                    let s = type_stem(b);
+                    let outside = links.is_some_and(|l| {
+                        let owner = l.def_key(f.file, d.start_byte);
+                        matches!(
+                            l.place(&f.language, f.file, owner, &d.qualified_name, b),
+                            crate::class_scope::Placed::Elsewhere
+                        )
+                    });
+                    if outside {
+                        format!("{OUTSIDE_BASE}{s}")
+                    } else {
+                        s.to_string()
+                    }
+                };
+                let bases = written.iter().map(stem).collect();
+                unnamed.insert((f.file, d.start_byte), bases);
             }
         }
         let mut add =
@@ -361,7 +389,8 @@ impl ClassHierarchy {
     }
 
     /// The bases of the anonymous class body the definition at
-    /// `(file, start)` is a member of, as written.
+    /// `(file, start)` is a member of, by bare name, one outside the tree
+    /// marked ([`OUTSIDE_BASE`]).
     pub(crate) fn unnamed_bases(
         &self,
         file: cgg_core::FileId,

@@ -330,6 +330,7 @@ impl<'a> ScalaWalker<'a> {
                 }
                 return;
             }
+            "infix_expression" => self.record_mixed_in_body(node),
             // `new T { … }`: an anonymous class extending `T`; its members
             // see `T`'s (WS14b).
             "instance_expression" => {
@@ -626,6 +627,52 @@ impl<'a> ScalaWalker<'a> {
             return self.joined_text(ty);
         }
         self.joined_text(v)
+    }
+
+    /// `new A(x) with B { … }`: the grammar reads the reserved word `with`
+    /// as an infix operator and the last trait's body as a block argument.
+    /// The block's definitions are the members of an anonymous class of
+    /// every type written.
+    fn record_mixed_in_body(&mut self, node: Node) {
+        let is_with = |n: Node| {
+            n.child_by_field_name("operator")
+                .is_some_and(|o| self.text(o) == "with")
+        };
+        let Some(last) = node.child_by_field_name("right") else {
+            return;
+        };
+        if last.kind() != "call_expression" || !is_with(node) {
+            return;
+        }
+        let Some(body) = last
+            .child_by_field_name("arguments")
+            .filter(|a| a.kind() == "block")
+        else {
+            return;
+        };
+        let mut written: Vec<Node> =
+            last.child_by_field_name("function").into_iter().collect();
+        let mut left = node.child_by_field_name("left");
+        while let Some(l) = left.filter(|l| l.kind() == "infix_expression") {
+            if !is_with(l) {
+                return;
+            }
+            written.extend(l.child_by_field_name("right"));
+            left = l.child_by_field_name("left");
+        }
+        let Some(made) = left.filter(|l| l.kind() == "instance_expression") else {
+            return;
+        };
+        written.extend(
+            made.named_children(&mut made.walk())
+                .filter(|n| n.kind() != "arguments"),
+        );
+        let bases = written
+            .iter()
+            .rev()
+            .flat_map(|n| super::attrs::base_types_in(self.text(*n)))
+            .collect();
+        super::record_anonymous_body(self.facts, body, bases);
     }
 
     /// The text of `n` with no whitespace in it.
