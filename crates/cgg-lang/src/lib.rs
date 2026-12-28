@@ -1539,4 +1539,32 @@ mod tests {
         assert!(!ExtractCtx::new(false, &empty).deadcode_signals);
         assert!(!ExtractCtx::plain().deadcode_signals);
     }
+
+    /// A name read by id is the one the node gives, `ERROR` included.
+    #[test]
+    fn grammar_reads_kinds_and_fields_by_id() {
+        let language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&language).unwrap();
+        let src = "class A<T> extends B<T> { m(x: T): T { return x ? x : f(x) } }\n\
+            if (a) { b = 1 } else { c } @@ ) let {q = 1} = z;";
+        let tree = parser.parse(src, None).unwrap();
+        assert!(tree.root_node().has_error());
+        let grammar = Grammar::new(&language);
+        let mut stack = vec![tree.root_node()];
+        while let Some(n) = stack.pop() {
+            assert_eq!(grammar.kind(n), n.kind());
+            for f in [
+                "name",
+                "body",
+                "left",
+                "right",
+                "condition",
+                "no such field",
+            ] {
+                assert_eq!(grammar.field(n, f), n.child_by_field_name(f), "{f}");
+            }
+            stack.extend(n.children(&mut n.walk()));
+        }
+    }
 }

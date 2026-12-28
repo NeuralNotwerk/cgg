@@ -3019,9 +3019,10 @@ know](#adding-a-framework-cgg-does-not-know).
   Go, C#, Java, Groovy and TypeScript type arguments, substituted into the
   members of the generic type they are written on (`cache[*Item]`,
   `Box<Foo>`).
-  TypeScript does not follow the arguments of a base class
-  (`extends Repo<A>`), unions or `instanceof` checks, and types written
-  in JSDoc are not read
+  TypeScript follows the arguments of a base class (`extends Repo<A>`) and
+  reads unions, narrowed by `instanceof`, type guards, literal properties,
+  `typeof` and `Array.isArray`; a generic function's type arguments are not
+  inferred, and types written in JSDoc are not read
 - No daemon / watch mode, and **no on-disk cache**. Every run re-walks,
   re-parses and re-resolves from source, which is what makes a run
   reproducible from the tree alone. Parsing dominates the wall clock, so
