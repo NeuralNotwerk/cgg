@@ -2047,7 +2047,8 @@ mod tests {
             .iter()
             .find(|d| d.qualified_name == "Sq::area")
             .expect("implementation");
-        assert_eq!(imp.base_types, vec!["Shape", "M", "I"]);
+        // In the order Dart looks a member up: mixins, last first.
+        assert_eq!(imp.base_types, vec!["M", "Shape", "I"]);
         assert!(f.definitions.iter().any(|d| d.qualified_name == "M::mm"));
         assert!(f.definitions.iter().all(|d| d.simple_name != "n"));
     }
@@ -2073,7 +2074,7 @@ mod tests {
         assert_eq!(bases("Live::onInit"), vec!["GetxController", "Other"]);
         assert_eq!(
             bases("Ctl::onClose"),
-            vec!["GetxController", "Live", "OtherMixin"]
+            vec!["OtherMixin", "Live", "GetxController"]
         );
     }
 

@@ -330,7 +330,10 @@ fn a_cascade_section_is_called_on_the_target() {
     // The closure's own `a`.
     let any = &["Acc.put medium", "Log.put medium", "Zz.put medium"];
     c.check("own", any);
-    c.check("waited", &["Acc.close high", "Acc.open high"]);
+    c.check(
+        "waited",
+        &["Acc.close high", "Acc.open high", "Acc.put high"],
+    );
     c.check("paren", &["Base.ini high", "Foo.init high", "Foo.of high"]);
     c.check("untyped", &["Acc.close medium", "Zz.close medium"]);
     c.check("outside", &[]);

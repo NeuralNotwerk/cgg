@@ -5439,8 +5439,14 @@ pub fn resolve(
                             // `Nav.pop()`, `n.pop()` with `Nav n`: the class
                             // of the name this file sees.
                             None => {
-                                let sees = lang == "dart"
-                                    && !matches!(on, "this" | "super")
+                                let named =
+                                    lang == "dart" && !matches!(on, "this" | "super");
+                                if named
+                                    && libix.dart_outside_type(facts.file, on).is_some()
+                                {
+                                    return None;
+                                }
+                                let sees = named
                                     && (!r.typed_receiver && !r.retyped_receiver
                                         || libix.dart_writes(facts.file, on));
                                 (on, sees)

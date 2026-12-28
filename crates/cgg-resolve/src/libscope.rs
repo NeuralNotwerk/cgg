@@ -1192,7 +1192,7 @@ impl<'a> LibIndex<'a> {
     /// when that is outside the tree although some file of the tree declares
     /// a type of the name: no file of the library and no import provides it.
     /// `None` when one does, or when a missing file might.
-    fn dart_outside_type(&self, file: FileId, name: &str) -> Option<String> {
+    pub(crate) fn dart_outside_type(&self, file: FileId, name: &str) -> Option<String> {
         if !self.dart_all_types.contains(name)
             || !self.dart_written.get(&file)?.contains(name)
         {

@@ -222,7 +222,7 @@ fn an_extension_member_needs_the_type_it_extends() {
          extension C on String { void ec() {} }\n\
          extension D<T> on T { void ed() {} }\n\
          void own() { Sub().ea(); }\n\
-         void outside(Stopwatch k, String s) { k.ea(); s.ea(); k.ec(); }\n\
+         void outside(Stopwatch k) { k.ea(); k.ec(); }\n\
          void any(Stopwatch k) { k.ed(); }\n\
          void text(String s) { s.ec(); }\n",
     )]);

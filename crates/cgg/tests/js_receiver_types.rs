@@ -342,9 +342,9 @@ fn a_container_is_not_its_element() {
     }
 }
 
-/// What is taken out of a container still reaches its class.
+/// What is taken out of a container is of the class it declares.
 #[test]
-fn an_element_of_a_container_keeps_its_edge() {
+fn an_element_of_a_container_has_its_type() {
     let body = "export class Foo { fetchIt() {} }\n\
          function forOf(xs: Foo[]) { for (const x of xs) x.fetchIt(); }\n\
          function each(xs: Foo[]) { xs.forEach(x => x.fetchIt()); }\n\
@@ -356,15 +356,15 @@ fn an_element_of_a_container_keeps_its_edge() {
          class C { xs: Foo[]; m() { for (const x of this.xs) x.fetchIt(); }\n\
          n() { this.xs[0].fetchIt(); } }\n";
     let want = set(&[
-        "forOf -> Foo.fetchIt medium",
-        "each -> Foo.fetchIt medium",
-        "index -> Foo.fetchIt medium",
+        "forOf -> Foo.fetchIt high",
+        "each -> Foo.fetchIt high",
+        "index -> Foo.fetchIt high",
         "local -> Foo.fetchIt high",
         "indexed -> Foo.fetchIt high",
-        "mapped -> Foo.fetchIt medium",
-        "bound -> Foo.fetchIt medium",
-        "C.m -> Foo.fetchIt medium",
-        "C.n -> Foo.fetchIt medium",
+        "mapped -> Foo.fetchIt high",
+        "bound -> Foo.fetchIt high",
+        "C.m -> Foo.fetchIt high",
+        "C.n -> Foo.fetchIt high",
     ]);
     assert_eq!(edges(&[("a.ts", body)]), want);
 }

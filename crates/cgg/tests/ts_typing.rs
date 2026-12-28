@@ -185,12 +185,12 @@ fn an_imported_function_types_its_result_and_a_dependency_does_not() {
             "export function viaParam(makeStore: () => any) { const s = makeStore(); s.save(); }\n",
         ),
     ];
-    // The class the declaration names, not every `save` (the class is not
-    // imported here, so the lookup by its name is `medium`).
+    // The class the declaration names, not every `save`, although this file
+    // does not import it.
     assert_eq!(
         callees(&files, "viaTree"),
         vec![
-            edge("Store.save", "c.ts", "medium"),
+            edge("Store.save", "c.ts", "high"),
             edge("makeStore", "make.ts", "high"),
         ]
     );

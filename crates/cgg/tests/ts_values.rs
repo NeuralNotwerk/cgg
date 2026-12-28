@@ -86,9 +86,12 @@ fn an_element_has_the_type_its_collection_declares() {
         "function t(xs: A[][]) { xs[0][1].run(); xs.flat()[0].run(); }",
         "function t() { list[0].run(); }",
         "function t(r: Repo<A>) { r.one.run(); }",
+        "function t(xs: A[]) { let x = xs[0]; while (x) { x.run(); x = x.next()!; } }",
         "function t(c: Ctx) { c.xs[0].run(); c.by['z'].run(); }",
     ] {
-        check(body, RUN);
+        let mut want = RUN.to_vec();
+        want.extend(body.contains("next").then_some("A.next high"));
+        check(body, &want);
     }
 }
 
@@ -138,6 +141,8 @@ fn an_unsettled_element_stays_a_guess() {
         "function t(xs: A[]) { { const xs = other(); xs[0].run(); } }",
         "function t(xs: A[], ys: B[]) { const z = xs[0] ?? ys[0]; z.run(); }",
         "function t(xs: A[]) { xs.filter((x): x is Sub => true)[0].run(); }",
+        "function t(xs: A[]) { let x = xs[0]; x = new B(); x.run(); }",
+        "function t(xs: A[], ys: B[]) { let x = xs[0]; for (x of ys) x.run(); }",
         "function t(xs: A[]) { try {} catch (xs) { xs[0].run(); } }",
     ] {
         check(body, GUESS);

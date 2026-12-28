@@ -890,7 +890,7 @@ const FIELD_CALLS: &[FieldCalls] = &[
             ),
             ("box.ts", "export class Box { send(x: number) {} }\n"),
         ],
-        edges: &["11 -> Box.send (medium)"],
+        edges: &["11 -> Box.send (high)"],
         listed: &[9, 10],
     },
     FieldCalls {

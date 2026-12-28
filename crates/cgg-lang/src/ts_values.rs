@@ -945,9 +945,16 @@ impl<'a> Walker<'a> {
                     _ => TS_NONE,
                 }
             }
-            "assignment_expression" => {
-                self.field(node, "left");
-                self.field(node, "right")
+            "assignment_expression" | "augmented_assignment_expression" => {
+                let left = node.child_by_field_name("left");
+                if let Some(l) = left.filter(|l| l.kind() != "identifier") {
+                    self.visit(l);
+                }
+                let v = self.field(node, "right");
+                if let Some(l) = left {
+                    self.reassign(l, v);
+                }
+                v
             }
             "arrow_function"
             | "function_expression"
@@ -1013,6 +1020,42 @@ impl<'a> Walker<'a> {
                 self.children(node);
                 TS_NONE
             }
+        }
+    }
+
+    /// `x = v`: a local without a written type may hold either from here on.
+    fn reassign(&mut self, left: Node<'a>, v: u32) {
+        match left.kind() {
+            "identifier" => {
+                let name = self.text(left);
+                let Some(&was) = self.locals.get(name) else {
+                    return;
+                };
+                if was == TS_NONE || matches!(self.values[was as usize], Value::Of(_)) {
+                    return;
+                }
+                let now = self.either(was, v);
+                self.locals.insert(name, now);
+            }
+            "array_pattern" | "object_pattern" => {
+                let mut c = left.walk();
+                let kids: Vec<Node<'a>> = left.named_children(&mut c).collect();
+                for k in kids {
+                    self.reassign(k, TS_NONE);
+                }
+            }
+            "pair_pattern" => {
+                if let Some(k) = left.child_by_field_name("value") {
+                    self.reassign(k, TS_NONE);
+                }
+            }
+            "shorthand_property_identifier_pattern" => {
+                let name = self.text(left);
+                if self.locals.contains_key(name) {
+                    self.locals.insert(name, TS_NONE);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1224,6 +1267,7 @@ impl<'a> Walker<'a> {
                 self.bind_pattern(left, v);
             } else {
                 self.visit(left);
+                self.reassign(left, v);
             }
         }
         self.field(node, "body");

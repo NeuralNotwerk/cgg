@@ -544,7 +544,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Rust | pub-use chains, Cargo.toml crate names | params, `Foo::new()`, tuple results, unit structs | Module paths from src/ | `.rs` |
 | Python | from-import, import-as | params, `Foo()`, `self.x = Foo()`, `x: Foo` | `__init__.py` package walk; `.ipynb` supported; Jinja/Django templates read as a function `Jinja_<file>` (rendered, included, macros imported) | `.py` `.pyi` `.ipynb`, templates `.j2` `.jinja` `.jinja2` and `.html` `.htm` `.xml` `.txt` under `templates/` with a template tag |
 | JavaScript | ESM import, CJS require(), `await import()` | `new Foo()` | exports.fn, defineGetter; AngularJS 1.x injection by service name (`dispatch`, low), `$routeProvider`/`$stateProvider` routes and template `ng-click`-style bindings as entries | `.js` `.mjs` `.cjs` `.jsx` |
-| TypeScript | ESM import, `await import()` | params, `new Foo()` | Delegates to JS walker; InversifyJS `@inject` calls to the bound class (`dispatch`, low); Angular template and `host` bindings (`templateUrl` file or inline `template`) as `ui` entries on the component members they call, or on those of a field declared as a class | `.ts` `.tsx` `.mts` `.cts` |
+| TypeScript | ESM import, `await import()` | params, `new Foo()`, call results, elements of arrays, `Set`, `Map` and `Promise`, lambda parameters, type parameter bounds | Delegates to JS walker; InversifyJS `@inject` calls to the bound class (`dispatch`, low); Angular template and `host` bindings (`templateUrl` file or inline `template`) as `ui` entries on the component members they call, or on those of a field declared as a class | `.ts` `.tsx` `.mts` `.cts` |
 | Go | package imports | params, `var T`, `New*()`, struct fields, call and method results, slice elements and `range` values, channel values, type assertions and type switch cases | Interface methods, func literals | `.go` |
 | Java | import, import static | params, `Type var`, `var`, `new Foo()`, call results, elements of arrays and collections, lambda parameters | Local variable types; overloads by argument type; Lombok and record members as synthetic call targets, named by the `lombok.config` chain's accessor, `noIsPrefix` and builder-class defaults; `@Delegate` fields expanded into the delegate type's public methods | `.java`, JSP `.jsp` `.jspf` `.jspx` `.tag` `.tagx` |
 | Apex | none (classes are global) | params, `Type var`, `new Foo()`, fields, call results, elements | Declared types, ignoring case; overloads by argument type; platform values reach nothing in the tree; property accessors as callables | `.cls` (not LaTeX), `.trigger` |
@@ -562,7 +562,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | R | library(), source(), `tar_source()`, the files beside a `DESCRIPTION` as one namespace, `pkg::f` | `x <- C$new()`, `self$x <- C$new()` | Functions by every form of assignment; `x %>% f`, `%op%`, `f(x) <- v` and `do.call(f, …)` are calls; R6, reference class, `ggproto`, S4 and S7 methods (`C.m`, `area,Circle`), `UseMethod` to its methods (medium); only the R chunks of `.Rmd`/`.qmd` are read | `.r` `.R` `.Rmd` `.rmd` `.qmd` |
 | Swift | import Module; the module's other files need none | params, fields, globals and locals, by annotation or value (`T(…)`, `make()`, `T.shared`) | init → Constructor | `.swift` |
 | Lua | require('mod'), pcall(require, 'mod') | locals, globals, table fields and `self`, by the table or function they hold (`require`, `setmetatable`, `T.new()`) | Colon method syntax; functions under string keys and in returned tables | `.lua` |
-| Dart | import 'file.dart', `as`, `show`/`hide`, exports | params, fields and locals, by annotation or value (`T()`, `make()`, `T.open()`) | cascades are calls; `@pragma('vm:entry-point')` is a dead-code root | `.dart` |
+| Dart | import 'file.dart', `as`, `show`/`hide`, exports | params, fields and locals, by annotation or value (`T()`, `make()`, `T.open()`, `await`), `is` checks | cascades are calls; `@pragma('vm:entry-point')` is a dead-code root | `.dart` |
 | Scala | import pkg.Class, wildcards | params, fields and locals, by annotation or value (`new T`, `T(…)`, `make()`) | Object declarations; a class body calls from its constructor, an object body from `<clinit>` | `.scala` `.sc` |
 | HCL | module directory, local `source` paths | — | Labelled blocks and `locals` entries as definitions (one nested in a Terraform block, such as `dynamic` or `provisioner`, belongs to the block around it); references to variables, locals, resources, data sources, modules, outputs and providers as edges | `.tf` `.tofu` `.hcl` `.tfvars` |
 | Zig | @import("std") | params, locals, fields and captures, by annotation or value (`T{}`, `.init()`, `make()`, `gpa.create(T)`); `@This()`; values of a generic's instance (`List(u8){}`) | `export fn`, `build` in `build.zig` and the hooks `std` calls (`format`, `jsonParse`) are dead-code roots | `.zig` |
@@ -3007,8 +3007,11 @@ know](#adding-a-framework-cgg-does-not-know).
   the bound (a struct
   field's, since 0.19.0 a function's own `<T: Bound>` or
   `where T: Bound`, and since 0.19.1 an `impl<B: Bound>` block's), and
-  Go and C# type arguments, substituted into the members of the generic
-  type they are written on (`cache[*Item]`, `Box<Foo>`)
+  Go, C# and TypeScript type arguments, substituted into the members of
+  the generic type they are written on (`cache[*Item]`, `Box<Foo>`).
+  TypeScript does not follow the arguments of a base class
+  (`extends Repo<A>`), unions or `instanceof` checks, and types written
+  in JSDoc are not read
 - No daemon / watch mode, and **no on-disk cache**. Every run re-walks,
   re-parses and re-resolves from source, which is what makes a run
   reproducible from the tree alone. Parsing dominates the wall clock, so
