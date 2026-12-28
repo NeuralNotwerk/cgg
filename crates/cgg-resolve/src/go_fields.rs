@@ -18,12 +18,12 @@
 //! functions written into struct fields ([`FileFacts::field_values`]) are
 //! read the same way.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use cgg_core::{
-    FieldValue, FileFacts, GoExpr, GoGeneric, GoHead, GoStep, GoType, GoValue, NsCall, RefRecord,
-    ids::FileId,
+    FieldValue, FileFacts, GoExpr, GoGeneric, GoHanded, GoHead, GoHeld, GoSlot, GoStep,
+    GoType, GoValue, NsCall, RefRecord, ids::FileId,
 };
 
 use crate::modules::{go_import_names, go_result_type};
@@ -81,6 +81,7 @@ struct Embed {
 struct Package {
     /// The package clause: the qualified names' prefix.
     name: String,
+    dir: String,
     types: HashMap<String, Decl>,
     /// Type → method → where it is declared (several under build tags).
     methods: HashMap<String, HashMap<String, Vec<At>>>,
@@ -203,6 +204,7 @@ impl GoTypes {
                     let i = out.packages.len();
                     out.packages.push(Package {
                         name: clause.path.clone(),
+                        dir: dir.clone(),
                         ..Package::default()
                     });
                     // `package x_test` is never what an import reaches.
@@ -563,8 +565,7 @@ impl GoTypes {
                 {
                     return Some(Ty::Dep(path, format!("{name}.{f}"), inner, env));
                 }
-                return own
-                    .then(|| Ty::Dep(path, String::new(), inner, Env::default()));
+                return own.then(|| Ty::Dep(path, String::new(), inner, Env::default()));
             }
             Ty::Tree(p, t, env) => match step {
                 GoStep::Field(f) => {
@@ -606,14 +607,10 @@ impl GoTypes {
                 return Some(Ty::Open(ty, file, env));
             }
             (GoType::Func(_), GoStep::Index) => return Some(Ty::Open(ty, file, env)),
-            (
-                GoType::List(e),
-                GoStep::Index | GoStep::Inst(_) | GoStep::RangeSecond,
-            ) => e,
-            (
-                GoType::Map(kv),
-                GoStep::Index | GoStep::Inst(_) | GoStep::RangeSecond,
-            ) => &kv.1,
+            (GoType::List(e), GoStep::Index | GoStep::Inst(_) | GoStep::RangeSecond) => e,
+            (GoType::Map(kv), GoStep::Index | GoStep::Inst(_) | GoStep::RangeSecond) => {
+                &kv.1
+            }
             (GoType::Map(kv), GoStep::RangeFirst) => &kv.0,
             (GoType::Chan(e), GoStep::Receive | GoStep::RangeFirst) => e,
             _ => return None,
@@ -1064,6 +1061,28 @@ enum Handler {
     Method(Chain),
 }
 
+/// A value, and the place it is written into.
+struct Given {
+    to: Slot,
+    value: Chain,
+}
+
+/// See [`GoHeld`].
+struct Holder {
+    by: String,
+    slot: u32,
+    any: bool,
+}
+
+enum Slot {
+    /// The parameter of this position of a function: a chain that ends at
+    /// it, or a method of the chain's value.
+    Arg(Chain, Option<String>, usize),
+    /// The same of a function of the tree.
+    Own(Vec<At>, usize),
+    Place(Chain),
+}
+
 /// What [`open`] found, for [`settle`].
 #[derive(Default)]
 pub(crate) struct Chains {
@@ -1071,6 +1090,8 @@ pub(crate) struct Chains {
     calls: Vec<(usize, Chain)>,
     /// One for each of `FileFacts::field_values`.
     values: Vec<Option<Handed>>,
+    /// Those of `GoFacts::handed`.
+    given: Vec<Given>,
     /// The reference count before the probes.
     before: usize,
 }
@@ -1095,7 +1116,9 @@ pub(crate) fn open(facts: &mut FileFacts, types: &GoTypes) -> Chains {
             receivers.insert((r.site_byte, r.len), &r.value);
         }
     }
+    let handed: &[GoHanded] = facts.go.as_ref().map_or(&[], |g| &g.handed);
     if facts.field_values.is_empty()
+        && handed.is_empty()
         && !facts.references.iter().any(|r| candidate(&values, r))
     {
         return out;
@@ -1127,6 +1150,7 @@ pub(crate) fn open(facts: &mut FileFacts, types: &GoTypes) -> Chains {
     for v in &facts.field_values {
         out.values.push(opener.field_value(v));
     }
+    out.given = handed.iter().filter_map(|h| opener.given(h)).collect();
     let mut added = opener.added;
     facts.references.append(&mut added);
     out
@@ -1188,10 +1212,11 @@ impl Opener<'_> {
                 GoHead::Name(name) => name,
                 GoHead::Type(ty) => {
                     return Some(Chain {
-                        head: Head::Known(
-                            self.types
-                                .typed(&ty, self.facts.file, &Env::default())?,
-                        ),
+                        head: Head::Known(self.types.typed(
+                            &ty,
+                            self.facts.file,
+                            &Env::default(),
+                        )?),
                         steps,
                     });
                 }
@@ -1332,7 +1357,7 @@ impl Opener<'_> {
         }
         let p = types.sole(ps, |p| p.functions.contains_key(name))?;
         let defs = &types.packages[p].functions[name];
-        let of = types.generics.get(defs.first()?)?;
+        let of = types.generics.get(defs.first()?).filter(|g| g.count > 0)?;
         let function = types.results_of(defs, &Env::default())?;
         let GoStep::Infer(mut args) = steps.remove(0) else {
             return None;
@@ -1376,9 +1401,8 @@ impl Opener<'_> {
         {
             return Some(ty);
         }
-        let given = |s: &GoStep| {
-            matches!(s, GoStep::Index | GoStep::Inst(_) | GoStep::Infer(_))
-        };
+        let given =
+            |s: &GoStep| matches!(s, GoStep::Index | GoStep::Inst(_) | GoStep::Infer(_));
         let call = steps.iter().position(|s| !given(s))?;
         if steps[call] != GoStep::Call(0) {
             return None;
@@ -1397,6 +1421,80 @@ impl Opener<'_> {
             Some((text, file)) => self.types.named(text, *file, env),
             None => Some(Ty::Tree(p, name.to_string(), env)),
         }
+    }
+
+    /// Where a value goes, and the chain it is.
+    fn given(&mut self, h: &GoHanded) -> Option<Given> {
+        let types = self.types;
+        let line = 0;
+        let to = match &h.to {
+            GoSlot::Place(e) => {
+                Slot::Place(self.follow(e.clone(), h.site_byte, line, true)?)
+            }
+            GoSlot::Arg(f, i) => {
+                let i = *i as usize;
+                let mut f = f.clone();
+                let bound = |n: &str| self.locals.binding_decl_at(n, h.site_byte);
+                let own = match (&f.head, f.steps.as_slice()) {
+                    (GoHead::Name(n), []) if bound(n).is_none() => {
+                        Some((vec![*types.package_of.get(&self.facts.file)?], n.clone()))
+                    }
+                    (GoHead::Name(q), [GoStep::Field(n)]) if bound(q).is_none() => {
+                        match types.qualifier(self.facts.file, q) {
+                            Some(Import::Tree(ps)) => Some((ps, n.clone())),
+                            Some(Import::Dep(path)) => {
+                                let ty = Ty::Dep(
+                                    path,
+                                    n.clone(),
+                                    Inner::Members,
+                                    Env::default(),
+                                );
+                                let to = Chain {
+                                    head: Head::Known(ty),
+                                    steps: Vec::new(),
+                                };
+                                let value = self.follow(
+                                    h.value.clone(),
+                                    h.site_byte,
+                                    line,
+                                    true,
+                                )?;
+                                return Some(Given {
+                                    to: Slot::Arg(to, None, i),
+                                    value,
+                                });
+                            }
+                            None => None,
+                        }
+                    }
+                    _ => None,
+                };
+                match own {
+                    Some((ps, n)) => {
+                        match types.sole(&ps, |p| p.functions.contains_key(&n)) {
+                            Some(p) => {
+                                Slot::Own(types.packages[p].functions[&n].clone(), i)
+                            }
+                            // `T(x)`: a conversion, to a type of the tree.
+                            None => return None,
+                        }
+                    }
+                    None => {
+                        let method = match f.steps.pop() {
+                            Some(GoStep::Field(m)) => Some(m),
+                            Some(s) => {
+                                f.steps.push(s);
+                                None
+                            }
+                            None => None,
+                        };
+                        Slot::Arg(self.follow(f, h.site_byte, line, true)?, method, i)
+                    }
+                }
+            }
+        };
+        let value = self.follow(h.value.clone(), h.site_byte, line, true)?;
+        Some(Given { to, value })
     }
 
     /// What a field and the function written into it lead to. `None` for a
@@ -1495,6 +1593,19 @@ pub(crate) fn settle(facts: &mut FileFacts, types: &GoTypes, chains: Chains) {
         v.targets = targets;
         true
     });
+    let mut held: BTreeSet<GoHeld> = BTreeSet::new();
+    for g in &chains.given {
+        if let Some(ty) = types.chain(&g.value, &heads, file)
+            && !matches!(ty, Ty::Dep(..))
+            && let Some(by) = types.holder(&g.to, &heads, file)
+        {
+            types.hold(ty, &by, 0, &mut held);
+        }
+    }
+    if let Some(go) = facts.go.as_deref_mut() {
+        go.handed = Vec::new();
+        go.held = held.into_iter().collect();
+    }
     let mut read: HashMap<String, Option<Ty>> = HashMap::new();
     let mut calls = chains.calls.into_iter().peekable();
     for i in 0..facts.references.len() {
@@ -1529,6 +1640,127 @@ fn typed(r: &RefRecord) -> bool {
 }
 
 impl GoTypes {
+    /// What outside the tree has a value written into `to`.
+    fn holder(&self, to: &Slot, heads: &[Option<Ty>], file: FileId) -> Option<Holder> {
+        let of = |path: String, name: &str, slot: usize| Holder {
+            any: slot > 0 && cgg_core::stdlib::GO_VALUE_PACKAGES.contains(&path.as_str()),
+            by: match name.is_empty() {
+                true => path,
+                false => format!("{path}.{name}"),
+            },
+            slot: slot as u32,
+        };
+        // A parameter of a function of the tree.
+        let own = |defs: &[At], i: usize, env: &Env| {
+            let at = defs.first()?;
+            let g = self.generics.get(at)?;
+            let last = g.params.len().checked_sub(1)?;
+            let ty = g.params.get(if g.variadic { i.min(last) } else { i })?;
+            match self.typed(ty, at.0, env)? {
+                Ty::Dep(path, n, ..) => Some(of(path, &n, 0)),
+                _ => None,
+            }
+        };
+        match to {
+            Slot::Own(defs, i) => own(defs, *i, &Env::default()),
+            Slot::Place(c) => match self.chain(c, heads, file)? {
+                Ty::Dep(path, n, ..) => Some(match c.steps.last() {
+                    Some(GoStep::Field(f)) if n.is_empty() => of(path, f, 0),
+                    _ => of(path, &n, 0),
+                }),
+                _ => None,
+            },
+            Slot::Arg(c, method, i) => match (self.chain(c, heads, file)?, method) {
+                (Ty::Dep(path, n, ..), None) => Some(of(path, &n, i + 1)),
+                (Ty::Dep(path, ..), Some(m)) => Some(of(path, m, i + 1)),
+                (Ty::Tree(p, t, env), Some(m)) => match self.member(p, &t, &env, m)? {
+                    Member::Method { defs, env, .. } => own(&defs, *i, &env),
+                    Member::Dep(path) => Some(of(path, m, i + 1)),
+                    Member::Field(..) => None,
+                },
+                _ => None,
+            },
+        }
+    }
+
+    /// Records that `by` has a value of type `ty`. What prints or encodes a
+    /// value does so to what it holds too.
+    fn hold(&self, ty: Ty, by: &Holder, depth: usize, out: &mut BTreeSet<GoHeld>) {
+        if depth > EMBED_DEPTH {
+            return;
+        }
+        let (p, t, env) = match ty {
+            Ty::Tree(p, t, env) => (p, t, env),
+            Ty::Open(_, file, _) => {
+                for step in [GoStep::Index, GoStep::RangeFirst] {
+                    if let Some(ty) = self.step(ty.clone(), &step, file) {
+                        self.hold(ty, by, depth + 1, out);
+                    }
+                }
+                return;
+            }
+            Ty::Dep(..) => return,
+        };
+        let decl = self.packages[p].types.get(&t);
+        let embedded = |d: &Decl, field: &str| {
+            let mut names = d.embeds.iter().map(|e| e.text.rsplit('.').next());
+            names.any(|n| n == Some(field))
+        };
+        let data = decl.is_some_and(|d| {
+            d.fields
+                .keys()
+                .any(|f| f.starts_with(char::is_uppercase) && !embedded(d, f))
+        });
+        let held = GoHeld {
+            by: by.by.clone(),
+            slot: by.slot,
+            any: by.any || depth > 0,
+            dir: self.packages[p].dir.clone(),
+            name: t.clone(),
+            data,
+            open: self.opaque(p, &t),
+        };
+        if !out.insert(held) {
+            return;
+        }
+        let Some(decl) = decl else {
+            return;
+        };
+        let fields = decl.fields.values().flatten();
+        for (ty, file) in fields.chain(&decl.underlying) {
+            if let Some(ty) = self.written(ty, *file, &env) {
+                self.hold(ty, by, depth + 1, out);
+            }
+        }
+    }
+
+    /// Whether a type embeds one outside the tree, itself or through
+    /// another.
+    fn opaque(&self, p: usize, t: &str) -> bool {
+        let mut at = vec![(p, t.to_string())];
+        for _ in 0..EMBED_DEPTH {
+            let mut next = Vec::new();
+            for (p, t) in &at {
+                for e in self.packages[*p]
+                    .types
+                    .get(t)
+                    .iter()
+                    .flat_map(|d| &d.embeds)
+                {
+                    match self.named(&e.text, e.file, Env::default()) {
+                        Some(Ty::Tree(p, t, _)) => next.push((p, t)),
+                        _ => return true,
+                    }
+                }
+            }
+            if next.is_empty() {
+                return false;
+            }
+            at = next;
+        }
+        true
+    }
+
     /// The type a chain of a call in `file` leads to; `heads` are the
     /// types its probes were given.
     fn chain(&self, c: &Chain, heads: &[Option<Ty>], file: FileId) -> Option<Ty> {
@@ -1539,9 +1771,8 @@ impl GoTypes {
                 let mut found = vec![Vec::new(); of.count as usize];
                 for (i, arg) in args.iter().enumerate() {
                     let last = of.params.len().wrapping_sub(1);
-                    let Some(want) = of
-                        .params
-                        .get(if of.variadic { i.min(last) } else { i })
+                    let Some(want) =
+                        of.params.get(if of.variadic { i.min(last) } else { i })
                     else {
                         break;
                     };

@@ -298,6 +298,73 @@ impl GoMethodSets {
         }
     }
 
+    /// The exported methods of a type or an interface, promoted ones
+    /// included, with their declarations.
+    fn exported(&self, key: &Key) -> BTreeMap<&str, Vec<CallableId>> {
+        let of_type = self.types.get(key).into_iter().flatten();
+        let mut out: BTreeMap<&str, Vec<CallableId>> =
+            of_type.map(|(n, m)| (n.as_str(), m.ids.clone())).collect();
+        for (n, id) in self.ifaces.get(key).iter().flat_map(|(own, _)| own) {
+            out.entry(n).or_default().push(*id);
+        }
+        out.retain(|n, _| n.starts_with(char::is_uppercase));
+        out
+    }
+
+    /// The methods something outside the tree may call, having a value of
+    /// their type, and what has it. An interface names only methods every
+    /// type converted to it has, so those of one holder's types share what
+    /// it calls. Of a value that is printed or encoded, and of data nothing
+    /// else is held beside, only a standard interface's methods are meant,
+    /// and the accessors of a type's own data are no interface's.
+    pub(crate) fn held<'f>(
+        &self,
+        graph: &Graph,
+        held: impl Iterator<Item = &'f cgg_core::GoHeld>,
+    ) -> HashMap<CallableId, String> {
+        let mut by_holder: BTreeMap<(&str, u32), BTreeSet<&cgg_core::GoHeld>> =
+            BTreeMap::new();
+        for h in held {
+            by_holder.entry((&h.by, h.slot)).or_default().insert(h);
+        }
+        let mut out: HashMap<CallableId, String> = HashMap::new();
+        for ((by, _), types) in by_holder {
+            let of =
+                |h: &cgg_core::GoHeld| self.exported(&(h.dir.clone(), h.name.clone()));
+            let mut shared: Option<BTreeSet<&str>> = None;
+            for h in types.iter().filter(|h| !h.any && !h.open) {
+                let own: BTreeSet<&str> = of(h).into_keys().collect();
+                shared = Some(match shared {
+                    None => own,
+                    Some(s) => s.intersection(&own).copied().collect(),
+                });
+            }
+            let alone = types.iter().filter(|h| !h.any).count() == 1;
+            for h in types {
+                let all = of(h);
+                let accessor = |n: &str| {
+                    let paired = |x: &str, other: &str| {
+                        h.data || all.contains_key(format!("{other}{x}").as_str())
+                    };
+                    n.strip_prefix("Get").is_some_and(|x| paired(x, "Set"))
+                        || n.strip_prefix("Set").is_some_and(|x| paired(x, "Get"))
+                };
+                for (n, ids) in &all {
+                    let called = !h.any
+                        && !accessor(n)
+                        && !(alone && h.data)
+                        && shared.as_ref().is_none_or(|s| s.contains(n));
+                    for &id in ids {
+                        if called || self.stdlib_contract(graph, id).is_some() {
+                            out.entry(id).or_insert_with(|| by.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Whether type `t`'s method set covers `set`.
     fn satisfies(&self, t: &Key, set: &MethodSet) -> bool {
         let Some(ms) = self.types.get(t) else {

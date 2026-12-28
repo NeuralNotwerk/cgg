@@ -11,7 +11,8 @@ use std::cell::Cell;
 use std::collections::HashMap;
 
 use cgg_core::{
-    GoExpr, GoFacts, GoGeneric, GoHead, GoReceiver, GoStep, GoType, GoValue, LocalBinding, ValueCopy,
+    GoExpr, GoFacts, GoGeneric, GoHanded, GoHead, GoReceiver, GoSlot, GoStep, GoType,
+    GoValue, LocalBinding, ValueCopy,
 };
 use tree_sitter::{Node, Tree, TreeCursor};
 
@@ -24,11 +25,13 @@ const MAX_ARGS: usize = 6;
 const ARG_DEPTH: u32 = 2;
 
 /// What the file writes, and the locals that copy a value reached by names
-/// alone (`x := s.db`), for `FileFacts::value_copies`.
+/// alone (`x := s.db`), for `FileFacts::value_copies`. `handed`: also where
+/// values go (`GoFacts::handed`).
 pub fn collect(
     tree: &Tree,
     src: &[u8],
     locals: &[LocalBinding],
+    handed: bool,
 ) -> (GoFacts, Vec<ValueCopy>) {
     let mut bindings: HashMap<&str, Vec<&LocalBinding>> = HashMap::new();
     for b in locals {
@@ -43,6 +46,8 @@ pub fn collect(
         inside: 0,
         outer: 0,
         args: Cell::new(0),
+        handed,
+        returns: Vec::new(),
     };
     w.walk(&mut tree.walk());
     (w.out, w.copies)
@@ -62,6 +67,10 @@ struct Walker<'a> {
     outer: u32,
     /// How many calls hold, as an argument, the value being read.
     args: Cell<u32>,
+    /// Whether to record where values go, and the result types of the
+    /// functions around the node being walked.
+    handed: bool,
+    returns: Vec<Vec<GoType>>,
 }
 
 impl<'a> Walker<'a> {
@@ -75,9 +84,15 @@ impl<'a> Walker<'a> {
         match node.kind() {
             "function_declaration" | "method_declaration" | "func_literal" => {
                 self.function(node);
+                if self.handed {
+                    self.returns.push(self.result_types(node));
+                }
                 self.inside += 1;
                 self.children(cursor);
                 self.inside -= 1;
+                if self.handed {
+                    self.returns.pop();
+                }
                 self.named.truncate(scope);
                 return;
             }
@@ -93,7 +108,122 @@ impl<'a> Walker<'a> {
             "call_expression" => self.receiver(node),
             _ => {}
         }
+        if self.handed {
+            self.hand(node);
+        }
         self.children(cursor);
+    }
+
+    /// Records where the values written in `node` go.
+    fn hand(&mut self, node: Node) {
+        let field = |f: &str| node.child_by_field_name(f);
+        match node.kind() {
+            "call_expression" => {
+                let (Some(f), Some(args)) = (field("function"), field("arguments"))
+                else {
+                    return;
+                };
+                let Some(f) = self.value(f) else {
+                    return;
+                };
+                for (i, a) in named(args).into_iter().enumerate() {
+                    self.give(GoSlot::Arg(f.clone(), i as u32), a);
+                }
+            }
+            "type_conversion_expression" => {
+                if let (Some(ty), Some(v)) = (field("type"), field("operand")) {
+                    self.give_type(self.type_of(ty), v);
+                }
+            }
+            "composite_literal" => {
+                let (Some(ty), Some(body)) = (field("type"), field("body")) else {
+                    return;
+                };
+                let ty = self.type_of(ty);
+                if ty == GoType::Unknown {
+                    return;
+                }
+                for e in named(body) {
+                    let (key, value) = match e.kind() {
+                        "keyed_element" => (e.named_child(0), e.named_child(1)),
+                        _ => (None, Some(e)),
+                    };
+                    let Some(value) = value.and_then(|v| v.named_child(0)) else {
+                        continue;
+                    };
+                    let step = match (&ty, key.and_then(|k| k.named_child(0))) {
+                        (GoType::List(_) | GoType::Map(_), _) => GoStep::Index,
+                        (_, Some(k)) if k.kind() == "identifier" => {
+                            GoStep::Field(self.text(k).to_string())
+                        }
+                        _ => continue,
+                    };
+                    let place = GoExpr {
+                        head: GoHead::Type(ty.clone()),
+                        steps: vec![step],
+                    };
+                    self.give(GoSlot::Place(place), value);
+                }
+            }
+            "var_spec" => {
+                let (Some(ty), Some(values)) = (field("type"), field("value")) else {
+                    return;
+                };
+                let ty = self.type_of(ty);
+                for v in named(values) {
+                    self.give_type(ty.clone(), v);
+                }
+            }
+            "assignment_statement" => {
+                let (Some(left), Some(right)) = (field("left"), field("right")) else {
+                    return;
+                };
+                let (left, right) = (named(left), named(right));
+                if left.len() == right.len() {
+                    for (l, r) in left.into_iter().zip(right) {
+                        if let Some(place) = self.value(l) {
+                            self.give(GoSlot::Place(place), r);
+                        }
+                    }
+                }
+            }
+            "return_statement" => {
+                let Some(values) = node.named_child(0) else {
+                    return;
+                };
+                let types = self.returns.last().cloned().unwrap_or_default();
+                let values = named(values);
+                if types.len() == values.len() {
+                    for (ty, v) in types.into_iter().zip(values) {
+                        self.give_type(ty, v);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn give_type(&mut self, ty: GoType, value: Node) {
+        if ty != GoType::Unknown {
+            let place = GoExpr {
+                head: GoHead::Type(ty),
+                steps: Vec::new(),
+            };
+            self.give(GoSlot::Place(place), value);
+        }
+    }
+
+    fn give(&mut self, to: GoSlot, value: Node) {
+        if value.kind() == "func_literal" {
+            return;
+        }
+        if let Some(e) = self.value(value) {
+            self.out.handed.push(GoHanded {
+                to,
+                value: e,
+                site_byte: value.start_byte() as u32,
+            });
+        }
     }
 
     fn children(&mut self, cursor: &mut TreeCursor) {
@@ -139,7 +269,8 @@ impl<'a> Walker<'a> {
             self.type_parameters(node, receiver.is_none())
         };
         self.results(node);
-        if count > 0 && receiver.is_none() {
+        if self.handed && node.kind() != "func_literal" || count > 0 && receiver.is_none()
+        {
             self.generic(node, count);
         }
         // In the body a type parameter is what its constraint says.
@@ -255,9 +386,9 @@ impl<'a> Walker<'a> {
                 .filter(|t| t.named_child_count() == 1)
                 .and_then(|t| t.named_child(0))
                 .map_or(GoType::Unknown, |t| match t.kind() {
-                    "negated_type" => {
-                        t.named_child(0).map_or(GoType::Unknown, |t| self.type_of(t))
-                    }
+                    "negated_type" => t
+                        .named_child(0)
+                        .map_or(GoType::Unknown, |t| self.type_of(t)),
                     _ => self.type_of(t),
                 });
             let mut dc = d.walk();
@@ -313,9 +444,9 @@ impl<'a> Walker<'a> {
         let mut c = args.walk();
         args.named_children(&mut c)
             .map(|a| match a.kind() {
-                "type_elem" if a.named_child_count() == 1 => {
-                    a.named_child(0).map_or(GoType::Unknown, |t| self.type_of(t))
-                }
+                "type_elem" if a.named_child_count() == 1 => a
+                    .named_child(0)
+                    .map_or(GoType::Unknown, |t| self.type_of(t)),
                 "type_elem" => GoType::Unknown,
                 _ => self.type_of(a),
             })
@@ -425,8 +556,7 @@ impl<'a> Walker<'a> {
         }
         let at = self.named.len();
         self.constrained(spec);
-        let constraints: Vec<GoType> =
-            self.named.drain(at..).map(|(_, ty)| ty).collect();
+        let constraints: Vec<GoType> = self.named.drain(at..).map(|(_, ty)| ty).collect();
         if constraints.iter().any(|t| *t != GoType::Unknown) {
             self.out.constraints.push((name.clone(), constraints));
         }
@@ -470,7 +600,9 @@ impl<'a> Walker<'a> {
                 }
                 GoType::Named(name.to_string())
             }
-            "qualified_type" | "selector_expression" => GoType::Named(self.text(t).to_string()),
+            "qualified_type" | "selector_expression" => {
+                GoType::Named(self.text(t).to_string())
+            }
             "generic_type" => match field("type") {
                 GoType::Named(n) => {
                     let args = t.child_by_field_name("type_arguments");
@@ -884,6 +1016,13 @@ impl<'a> Walker<'a> {
             });
         }
     }
+}
+
+fn named(n: Node) -> Vec<Node> {
+    let mut c = n.walk();
+    n.named_children(&mut c)
+        .filter(|n| n.kind() != "comment")
+        .collect()
 }
 
 /// `s.store.db`, for a value reached by names alone.

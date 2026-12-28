@@ -960,8 +960,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                     }
                     // Go: what each local holds, and the types written out.
                     if f.language == "go" {
-                        let (go, copies) =
-                            cgg_lang::go_values::collect(&out.tree, &bytes, &f.locals);
+                        let (go, copies) = cgg_lang::go_values::collect(
+                            &out.tree,
+                            &bytes,
+                            &f.locals,
+                            ctx.deadcode_signals,
+                        );
                         f.go = Some(Box::new(go));
                         f.value_copies = copies;
                     }

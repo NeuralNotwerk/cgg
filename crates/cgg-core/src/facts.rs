@@ -2672,17 +2672,62 @@ pub struct GoFacts {
     pub vars: Vec<(String, GoType)>,
     /// Those made by a generic function given its type arguments.
     pub made: Vec<(String, GoExpr)>,
-    /// The generic functions, by where they start.
+    /// The generic functions, by where they start; under `--dead-code`,
+    /// every function and method.
     pub generics: Vec<(u32, GoGeneric)>,
+    /// The values written where a type is given for them, for
+    /// `--dead-code`: what a dependency holds, it may call.
+    pub handed: Vec<GoHanded>,
+    /// The types of the tree a dependency has a value of, read off
+    /// [`Self::handed`] by type propagation.
+    #[serde(skip)]
+    pub held: Vec<GoHeld>,
     /// The constraints of a generic type's parameters, when one says what
     /// a value of it can do.
     pub constraints: Vec<(String, Vec<GoType>)>,
 }
 
+/// A type of the tree of which something outside it has a value.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GoHeld {
+    /// What has it: an interface (`zapcore.Encoder`, by its import path), or
+    /// a function and the parameter's position.
+    pub by: String,
+    pub slot: u32,
+    /// It takes any value, and calls only what the standard library's
+    /// interfaces name (`fmt.Println`).
+    pub any: bool,
+    /// The type's package directory and name.
+    pub dir: String,
+    pub name: String,
+    /// A struct with exported fields: more often data than behaviour.
+    pub data: bool,
+    /// It embeds a type outside the tree, whose methods are its too.
+    pub open: bool,
+}
+
+/// A Go value and where it goes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoHanded {
+    pub to: GoSlot,
+    pub value: GoExpr,
+    pub site_byte: u32,
+}
+
+/// What a Go value is written into.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GoSlot {
+    /// The parameter of this position of the function called.
+    Arg(GoExpr, u32),
+    /// A variable, field or element.
+    Place(GoExpr),
+}
+
 /// What a call of a generic Go function gives its type parameters.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoGeneric {
-    /// How many type parameters it has.
+    /// How many type parameters it has: none, under `--dead-code`, for a
+    /// function that is not generic.
     pub count: u32,
     /// Its parameters' types; a variadic one is its element's.
     pub params: Vec<GoType>,
