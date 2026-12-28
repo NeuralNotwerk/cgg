@@ -2464,6 +2464,14 @@ pub fn link_file_in(
                 candidates.clear();
                 doubt = false;
             }
+            // Outside every closure of a Groovy file no delegate answers: a
+            // class nested in the calling one, or any other of the file,
+            // gives the name nothing, and what the calling class inherits
+            // from another file is read across files.
+            if doubt && facts.language == "groovy" && !rref.loose_self {
+                candidates.clear();
+                doubt = false;
+            }
             member_doubt = doubt;
             methods_out_of_scope += (before - candidates.len()) as u32;
         }

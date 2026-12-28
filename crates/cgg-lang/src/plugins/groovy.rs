@@ -175,6 +175,25 @@ pub(super) fn continues_a_command_chain(n: Node, src: &[u8]) -> bool {
     !between.is_empty() && between.iter().all(|b| matches!(b, b' ' | b'\t'))
 }
 
+/// Whether evaluating `value`, or a closure in it, calls something.
+fn holds_call(value: Node) -> bool {
+    let mut stack = vec![value];
+    while let Some(n) = stack.pop() {
+        if matches!(
+            n.kind(),
+            "method_invocation"
+                | "object_creation_expression"
+                | "command_chain"
+                | "method_pointer_expression"
+                | "method_reference_expression"
+        ) {
+            return true;
+        }
+        stack.extend(n.named_children(&mut n.walk()));
+    }
+    false
+}
+
 struct GroovyWalker<'a> {
     source: &'a [u8],
     facts: &'a mut FileFacts,
@@ -362,6 +381,7 @@ impl<'a> GroovyWalker<'a> {
                 self.walk_children(node);
                 self.in_closure = outer;
                 if named {
+                    self.merge_initializers(node, first_def);
                     self.record_member_fields(node, first_def);
                     self.record_lent_members(node);
                 }
@@ -387,19 +407,7 @@ impl<'a> GroovyWalker<'a> {
             }
             // `static { … }`: run when the class loads (see the Java plugin).
             "static_initializer" => {
-                let at = self.facts.definitions.len();
-                self.record_def(
-                    node,
-                    cgg_core::STATIC_INITIALIZER_NAME,
-                    DefVariant::StaticMethod,
-                );
-                if let Some(d) = self.facts.definitions.get_mut(at) {
-                    d.signature_hint = format!(
-                        "{} at line {}",
-                        cgg_core::STATIC_INITIALIZER_NAME,
-                        d.start_line
-                    );
-                }
+                self.record_initializer(node, true);
             }
             // `new Box(…)`: a call of `Box`'s constructor, looked up on the
             // type as a construction receiver is.
@@ -413,6 +421,9 @@ impl<'a> GroovyWalker<'a> {
             // a field, visible where no local or parameter of its name is.
             "local_variable_declaration" | "field_declaration" => {
                 self.record_call_result_locals(node);
+                if node.kind() == "field_declaration" {
+                    self.record_field_initializer(node);
+                }
             }
             // `this.&m`, `obj.&m`, `Util.&m`: a method pointer.
             "method_pointer_expression" if self.reference_sites => {
@@ -476,6 +487,78 @@ impl<'a> GroovyWalker<'a> {
             _ => {}
         }
         self.walk_children(node);
+    }
+
+    /// Code that runs when the class loads, or with every constructor.
+    fn record_initializer(&mut self, node: Node, with_class: bool) {
+        let (name, variant) = if with_class {
+            (cgg_core::STATIC_INITIALIZER_NAME, DefVariant::StaticMethod)
+        } else {
+            (
+                cgg_core::INSTANCE_INITIALIZER_NAME,
+                DefVariant::InherentMethod,
+            )
+        };
+        let at = self.facts.definitions.len();
+        self.record_def(node, name, variant);
+        if let Some(d) = self.facts.definitions.get_mut(at) {
+            d.signature_hint = format!("{name} at line {}", d.start_line);
+            // A field's annotations (`@Shared`) are the field's.
+            if node.kind() == "field_declaration" {
+                d.attributes.clear();
+            }
+        }
+    }
+
+    /// `Svc s = Svc.make()`, `def list = { … }` in a type's body: the calls
+    /// of a field's value run in the class's `<clinit>` or
+    /// `<instance-init>`, a closure's included, as the Java plugin has it.
+    /// An anonymous class's field is read inside the method creating it.
+    fn record_field_initializer(&mut self, node: Node) {
+        let Some(owner) = member_owner(node) else {
+            return;
+        };
+        let mut c = node.walk();
+        let calls = node
+            .named_children(&mut c)
+            .filter(|n| n.kind() == "variable_declarator")
+            .filter_map(|v| v.child_by_field_name("value"))
+            .any(holds_call);
+        if calls {
+            let with_class = super::java::has_modifier(node, "static")
+                || node
+                    .children(&mut node.walk())
+                    .any(|c| c.kind() == "static")
+                || matches!(
+                    owner.kind(),
+                    "interface_declaration" | "annotation_type_declaration"
+                );
+            self.record_initializer(node, with_class);
+        }
+    }
+
+    fn merge_initializers(&mut self, node: Node, first_def: usize) {
+        let Some(body) = node.child_by_field_name("body") else {
+            return;
+        };
+        let breakers = super::initializer_breakers(
+            body,
+            &[
+                "field_declaration",
+                "method_declaration",
+                "constructor_declaration",
+                "compact_constructor_declaration",
+                "static_initializer",
+                "enum_constant",
+            ],
+            &[],
+            |_| false,
+        );
+        let (s, i) = (
+            self.qn(cgg_core::STATIC_INITIALIZER_NAME),
+            self.qn(cgg_core::INSTANCE_INITIALIZER_NAME),
+        );
+        super::merge_class_initializers(self.facts, first_def, [&s, &i], &breakers);
     }
 
     /// The written types of the parameters of the closure or lambda

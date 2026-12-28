@@ -106,40 +106,65 @@ fn may_be(p: &str, base: &str) -> bool {
     }
 }
 
-/// Methods and getters that hand out what the program put in.
+/// Methods and getters that hand out what the program put in, or an object
+/// they made of a class the program named.
 fn hands_out(name: &str) -> bool {
-    matches!(
-        name,
-        "build"
-            | "call"
-            | "create"
-            | "execute"
-            | "first"
-            | "get"
-            | "getAt"
-            | "getBean"
-            | "getDelegate"
-            | "getInstance"
-            | "getObject"
-            | "getOrNull"
-            | "getOwner"
-            | "getResult"
-            | "getSource"
-            | "getTarget"
-            | "getValue"
-            | "instance"
-            | "invoke"
-            | "join"
-            | "last"
-            | "newInstance"
-            | "next"
-            | "peek"
-            | "poll"
-            | "pop"
-            | "run"
-            | "take"
-            | "value"
-    )
+    let ends = [
+        "all",
+        "argument",
+        "At",
+        "Attachment",
+        "Bean",
+        "Body",
+        "build",
+        "call",
+        "Content",
+        "Context",
+        "create",
+        "Data",
+        "Delegate",
+        "Element",
+        "Entity",
+        "Event",
+        "execute",
+        "Extension",
+        "first",
+        "Handler",
+        "Instance",
+        "instance",
+        "invoke",
+        "Item",
+        "join",
+        "last",
+        "Message",
+        "Model",
+        "next",
+        "Null",
+        "Object",
+        "one",
+        "Owner",
+        "Parameter",
+        "Payload",
+        "peek",
+        "pop",
+        "poll",
+        "Principal",
+        "Proxy",
+        "Request",
+        "Response",
+        "Result",
+        "result",
+        "Root",
+        "run",
+        "single",
+        "Source",
+        "take",
+        "Target",
+        "User",
+        "Value",
+        "value",
+    ];
+    matches!(name, "get" | "orNull") || ends.iter().any(|e| name.ends_with(e))
 }
 
 impl<'a> World<'a> {
