@@ -20,6 +20,8 @@ const MAX_ARGS: usize = 8;
 const MAX_ELEMENTS: usize = 16;
 /// Types recorded of one written union.
 const MAX_UNION: usize = 16;
+/// Objects around a literal in an argument.
+const MAX_PATH: usize = 4;
 /// Tests in force at once.
 const MAX_TESTS: usize = 64;
 /// Nesting read of one written type.
@@ -750,7 +752,8 @@ impl<'a> Walker<'a> {
                             let args = args.map_or_else(Vec::new, |a| self.types(a, 0));
                             self.named(self.text(v), args)
                         }
-                        _ => continue,
+                        // `extends Mix(Base)`: some base.
+                        _ => TsType::Unknown,
                     },
                     "implements_clause" | "extends_type_clause" => {
                         out.extend(self.types(k, 0));
@@ -761,7 +764,6 @@ impl<'a> Walker<'a> {
                 out.push(ty);
             }
         }
-        out.retain(|t| matches!(t, TsType::Named(..)));
         out
     }
 
@@ -1793,36 +1795,52 @@ impl<'a> Walker<'a> {
         )
     }
 
-    /// Records the literals of `arg`, argument `at` of a call of `callee`.
+    /// Records the literals in `arg`, argument `at` of a call of `callee`.
     fn object(&mut self, arg: Node<'a>, callee: u32, constructed: bool, at: usize) {
         if callee == TS_NONE || !matches!(arg.kind(), "object" | "array") {
             return;
         }
-        let mut c = arg.walk();
-        let element = arg.kind() == "array";
-        let objects: Vec<Node<'a>> = match element {
-            true => arg.named_children(&mut c).collect(),
-            false => vec![arg],
-        };
-        for o in objects.into_iter().filter(|o| o.kind() == "object") {
-            let mut c = o.walk();
-            let members: Vec<u32> = o
-                .named_children(&mut c)
-                .filter_map(|m| match m.kind() {
-                    "method_definition" => Some(m),
-                    "pair" => m.child_by_field_name("value").filter(|v| {
-                        matches!(v.kind(), "arrow_function" | "function_expression")
-                    }),
-                    _ => None,
-                })
-                .map(|m| m.start_byte() as u32)
-                .collect();
+        let mut stack: Vec<(Node<'a>, Vec<String>)> = vec![(arg, Vec::new())];
+        while let Some((n, path)) = stack.pop() {
+            let mut members = Vec::new();
+            let mut c = n.walk();
+            for m in n.named_children(&mut c) {
+                let (key, v) = match m.kind() {
+                    "method_definition" => {
+                        members.push(m.start_byte() as u32);
+                        continue;
+                    }
+                    "pair" => match (m.child_by_field_name("key"), m) {
+                        (Some(k), m) => (
+                            self.text(k).trim_matches(['"', '\'']),
+                            m.child_by_field_name("value"),
+                        ),
+                        _ => continue,
+                    },
+                    // An element.
+                    _ => ("", Some(m)),
+                };
+                let Some(v) = v else {
+                    continue;
+                };
+                match v.kind() {
+                    "arrow_function" | "function_expression" if n.kind() == "object" => {
+                        members.push(v.start_byte() as u32);
+                    }
+                    "object" | "array" if path.len() < MAX_PATH => {
+                        let mut path = path.clone();
+                        path.push(key.to_string());
+                        stack.push((v, path));
+                    }
+                    _ => {}
+                }
+            }
             if !members.is_empty() {
                 self.out.objects.push(TsObject {
                     callee,
                     constructed,
                     arg: at as u32,
-                    element,
+                    path,
                     members,
                 });
             }

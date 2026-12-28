@@ -126,9 +126,10 @@ pub struct TsObject {
     /// The function called, or the class constructed.
     pub callee: u32,
     pub constructed: bool,
-    /// The argument it is, or is an element of.
+    /// The argument it is or is in.
     pub arg: u32,
-    pub element: bool,
+    /// The keys that lead to it there, an empty one for an element.
+    pub path: Vec<String>,
     /// The start bytes of its members' definitions, ascending.
     pub members: Vec<u32>,
 }

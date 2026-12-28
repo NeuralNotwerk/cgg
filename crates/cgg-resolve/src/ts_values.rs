@@ -591,7 +591,7 @@ impl<'t, 'a> View<'t, 'a> {
 
     /// The types the object literal `o` implements: those of the parameter
     /// it is given to.
-    fn object(&self, o: &TsObject, types: &[Ty<'a>]) -> Option<AnonymousBody> {
+    fn object(&self, o: &'a TsObject, types: &[Ty<'a>]) -> Option<AnonymousBody> {
         let arg = o.arg as usize;
         let (file, ty, args) = match &types[o.callee as usize] {
             Ty::Written(file, _, given, args) if !o.constructed => {
@@ -603,48 +603,33 @@ impl<'t, 'a> View<'t, 'a> {
             }
             _ => return None,
         };
-        let mut bases = Vec::new();
-        self.names_of(file, ty, &args, o.element, 0, &mut bases);
+        let mut ty = self.read_type(file, ty, &args);
+        for key in &o.path {
+            ty = match key.as_str() {
+                "" => ty.element(),
+                key => self.read(&ty, key),
+            };
+        }
+        let mut bases: Vec<String> = Vec::new();
+        for p in parts(&ty) {
+            let own = [p.clone()];
+            let each = match p {
+                Ty::Both(parts) => &parts[..],
+                _ => &own[..],
+            };
+            let names = each.iter().filter_map(|t| match t {
+                Ty::Class(key, _) => Some(key_stem(key)),
+                Ty::Outside(name) => Some(*name),
+                _ => None,
+            });
+            bases.extend(names.map(str::to_string));
+        }
+        bases.sort();
+        bases.dedup();
         (!bases.is_empty()).then(|| AnonymousBody {
             bases,
             members: o.members.clone(),
         })
-    }
-
-    /// The names of the declared types `ty`, or its elements, can be.
-    fn names_of(
-        &self,
-        file: u32,
-        ty: &'a TsType,
-        args: &Args<'a>,
-        element: bool,
-        depth: u32,
-        out: &mut Vec<String>,
-    ) {
-        if let TsType::Union(parts) | TsType::Both(parts) = ty
-            && depth < TYPE_DEPTH
-        {
-            for p in parts {
-                self.names_of(file, p, args, element, depth + 1, out);
-            }
-            return;
-        }
-        let read = match self.read_type(file, ty, args) {
-            t if element => t.element(),
-            t => t,
-        };
-        for p in parts(&read) {
-            let name = match (p, ty) {
-                (Ty::Class(key, _), _) => key_stem(key),
-                (Ty::Outside(name), _) => name,
-                // An alias of `{ go(): void }`.
-                (Ty::Object(..), TsType::Named(name, _)) => name,
-                _ => continue,
-            };
-            if !out.iter().any(|o| o == name) {
-                out.push(name.to_string());
-            }
-        }
     }
 
     /// What the constructor of the class `key`, or the one it inherits, is
@@ -940,6 +925,13 @@ impl<'t, 'a> View<'t, 'a> {
     fn told(&self, was: &Ty<'a>, ty: Ty<'a>, holds: bool) -> Ty<'a> {
         if ty == Ty::Unknown {
             return if holds { ty } else { was.clone() };
+        }
+        // `x is A & { open: true }`, some of it unread, of an `A`.
+        if let (true, Ty::Both(of)) = (holds, &ty)
+            && of.contains(&Ty::Unknown)
+            && of.contains(was)
+        {
+            return was.clone();
         }
         let is = |t: &Ty<'a>| parts(&ty).iter().any(|of| self.is_a(t, of));
         let kept: Vec<Ty> = parts(was)
@@ -1313,12 +1305,11 @@ impl<'t, 'a> View<'t, 'a> {
             Ty::Unknown
             | Ty::Null
             | Ty::Tag(_)
-            | Ty::Outside(_)
             | Ty::Function(_)
             | Ty::Written(..)
             | Ty::Guard(_)
             | Ty::Method(..) => Ty::Unknown,
-            _ if matches!(name, "length" | "size") => Ty::Primitive,
+            _ if matches!(name, "length" | "size") && on.built_in() => Ty::Primitive,
             on => Ty::Method(Arc::new(on.clone()), name),
         }
     }
@@ -1387,6 +1378,8 @@ fn result<'a>(callee: &Ty<'a>, args: &[Ty<'a>]) -> Ty<'a> {
         _ => Ty::Unknown,
     };
     match (on, name) {
+        // With an argument it may give back what it is handed, or asked for.
+        (Ty::Outside(_), _) if args.is_empty() => on.clone(),
         (Ty::Array(t), _) => match name {
             "at" | "pop" | "shift" => (**t).clone(),
             // `x is B` makes the element a `B`.

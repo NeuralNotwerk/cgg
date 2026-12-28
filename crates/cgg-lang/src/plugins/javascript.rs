@@ -1917,10 +1917,19 @@ impl<'a> JsWalker<'a> {
     }
 
     /// The type `ty` when it names one (`Job`, `ns.Job`, `Job<T>`), or the
-    /// element type of an array of one (`Job[]`, `readonly Job[]`) with
-    /// `true`.
+    /// element type of an array of one (`Job[]`, `readonly Job[]`,
+    /// `Array<Job>`) with `true`.
     fn nominal_type(&self, ty: Node) -> Option<(String, bool)> {
         match ty.kind() {
+            "generic_type"
+                if ty.child_by_field_name("name").is_some_and(|n| {
+                    matches!(self.text(n), "Array" | "ReadonlyArray")
+                }) =>
+            {
+                let args = ty.child_by_field_name("type_arguments")?;
+                let (of, listed) = self.nominal_type(args.named_child(0)?)?;
+                (!listed).then_some((of, true))
+            }
             "type_identifier" | "nested_type_identifier" | "generic_type" => {
                 Some((self.text(ty).to_string(), false))
             }
