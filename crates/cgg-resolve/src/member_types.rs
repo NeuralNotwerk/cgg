@@ -37,6 +37,16 @@ pub(crate) struct Member {
     function: bool,
 }
 
+impl Member {
+    /// The class of the value it is, read (`call`: called).
+    pub(crate) fn class(&self, call: bool) -> Option<&str> {
+        match &self.ty {
+            MemberType::Of(ty) if self.function == call => Some(ty),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) struct Members<'a> {
     /// (language, type, member) → its declared type.
     of: HashMap<(&'a str, &'a str, &'a str), Member>,
@@ -701,7 +711,11 @@ fn open_chains(f: &mut FileFacts) -> ValueChains {
         {
             continue;
         }
-        let Some(chain) = cgg_lang::receiver::member_chain(hint) else {
+        let chain = match scala {
+            true => cgg_lang::receiver::member_chain(hint),
+            false => cgg_lang::receiver::swift_member_chain(hint),
+        };
+        let Some(chain) = chain else {
             continue;
         };
         let split = if scala {
@@ -792,18 +806,23 @@ pub fn settle_value_chains(
     }
     let _s = cgg_core::profile::span("resolve::member-types");
     let extensions = extension_members(facts);
-    let settled: Vec<(usize, Vec<(usize, String)>)> = {
+    type Read = (usize, Result<String, String>);
+    let settled: Vec<(usize, Vec<Read>)> = {
         let members = Members::build(graph, facts, aliases);
         let scala = crate::scala_chains::Reader::new(&members, facts);
+        let swift = crate::swift_values::OutsideValues::build(facts, &members);
         typed
             .into_par_iter()
             .map(|(i, calls)| {
                 let f = &facts[i];
                 if f.language == "scala" {
-                    return (i, scala.receivers(f, calls));
+                    let read = scala.receivers(f, calls).into_iter();
+                    return (i, read.map(|(j, ty)| (j, Ok(ty))).collect());
                 }
                 let read = |(j, chain): (usize, String)| {
-                    Some((j, members.receiver(f, j, &chain, &extensions)?))
+                    let ty = members.receiver(f, j, &chain, &extensions).map(Ok);
+                    let outside = || swift.owner(&f.references[j], &chain).map(Err);
+                    Some((j, ty.or_else(outside)?))
                 };
                 (i, calls.into_iter().filter_map(read).collect())
             })
@@ -811,7 +830,12 @@ pub fn settle_value_chains(
     };
     for (i, calls) in settled {
         for (j, ty) in calls {
-            type_receiver(&mut facts[i], j, ty);
+            match ty {
+                Ok(ty) => type_receiver(&mut facts[i], j, ty),
+                Err(outside) => {
+                    facts[i].dep_receivers.insert(j, outside);
+                }
+            }
         }
     }
 }

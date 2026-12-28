@@ -15093,7 +15093,10 @@ fn try_resolve_ref(
         && r.name != "init"
         && !cgg_core::stdlib::stdlib_names(lang)
             .is_some_and(|std| std.contains(r.name.as_str()))
-        && let Some(protocols) = swift.std_conformances(&r.receiver_hint)
+        && let above = swift.std_superclasses(&r.receiver_hint)
+        && let Some(protocols) = swift
+            .std_conformances(&r.receiver_hint)
+            .or_else(|| (!above.is_empty()).then_some(&above[..]))
     {
         let declared = |owner: &str| {
             by_owner_method.get(&(lang.to_string(), owner.to_string(), r.name.clone()))

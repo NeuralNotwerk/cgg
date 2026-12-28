@@ -259,10 +259,9 @@ pub const PY_HOLDER_MODULES: &[&str] = &[
 /// Attributes of a library's object that a program puts its own behind
 /// (`info.context`, `request.state`).
 pub const PY_SLOTS: &[&str] = &[
-    "app", "bot", "client", "context", "ctx", "data", "deps", "extra", "func",
-    "handler", "instance", "item", "model", "obj", "object", "owner", "param",
-    "payload", "plugin", "result", "root", "sender", "state", "target", "user",
-    "value", "view",
+    "app", "bot", "client", "context", "ctx", "data", "deps", "extra", "func", "handler",
+    "instance", "item", "model", "obj", "object", "owner", "param", "payload", "plugin",
+    "result", "root", "sender", "state", "target", "user", "value", "view",
 ];
 
 /// Methods of a library's object that hand out what the program put in it.

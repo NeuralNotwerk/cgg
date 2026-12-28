@@ -2,6 +2,7 @@
 
 use crate::LanguagePlugin;
 use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::FileId};
+use std::collections::HashSet;
 use std::path::Path;
 use tree_sitter::{Node, Tree};
 
@@ -20,6 +21,12 @@ pub const IMPORT_ATTR_KIND: &str = "swift-import";
 /// ([`cgg_core::ViewRef`]): `done?(x)` and `self.done?(x)` run the closure an
 /// optional holds, never a function of the name.
 pub const VALUE_CALL_KIND: &str = "swift-value-call";
+
+/// A name that stands for a type and is none itself, or a type written with
+/// type arguments ([`cgg_core::ViewRef`]): `T` of `func f<T>()`, `Item` of
+/// `associatedtype Item`, `Box` of `Box<A>`. Members of a value of one may be
+/// of any type.
+pub const OPEN_TYPE_KIND: &str = "swift-open-type";
 
 #[derive(Debug)]
 pub struct SwiftPlugin;
@@ -70,6 +77,7 @@ impl LanguagePlugin for SwiftPlugin {
             facts: &mut facts,
             scope: Vec::new(),
             bases: Vec::new(),
+            open_types: HashSet::new(),
         };
         w.walk(tree.root_node());
         if path.file_name().is_some_and(|n| n == "Package.swift") {
@@ -149,6 +157,8 @@ struct SwiftWalker<'a> {
     /// Supertypes and protocols of the enclosing type, innermost last
     /// (`class Sq: Base, Shape`, `extension Foo: Shape`).
     bases: Vec<Vec<String>>,
+    /// The names recorded as [`OPEN_TYPE_KIND`].
+    open_types: HashSet<&'a str>,
 }
 
 impl<'a> SwiftWalker<'a> {
@@ -349,6 +359,9 @@ impl<'a> SwiftWalker<'a> {
                 self.record_property_initializer(node);
             }
             "if_statement" | "guard_statement" => self.record_optional_bindings(node),
+            "type_parameter" | "associatedtype_declaration" | "user_type" => {
+                self.record_open_type(node);
+            }
             // `typealias G = F`.
             "typealias_declaration" => {
                 let mut c = node.walk();
@@ -369,6 +382,32 @@ impl<'a> SwiftWalker<'a> {
             _ => {}
         }
         self.walk_children(node);
+    }
+
+    fn record_open_type(&mut self, node: Node) {
+        let mut c = node.walk();
+        let mut names = node
+            .named_children(&mut c)
+            .filter(|n| n.kind() == "type_identifier");
+        let name = match node.kind() {
+            "user_type" if node.child_by_kind("type_arguments").is_none() => None,
+            // The last of `Core.Box<A>`.
+            "user_type" => names.last(),
+            "type_parameter" => names.next(),
+            _ => node.child_by_field_name("name"),
+        };
+        let Some(name) = name.and_then(|n| n.utf8_text(self.source).ok()) else {
+            return;
+        };
+        if self.open_types.insert(name) {
+            self.facts.view_refs.push(cgg_core::ViewRef {
+                kind: OPEN_TYPE_KIND.into(),
+                name: name.to_string(),
+                site_line: node.start_position().row as u32 + 1,
+                site_byte: node.start_byte() as u32,
+                detail: String::new(),
+            });
+        }
     }
 
     /// `static let x = make()`, `let y = make()` in the body of a type: a
@@ -766,7 +805,8 @@ impl<'a> SwiftWalker<'a> {
                     .child_by_field_name("target")
                     .map(|n| {
                         let p = crate::receiver::peel("swift", n, self.source);
-                        match p.type_name() {
+                        let literal = literal_type(p.node);
+                        match p.type_name().or(literal.map(str::to_string)) {
                             Some(t) => {
                                 typed_receiver = true;
                                 t
@@ -898,6 +938,21 @@ fn calls_anything(value: Node) -> bool {
         stack.extend(n.named_children(&mut c));
     }
     false
+}
+
+/// The type a literal has where nothing else says (`"x".words()`).
+fn literal_type(n: Node) -> Option<&'static str> {
+    Some(match n.kind() {
+        "line_string_literal" | "multi_line_string_literal" | "raw_string_literal" => {
+            "String"
+        }
+        "integer_literal" | "hex_literal" | "bin_literal" | "oct_literal" => "Int",
+        "real_literal" => "Double",
+        "boolean_literal" => "Bool",
+        "array_literal" => "Array",
+        "dictionary_literal" => "Dictionary",
+        _ => return None,
+    })
 }
 
 /// [`crate::receiver::value_type`], with `Svc.init(…)` read as the `Svc` it

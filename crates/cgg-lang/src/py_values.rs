@@ -247,9 +247,10 @@ impl<'t> Walker<'t> {
             | "dictionary_comprehension"
             | "generator_expression" => self.comprehension(n, scope, block),
             "for_statement" => {
-                let (Some(left), Some(right)) =
-                    (n.child_by_field_name("left"), n.child_by_field_name("right"))
-                else {
+                let (Some(left), Some(right)) = (
+                    n.child_by_field_name("left"),
+                    n.child_by_field_name("right"),
+                ) else {
                     return self.children(n, scope, block);
                 };
                 self.visit(right, scope, block);
@@ -348,9 +349,10 @@ impl<'t> Walker<'t> {
             }
             "assignment" => self.assignment(n, scope, block),
             "named_expression" => {
-                let (Some(name), Some(value)) =
-                    (n.child_by_field_name("name"), n.child_by_field_name("value"))
-                else {
+                let (Some(name), Some(value)) = (
+                    n.child_by_field_name("name"),
+                    n.child_by_field_name("value"),
+                ) else {
                     return;
                 };
                 self.visit(value, scope, block);
@@ -451,13 +453,7 @@ impl<'t> Walker<'t> {
         }
     }
 
-    fn function(
-        &mut self,
-        n: Node<'t>,
-        scope: u32,
-        block: u32,
-        decorators: Vec<String>,
-    ) {
+    fn function(&mut self, n: Node<'t>, scope: u32, block: u32, decorators: Vec<String>) {
         let Some(name) = n.child_by_field_name("name").map(|n| self.text(n)) else {
             return;
         };
@@ -511,7 +507,8 @@ impl<'t> Walker<'t> {
                 }
                 let id = match p.kind() {
                     "identifier" => p,
-                    "typed_parameter" | "list_splat_pattern"
+                    "typed_parameter"
+                    | "list_splat_pattern"
                     | "dictionary_splat_pattern" => match p.named_child(0) {
                         Some(p) => p,
                         None => continue,
@@ -558,8 +555,8 @@ impl<'t> Walker<'t> {
         self.children(body, own, inner);
         if recorded && class.is_some() && matches!(name, "__enter__" | "__aenter__") {
             let this = &mut self.out.functions[this - 1];
-            this.returns_self = this.returns == PyType::Unknown
-                && returns_only_first(body, self.src, n);
+            this.returns_self =
+                this.returns == PyType::Unknown && returns_only_first(body, self.src, n);
         }
     }
 
@@ -672,9 +669,7 @@ impl<'t> Walker<'t> {
                 (None, Some(r)) => {
                     self.targets(left, (r, How::Assigned), scope, scope, block, at)
                 }
-                (None, None) => {
-                    self.target(left, To::Unknown, scope, scope, block, at)
-                }
+                (None, None) => self.target(left, To::Unknown, scope, scope, block, at),
             }
         }
     }
@@ -1138,7 +1133,10 @@ impl<'t> Walker<'t> {
             }
             at = b.parent;
         }
-        bindings.get(next).is_none_or(|b| b.at >= end).then_some(last)
+        bindings
+            .get(next)
+            .is_none_or(|b| b.at >= end)
+            .then_some(last)
     }
 
     fn read(&mut self, r: &mut Reader, n: Node<'t>, at: At) -> u32 {
@@ -1270,7 +1268,9 @@ impl<'t> Walker<'t> {
                 let key = self.pair_key(n);
                 self.put(PyValue::Dict(key, of))
             }
-            "list_comprehension" | "set_comprehension" | "generator_expression"
+            "list_comprehension"
+            | "set_comprehension"
+            | "generator_expression"
             | "dictionary_comprehension" => {
                 let Some(own) = self.comprehensions.get(&n.id()).copied() else {
                     return PY_NONE;
@@ -1631,7 +1631,10 @@ mod tests {
         );
         assert_eq!(
             parse_type("Callable[[A], m.B]", 0),
-            named("Callable", vec![PyType::List(vec![a()]), named("m.B", vec![])])
+            named(
+                "Callable",
+                vec![PyType::List(vec![a()]), named("m.B", vec![])]
+            )
         );
         for bad in ["", "A B", "f(x)", "list[A", "A]", "[", "1", "\"", "A |"] {
             assert_eq!(parse_type(bad, 0), PyType::Unknown, "{bad}");

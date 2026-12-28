@@ -497,6 +497,15 @@ impl SwiftModules {
         cgg_core::stdlib::swift_conformances(ty)
     }
 
+    /// The classes a class of Apple's frameworks derives from, unless the
+    /// tree declares a type of the name.
+    pub(crate) fn std_superclasses(&self, ty: &str) -> Vec<&'static str> {
+        let above = |ty: &&'static str| cgg_core::stdlib::swift_superclass(ty);
+        let first = cgg_core::stdlib::swift_superclass(ty);
+        std::iter::successors(first.filter(|_| !self.types.contains_key(ty)), above)
+            .collect()
+    }
+
     /// The members among `ids` that a call in `file` can name: not another
     /// file's `private` one, nor one of a same-named type of another
     /// target. With whether they are known to be of one type.

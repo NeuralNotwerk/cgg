@@ -403,10 +403,7 @@ impl<'a> World<'a> {
     }
 
     fn function(&self, m: u32, f: u32) -> Option<&'a PyFunction> {
-        self.modules[m as usize]
-            .values?
-            .functions
-            .get(f as usize)
+        self.modules[m as usize].values?.functions.get(f as usize)
     }
 }
 
@@ -417,7 +414,10 @@ enum Member {
     Field(Val),
     /// Nothing, and whether a base outside the tree may lend it, and
     /// whether anything else may.
-    None { outside: bool, open: bool },
+    None {
+        outside: bool,
+        open: bool,
+    },
 }
 
 struct Eval<'w, 'a> {
@@ -506,7 +506,8 @@ impl<'w, 'a> Eval<'w, 'a> {
                     Member::Functions((m, _), found) => {
                         let module = &self.world.modules[m as usize];
                         let of = |i: &u32| self.world.function(m, *i);
-                        let found: Vec<&PyFunction> = found.iter().filter_map(of).collect();
+                        let found: Vec<&PyFunction> =
+                            found.iter().filter_map(of).collect();
                         let has = |f: &PyFunction, d: &[&str]| {
                             f.decorators.iter().any(|x| d.contains(&x.as_str()))
                         };
@@ -569,7 +570,14 @@ impl<'w, 'a> Eval<'w, 'a> {
                 // An abstract one may be a class of the tree.
                 let concrete = matches!(
                     *kind,
-                    "str" | "bytes" | "int" | "float" | "bool" | "list" | "set" | "dict"
+                    "str"
+                        | "bytes"
+                        | "int"
+                        | "float"
+                        | "bool"
+                        | "list"
+                        | "set"
+                        | "dict"
                         | "tuple"
                 );
                 let lent = concrete
@@ -803,7 +811,8 @@ impl<'w, 'a> Eval<'w, 'a> {
 
     /// A built-in type, or one of `typing`.
     fn means(&mut self, m: u32, name: &str, args: &[PyType], deep: usize) -> Ty {
-        let Some((_, means)) = std_types::PY_MEANS.iter().find(|(n, _)| *n == name) else {
+        let Some((_, means)) = std_types::PY_MEANS.iter().find(|(n, _)| *n == name)
+        else {
             return Ty::Unknown;
         };
         let mut arg = |i: usize| match args.get(i) {
@@ -879,9 +888,10 @@ impl<'w, 'a> Eval<'w, 'a> {
         for b in bases {
             if let PyType::Named(name, _) = b
                 && std_types::PY_INERT_BASES.contains(&last(name))
-                && !module.bound.get(head(name)).is_some_and(|b| {
-                    b.iter().any(|b| !matches!(b, PyBound::Import(..)))
-                })
+                && !module
+                    .bound
+                    .get(head(name))
+                    .is_some_and(|b| b.iter().any(|b| !matches!(b, PyBound::Import(..))))
             {
                 continue;
             }
@@ -934,7 +944,8 @@ impl<'w, 'a> Eval<'w, 'a> {
                 }
             };
             let module = &world.modules[m as usize];
-            let Some(class) = module.values.and_then(|v| v.classes.get(c as usize)) else {
+            let Some(class) = module.values.and_then(|v| v.classes.get(c as usize))
+            else {
                 continue;
             };
             let methods = &module.methods[c as usize];
@@ -1213,9 +1224,7 @@ impl<'w, 'a> Eval<'w, 'a> {
                     Member::Functions((m, _), found) => {
                         let read = found.iter().any(|f| {
                             self.world.function(m, *f).is_some_and(|f| {
-                                f.decorators
-                                    .iter()
-                                    .any(|d| d.ends_with("property"))
+                                f.decorators.iter().any(|d| d.ends_with("property"))
                             })
                         });
                         let v = match (read, found.as_slice()) {
@@ -1271,19 +1280,19 @@ impl<'w, 'a> Eval<'w, 'a> {
                 }
             }
             Ty::Module(path) => self.in_module(path, name),
-            Ty::OutsideName(path) => {
-                sure(Ty::OutsideName(joined(path, name).into()))
-            }
+            Ty::OutsideName(path) => sure(Ty::OutsideName(joined(path, name).into())),
             Ty::Outside(o)
                 if !self.world.assigned.contains(name)
                     && !std_types::PY_SLOTS.contains(&name) =>
-            Val {
-                ty: match std_types::PY_HANDS_OUT.contains(&name) {
-                    true => Ty::Unknown,
-                    false => Ty::OutsideMember(o.clone()),
-                },
-                sure: on.sure,
-            },
+            {
+                Val {
+                    ty: match std_types::PY_HANDS_OUT.contains(&name) {
+                        true => Ty::Unknown,
+                        false => Ty::OutsideMember(o.clone()),
+                    },
+                    sure: on.sure,
+                }
+            }
             Ty::Std(..) => Val {
                 ty: Ty::StdMember(Arc::new(on.ty.clone()), name.into()),
                 sure: on.sure,
@@ -1317,7 +1326,12 @@ impl<'w, 'a> Eval<'w, 'a> {
                 }
                 if &**path == "builtins.dict" {
                     return sure(match given {
-                        [Val { ty: t @ Ty::Std("dict", _), .. }] => t.clone(),
+                        [
+                            Val {
+                                ty: t @ Ty::Std("dict", _),
+                                ..
+                            },
+                        ] => t.clone(),
                         _ => of_two("dict", Ty::Unknown, Ty::Unknown),
                     });
                 }
@@ -1479,7 +1493,8 @@ impl<'w, 'a> Eval<'w, 'a> {
 
 /// `Self` made the class it is read on.
 fn owned(ty: Ty, class: Class) -> Ty {
-    let all = |args: &Args| -> Args { args.iter().map(|t| owned(t.clone(), class)).collect() };
+    let all =
+        |args: &Args| -> Args { args.iter().map(|t| owned(t.clone(), class)).collect() };
     match ty {
         Ty::Own => Ty::Instance(class),
         Ty::Std(kind, args) => Ty::Std(kind, all(&args)),
@@ -1521,9 +1536,7 @@ fn std_call(on: &Ty, name: &str, given: &[Val]) -> Ty {
             "decode" => plain_value("str"),
             "partition" | "rpartition" => of_one("tuple", plain_value(kind)),
             "count" | "find" | "rfind" | "index" | "rindex" => plain_value("int"),
-            _ if name.starts_with("is") || name.ends_with("swith") => {
-                plain_value("bool")
-            }
+            _ if name.starts_with("is") || name.ends_with("swith") => plain_value("bool"),
             _ if matches!(*kind, "str" | "bytes") => plain_value(kind),
             _ => Ty::Unknown,
         };
