@@ -50,7 +50,6 @@ enum Ty {
 /// What a call of `cgg` gets for its receiver.
 enum Settled {
     Tree(String, String),
-    Enum(String),
     Outside(String),
 }
 
@@ -76,10 +75,6 @@ pub fn settle(facts: &mut [FileFacts]) {
                     r.receiver_module = Some(path);
                     r.retyped_receiver = true;
                     r.weak_receiver_type = false;
-                }
-                Settled::Enum(name) => {
-                    r.receiver_hint = name;
-                    r.retyped_receiver = true;
                 }
                 Settled::Outside(name) => {
                     f.dep_receivers.insert(ri, name);
@@ -261,18 +256,20 @@ impl<'a> Tree<'a> {
         out
     }
 
-    /// Whether a method of a type from outside the tree, which `path` or a
-    /// base of it extends, is declared by a type of the tree that is a
-    /// `path`: that declaration may be what runs, which only its name says.
-    fn runs_below(&self, path: &Arc<str>, name: &str) -> bool {
+    /// Whether a type outside the tree, which `path` extends, may have the
+    /// method and no declaration of the tree says so: a type of the tree
+    /// that is a `path` may declare what runs, or an extension of the
+    /// outside type may be meant. Only the name tells.
+    fn only_named(&self, path: &Arc<str>, name: &str) -> bool {
         let owners = self.declaring.get(name).map_or(&[][..], Vec::as_slice);
         let above = self.types.ancestors(path);
         let is = |o: &Arc<str>| o == path || above.contains(&&**o);
         !owners.iter().any(is)
             && self.has_outside_base(path)
-            && owners
-                .iter()
-                .any(|o| self.types.ancestors(o).contains(&&**path))
+            && (self.extending.contains(name)
+                || owners
+                    .iter()
+                    .any(|o| self.types.ancestors(o).contains(&&**path)))
     }
 
     fn settled(&self, f: &FileFacts, ri: usize, ty: &Ty) -> Option<Settled> {
@@ -284,16 +281,17 @@ impl<'a> Tree<'a> {
             Ty::Tree(path, guess, _) => {
                 let name = path.rsplit('.').next().unwrap_or(path);
                 // The type is written, and read where it is.
-                if last == name && !r.weak_receiver_type || hint == "super" {
+                if last == name && !r.weak_receiver_type
+                    || matches!(hint, "super" | "this")
+                {
                     return None;
                 }
-                if self.runs_below(path, &r.name) {
+                if self.only_named(path, &r.name) {
                     return None;
                 }
                 let sure = if *guess { "?" } else { "" };
                 Some(Settled::Tree(name.to_string(), format!("{path}{sure}")))
             }
-            Ty::Enum(name) if last != &**name => Some(Settled::Enum(name.to_string())),
             Ty::Out(..) | Ty::Array(_) | Ty::Tuple(_) => {
                 let known = r.typed_receiver
                     || r.retyped_receiver
