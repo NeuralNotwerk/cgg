@@ -67,6 +67,7 @@ pub mod objc_calls;
 pub mod ocaml_modules;
 pub mod property_edges;
 pub mod py_objects;
+pub mod py_values;
 pub mod ql_modules;
 pub mod r_packages;
 pub mod ruby_types;

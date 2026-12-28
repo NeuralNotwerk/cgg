@@ -1,0 +1,1631 @@
+//! Python: what a file declares and the values it calls methods on, in
+//! [`PyValues`].
+//!
+//! `xs[0].run()`, `for x in repo.all(): x.run()` and `with store() as s:
+//! s.run()` are typed by the declarations they are read through. This walk
+//! visits each node once, noting what every scope binds and where; then the
+//! receiver of each call is recorded by the values it is read off, with
+//! locals already replaced by what they hold there.
+//! `cgg_resolve::py_values` follows them to the declarations.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use cgg_core::py_types::{
+    PY_NONE, PyBound, PyClass, PyField, PyFunction, PyHeld, PySite, PyType, PyValue,
+    PyValues,
+};
+use tree_sitter::{Node, Tree};
+
+/// Arguments recorded of one call, and elements read of one literal.
+const MAX_ARGS: usize = 8;
+/// Nesting read of one annotation.
+const TYPE_DEPTH: u32 = 8;
+/// Values followed from one receiver.
+const MAX_DEPTH: u32 = 64;
+/// Bytes of an attribute an `isinstance` is looked up for.
+const MAX_NARROWED: usize = 200;
+/// Bindings of one name that are read together.
+const MAX_BINDINGS: usize = 16;
+
+pub fn collect(tree: &Tree, src: &[u8]) -> PyValues {
+    let mut w = Walker {
+        src,
+        out: PyValues::default(),
+        scopes: Vec::new(),
+        blocks: Vec::new(),
+        calls: Vec::new(),
+        fields: Vec::new(),
+        comprehensions: HashMap::new(),
+        assigned: BTreeSet::new(),
+    };
+    let root = tree.root_node();
+    let block = w.block(PY_NONE, root, false);
+    let scope = w.scope(PY_NONE, ScopeKind::Module, block);
+    w.children(root, scope, block);
+    w.finish()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ScopeKind {
+    Module,
+    /// The body of this class; `None`: one no name of the module leads to.
+    Class(u32),
+    Function,
+    /// A comprehension: it runs where it is written.
+    Inline,
+}
+
+/// Statements that run together.
+struct Block {
+    parent: u32,
+    start: u32,
+    end: u32,
+    repeats: bool,
+}
+
+struct Scope<'t> {
+    parent: u32,
+    kind: ScopeKind,
+    block: u32,
+    bound: HashMap<&'t str, Vec<Binding<'t>>>,
+    /// What an `isinstance` or a `match` may have told more of.
+    narrowed: HashSet<&'t str>,
+    /// Names of a `global` statement.
+    global: HashSet<&'t str>,
+}
+
+#[derive(Clone)]
+struct Binding<'t> {
+    /// From here on, in `block`.
+    at: u32,
+    block: u32,
+    /// Where its expression is read.
+    scope: u32,
+    to: To<'t>,
+}
+
+#[derive(Clone)]
+enum To<'t> {
+    /// Nothing that is read.
+    Unknown,
+    This(u32),
+    Cls(u32),
+    Written(PyType),
+    /// `*args: T`, `**kwargs: T`
+    Args(PyType),
+    Kwargs(PyType),
+    Class(u32),
+    Function(u32),
+    Import(String, String),
+    /// An expression, how its value gets here, and the part of it.
+    From(Node<'t>, How, Vec<u32>),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum How {
+    Assigned,
+    Element,
+    AsyncElement,
+    Entered,
+    AsyncEntered,
+}
+
+/// Where an expression stands.
+#[derive(Clone, Copy)]
+struct At {
+    scope: u32,
+    block: u32,
+}
+
+struct Call<'t> {
+    node: Node<'t>,
+    at: At,
+}
+
+struct FieldOf<'t> {
+    class: u32,
+    name: &'t str,
+    in_body: bool,
+    at: At,
+    to: To<'t>,
+}
+
+struct Walker<'t> {
+    src: &'t [u8],
+    out: PyValues,
+    scopes: Vec<Scope<'t>>,
+    blocks: Vec<Block>,
+    calls: Vec<Call<'t>>,
+    fields: Vec<FieldOf<'t>>,
+    /// The scope of each comprehension, by its node.
+    comprehensions: HashMap<usize, u32>,
+    assigned: BTreeSet<&'t str>,
+}
+
+impl<'t> Walker<'t> {
+    fn text(&self, n: Node) -> &'t str {
+        std::str::from_utf8(&self.src[n.start_byte()..n.end_byte()]).unwrap_or("")
+    }
+
+    fn block(&mut self, parent: u32, of: Node, repeats: bool) -> u32 {
+        self.blocks.push(Block {
+            parent,
+            start: of.start_byte() as u32,
+            end: of.end_byte() as u32,
+            repeats,
+        });
+        self.blocks.len() as u32 - 1
+    }
+
+    fn scope(&mut self, parent: u32, kind: ScopeKind, block: u32) -> u32 {
+        self.scopes.push(Scope {
+            parent,
+            kind,
+            block,
+            bound: HashMap::new(),
+            narrowed: HashSet::new(),
+            global: HashSet::new(),
+        });
+        self.scopes.len() as u32 - 1
+    }
+
+    fn children(&mut self, n: Node<'t>, scope: u32, block: u32) {
+        let mut c = n.walk();
+        for child in n.named_children(&mut c) {
+            self.visit(child, scope, block);
+        }
+    }
+
+    /// The statements of `n`, which may not run, or not once.
+    fn branch(&mut self, n: Node<'t>, scope: u32, block: u32) {
+        let inner = self.block(block, n, false);
+        self.children(n, scope, inner);
+    }
+
+    /// The scope that holds what `scope` binds with a statement or `:=`.
+    fn holder(&self, mut scope: u32) -> u32 {
+        while self.scopes[scope as usize].kind == ScopeKind::Inline {
+            scope = self.scopes[scope as usize].parent;
+        }
+        scope
+    }
+
+    fn bind(&mut self, name: &'t str, scope: u32, binding: Binding<'t>) {
+        let s = &mut self.scopes[scope as usize];
+        if s.global.contains(name) {
+            let unread = Binding {
+                at: 0,
+                block: 0,
+                scope: 0,
+                to: To::Unknown,
+            };
+            self.scopes[0].bound.entry(name).or_default().push(unread);
+            return;
+        }
+        s.bound.entry(name).or_default().push(binding);
+    }
+
+    fn visit(&mut self, n: Node<'t>, scope: u32, block: u32) {
+        match n.kind() {
+            "identifier" | "string" | "integer" | "float" | "comment" | "true"
+            | "false" | "none" | "pass_statement"
+                if n.named_child_count() == 0 => {}
+            "decorated_definition" => {
+                let mut decorators = Vec::new();
+                let mut c = n.walk();
+                for d in n.named_children(&mut c) {
+                    if d.kind() == "decorator" {
+                        self.children(d, scope, block);
+                        decorators.push(self.decorator(d));
+                    }
+                }
+                match n.child_by_field_name("definition") {
+                    Some(d) if d.kind() == "function_definition" => {
+                        self.function(d, scope, block, decorators)
+                    }
+                    Some(d) if d.kind() == "class_definition" => {
+                        self.class(d, scope, block)
+                    }
+                    _ => {}
+                }
+            }
+            "function_definition" => self.function(n, scope, block, Vec::new()),
+            "class_definition" => self.class(n, scope, block),
+            "lambda" => {
+                let inner = self.block(block, n, false);
+                let own = self.scope(scope, ScopeKind::Function, inner);
+                if let Some(p) = n.child_by_field_name("parameters") {
+                    self.children(p, scope, block);
+                    self.bind_names(p, own, inner);
+                }
+                if let Some(b) = n.child_by_field_name("body") {
+                    self.visit(b, own, inner);
+                }
+            }
+            "list_comprehension"
+            | "set_comprehension"
+            | "dictionary_comprehension"
+            | "generator_expression" => self.comprehension(n, scope, block),
+            "for_statement" => {
+                let (Some(left), Some(right)) =
+                    (n.child_by_field_name("left"), n.child_by_field_name("right"))
+                else {
+                    return self.children(n, scope, block);
+                };
+                self.visit(right, scope, block);
+                if let Some(body) = n.child_by_field_name("body") {
+                    let inner = self.block(block, body, true);
+                    let how = match self.is_async(n) {
+                        true => How::AsyncElement,
+                        false => How::Element,
+                    };
+                    let at = body.start_byte() as u32;
+                    self.targets(left, (right, how), scope, scope, inner, at);
+                    self.children(body, scope, inner);
+                }
+                if let Some(other) = n.child_by_field_name("alternative") {
+                    self.branch(other, scope, block);
+                }
+            }
+            "while_statement" => {
+                let inner = self.block(block, n, true);
+                self.children(n, scope, inner);
+            }
+            "if_statement" | "try_statement" | "match_statement" => {
+                if n.kind() == "match_statement"
+                    && let Some(subject) = n.child_by_field_name("subject")
+                {
+                    let holder = self.holder(scope);
+                    let subject = self.text(subject);
+                    self.scopes[holder as usize].narrowed.insert(subject);
+                }
+                self.children(n, scope, block);
+            }
+            "elif_clause" | "else_clause" | "finally_clause" => {
+                self.branch(n, scope, block)
+            }
+            "except_clause" | "except_group_clause" => {
+                let inner = self.block(block, n, false);
+                let mut c = n.walk();
+                for child in n.named_children(&mut c) {
+                    match child.kind() {
+                        "as_pattern" => {
+                            if let Some(alias) = child.child_by_field_name("alias") {
+                                self.bind_names(alias, scope, inner);
+                            }
+                        }
+                        "block" => self.children(child, scope, inner),
+                        _ => self.visit(child, scope, inner),
+                    }
+                }
+                if let Some(alias) = n.child_by_field_name("alias") {
+                    self.bind_names(alias, scope, inner);
+                }
+            }
+            "case_clause" => {
+                let inner = self.block(block, n, false);
+                let mut c = n.walk();
+                for child in n.named_children(&mut c) {
+                    match child.kind() {
+                        "case_pattern" => self.bind_names(child, scope, inner),
+                        _ => self.visit(child, scope, inner),
+                    }
+                }
+            }
+            // Under an `if`, a `try` or a `case`.
+            "block" => self.branch(n, scope, block),
+            "with_statement" => {
+                let how = match self.is_async(n) {
+                    true => How::AsyncEntered,
+                    false => How::Entered,
+                };
+                let mut c = n.walk();
+                for clause in n.named_children(&mut c) {
+                    if clause.kind() != "with_clause" {
+                        continue;
+                    }
+                    let mut c = clause.walk();
+                    for item in clause.named_children(&mut c) {
+                        let Some(v) = item.child_by_field_name("value") else {
+                            continue;
+                        };
+                        if v.kind() != "as_pattern" {
+                            self.visit(v, scope, block);
+                            continue;
+                        }
+                        let Some(of) = v.named_child(0) else { continue };
+                        self.visit(of, scope, block);
+                        let alias = v.child_by_field_name("alias");
+                        if let Some(target) = alias.and_then(|a| a.named_child(0)) {
+                            let at = v.end_byte() as u32;
+                            self.targets(target, (of, how), scope, scope, block, at);
+                        }
+                    }
+                }
+                if let Some(body) = n.child_by_field_name("body") {
+                    self.children(body, scope, block);
+                }
+            }
+            "assignment" => self.assignment(n, scope, block),
+            "named_expression" => {
+                let (Some(name), Some(value)) =
+                    (n.child_by_field_name("name"), n.child_by_field_name("value"))
+                else {
+                    return;
+                };
+                self.visit(value, scope, block);
+                let to = To::From(value, How::Assigned, Vec::new());
+                let binding = Binding {
+                    at: n.end_byte() as u32,
+                    block,
+                    scope,
+                    to,
+                };
+                let holder = self.holder(scope);
+                self.bind(self.text(name), holder, binding);
+            }
+            "global_statement" => {
+                let mut c = n.walk();
+                for name in n.named_children(&mut c) {
+                    let name = self.text(name);
+                    self.scopes[scope as usize].global.insert(name);
+                }
+            }
+            "nonlocal_statement" => {
+                let mut c = n.walk();
+                for name in n.named_children(&mut c) {
+                    let name = self.text(name);
+                    let mut at = self.scopes[scope as usize].parent;
+                    while at != PY_NONE {
+                        let s = &self.scopes[at as usize];
+                        if s.kind == ScopeKind::Function && s.bound.contains_key(name) {
+                            let block = s.block;
+                            self.bind(name, at, unread(at, block));
+                            break;
+                        }
+                        at = s.parent;
+                    }
+                }
+            }
+            "import_statement" | "import_from_statement" => {
+                self.import(n, scope, block);
+            }
+            "type_alias_statement" => {}
+            "call" => {
+                if let Some(f) = n.child_by_field_name("function") {
+                    if f.kind() == "attribute" {
+                        self.calls.push(Call {
+                            node: n,
+                            at: At { scope, block },
+                        });
+                    } else if f.kind() == "identifier"
+                        && matches!(self.text(f), "isinstance" | "issubclass")
+                        && let Some(of) = n
+                            .child_by_field_name("arguments")
+                            .and_then(|a| a.named_child(0))
+                    {
+                        let holder = self.holder(scope);
+                        let of = self.text(of);
+                        self.scopes[holder as usize].narrowed.insert(of);
+                    }
+                }
+                self.children(n, scope, block);
+            }
+            _ => self.children(n, scope, block),
+        }
+    }
+
+    fn is_async(&self, n: Node) -> bool {
+        n.child(0).is_some_and(|c| c.kind() == "async")
+    }
+
+    /// The last name of a decorator, `name()` for one that is called.
+    fn decorator(&self, d: Node) -> String {
+        let Some(mut of) = d.named_child(0) else {
+            return String::new();
+        };
+        if of.kind() == "call" {
+            match of.child_by_field_name("function") {
+                Some(f) => of = f,
+                None => return String::new(),
+            }
+        }
+        if let Some(a) = of.child_by_field_name("attribute") {
+            of = a;
+        }
+        self.text(of).to_string()
+    }
+
+    /// Binds every name in `n` to a value that is not read.
+    fn bind_names(&mut self, n: Node<'t>, scope: u32, block: u32) {
+        if n.kind() == "identifier" {
+            let holder = self.holder(scope);
+            let mut b = unread(scope, block);
+            b.at = n.start_byte() as u32;
+            self.bind(self.text(n), holder, b);
+            return;
+        }
+        let mut c = n.walk();
+        for child in n.named_children(&mut c) {
+            self.bind_names(child, scope, block);
+        }
+    }
+
+    fn function(
+        &mut self,
+        n: Node<'t>,
+        scope: u32,
+        block: u32,
+        decorators: Vec<String>,
+    ) {
+        let Some(name) = n.child_by_field_name("name").map(|n| self.text(n)) else {
+            return;
+        };
+        let class = match self.scopes[scope as usize].kind {
+            ScopeKind::Class(c) => Some(c),
+            _ => None,
+        };
+        let is_static = decorators.iter().any(|d| d == "staticmethod")
+            && !matches!(name, "__new__" | "__init_subclass__");
+        let of_class = decorators.iter().any(|d| d == "classmethod")
+            || matches!(name, "__new__" | "__init_subclass__" | "__class_getitem__");
+        let mut to = To::Unknown;
+        if class.is_some() || scope == 0 {
+            let returns = n
+                .child_by_field_name("return_type")
+                .map_or(PyType::Unknown, |t| self.annotation(t, scope));
+            to = To::Function(self.out.functions.len() as u32);
+            self.out.functions.push(PyFunction {
+                name: name.to_string(),
+                class,
+                start_byte: n.start_byte() as u32,
+                returns,
+                is_async: self.is_async(n),
+                returns_self: false,
+                decorators,
+            });
+        }
+        let this = self.out.functions.len();
+        let recorded = matches!(to, To::Function(_));
+        self.bind(
+            name,
+            scope,
+            Binding {
+                at: n.end_byte() as u32,
+                block,
+                scope,
+                to,
+            },
+        );
+        let Some(body) = n.child_by_field_name("body") else {
+            return;
+        };
+        let inner = self.block(block, n, false);
+        let own = self.scope(scope, ScopeKind::Function, inner);
+        let mut first = class.filter(|_| !is_static);
+        if let Some(params) = n.child_by_field_name("parameters") {
+            let mut c = params.walk();
+            for p in params.named_children(&mut c) {
+                if let Some(v) = p.child_by_field_name("value") {
+                    self.visit(v, scope, block);
+                }
+                let id = match p.kind() {
+                    "identifier" => p,
+                    "typed_parameter" | "list_splat_pattern"
+                    | "dictionary_splat_pattern" => match p.named_child(0) {
+                        Some(p) => p,
+                        None => continue,
+                    },
+                    _ => match p.child_by_field_name("name") {
+                        Some(p) => p,
+                        None => continue,
+                    },
+                };
+                let splat = match (p.kind(), id.kind()) {
+                    ("list_splat_pattern", _) | (_, "list_splat_pattern") => 1,
+                    ("dictionary_splat_pattern", _) | (_, "dictionary_splat_pattern") => {
+                        2
+                    }
+                    _ => 0,
+                };
+                let id = match id.kind() {
+                    "identifier" => id,
+                    _ => match id.named_child(0) {
+                        Some(id) => id,
+                        None => continue,
+                    },
+                };
+                let written = p
+                    .child_by_field_name("type")
+                    .map_or(PyType::Unknown, |t| self.annotation(t, scope));
+                let to = match (first.take(), splat) {
+                    (Some(c), 0) if of_class => To::Cls(c),
+                    (Some(c), 0) => To::This(c),
+                    (_, 1) => To::Args(written),
+                    (_, 2) => To::Kwargs(written),
+                    _ if written == PyType::Unknown => To::Unknown,
+                    _ => To::Written(written),
+                };
+                let binding = Binding {
+                    at: n.start_byte() as u32,
+                    block: inner,
+                    scope: own,
+                    to,
+                };
+                self.bind(self.text(id), own, binding);
+            }
+        }
+        self.children(body, own, inner);
+        if recorded && class.is_some() && matches!(name, "__enter__" | "__aenter__") {
+            let this = &mut self.out.functions[this - 1];
+            this.returns_self = this.returns == PyType::Unknown
+                && returns_only_first(body, self.src, n);
+        }
+    }
+
+    fn class(&mut self, n: Node<'t>, scope: u32, block: u32) {
+        let Some(name) = n.child_by_field_name("name").map(|n| self.text(n)) else {
+            return;
+        };
+        let (outer, local) = match self.scopes[scope as usize].kind {
+            ScopeKind::Module => (None, false),
+            ScopeKind::Class(c) => (Some(c), self.out.classes[c as usize].local),
+            _ => (None, true),
+        };
+        let path = match outer {
+            Some(c) => format!("{}.{name}", self.out.classes[c as usize].path),
+            None => name.to_string(),
+        };
+        let mut bases = Vec::new();
+        if let Some(args) = n.child_by_field_name("superclasses") {
+            let mut c = args.walk();
+            for a in args.named_children(&mut c) {
+                match a.kind() {
+                    "keyword_argument" | "comment" => {}
+                    "identifier" | "attribute" | "subscript" => {
+                        bases.push(self.annotation(a, scope))
+                    }
+                    _ => bases.push(PyType::Unknown),
+                }
+            }
+            self.children(args, scope, block);
+        }
+        let at = self.out.classes.len() as u32;
+        self.out.classes.push(PyClass {
+            path,
+            outer,
+            local,
+            bases,
+            fields: Vec::new(),
+        });
+        self.bind(
+            name,
+            scope,
+            Binding {
+                at: n.end_byte() as u32,
+                block,
+                scope,
+                to: To::Class(at),
+            },
+        );
+        if let Some(body) = n.child_by_field_name("body") {
+            let inner = self.block(block, body, false);
+            let own = self.scope(scope, ScopeKind::Class(at), inner);
+            self.children(body, own, inner);
+        }
+    }
+
+    fn comprehension(&mut self, n: Node<'t>, scope: u32, block: u32) {
+        let inner = self.block(block, n, false);
+        let own = self.scope(scope, ScopeKind::Inline, inner);
+        self.comprehensions.insert(n.id(), own);
+        let mut first = true;
+        let mut c = n.walk();
+        for clause in n.named_children(&mut c) {
+            if clause.kind() != "for_in_clause" {
+                continue;
+            }
+            let (Some(left), Some(right)) = (
+                clause.child_by_field_name("left"),
+                clause.child_by_field_name("right"),
+            ) else {
+                continue;
+            };
+            let how = match self.is_async(clause) {
+                true => How::AsyncElement,
+                false => How::Element,
+            };
+            // The first is read outside.
+            let read = if first { scope } else { own };
+            first = false;
+            self.visit(right, read, block);
+            self.targets(left, (right, how), read, own, inner, n.start_byte() as u32);
+        }
+        let mut c = n.walk();
+        for child in n.named_children(&mut c) {
+            if child.kind() != "for_in_clause" {
+                self.visit(child, own, inner);
+            }
+        }
+    }
+
+    fn assignment(&mut self, n: Node<'t>, scope: u32, block: u32) {
+        let mut right = n.child_by_field_name("right");
+        let mut lefts = vec![n.child_by_field_name("left")];
+        while let Some(r) = right.filter(|r| r.kind() == "assignment") {
+            lefts.push(r.child_by_field_name("left"));
+            right = r.child_by_field_name("right");
+        }
+        if let Some(r) = right {
+            self.visit(r, scope, block);
+        }
+        let written = n
+            .child_by_field_name("type")
+            .map(|t| self.annotation(t, scope))
+            .filter(|t| *t != PyType::Unknown);
+        let at = n.end_byte() as u32;
+        for left in lefts.into_iter().flatten() {
+            match (&written, right) {
+                (Some(t), _) => {
+                    self.target(left, To::Written(t.clone()), scope, scope, block, at)
+                }
+                (None, Some(r)) => {
+                    self.targets(left, (r, How::Assigned), scope, scope, block, at)
+                }
+                (None, None) => {
+                    self.target(left, To::Unknown, scope, scope, block, at)
+                }
+            }
+        }
+    }
+
+    /// Binds a pattern to what is read off `from`, in the scope `read`.
+    fn targets(
+        &mut self,
+        left: Node<'t>,
+        from: (Node<'t>, How),
+        read: u32,
+        scope: u32,
+        block: u32,
+        at: u32,
+    ) {
+        let mut open = vec![(left, Vec::new())];
+        while let Some((left, path)) = open.pop() {
+            match left.kind() {
+                "pattern_list" | "tuple_pattern" | "list_pattern" => {
+                    let mut c = left.walk();
+                    let mut starred = false;
+                    for (i, p) in left.named_children(&mut c).enumerate() {
+                        if starred || p.kind() == "list_splat_pattern" || path.len() > 3 {
+                            starred = true;
+                            self.bind_names(p, scope, block);
+                            continue;
+                        }
+                        let mut path = path.clone();
+                        path.push(i as u32);
+                        open.push((p, path));
+                    }
+                }
+                _ => {
+                    let to = To::From(from.0, from.1, path);
+                    self.target(left, to, read, scope, block, at);
+                }
+            }
+        }
+    }
+
+    fn target(
+        &mut self,
+        left: Node<'t>,
+        to: To<'t>,
+        read: u32,
+        scope: u32,
+        block: u32,
+        at: u32,
+    ) {
+        match left.kind() {
+            "identifier" => {
+                let name = self.text(left);
+                if let ScopeKind::Class(class) = self.scopes[scope as usize].kind {
+                    self.fields.push(FieldOf {
+                        class,
+                        name,
+                        in_body: true,
+                        at: At { scope: read, block },
+                        to: to.clone(),
+                    });
+                }
+                let binding = Binding {
+                    at,
+                    block,
+                    scope: read,
+                    to,
+                };
+                self.bind(name, scope, binding);
+            }
+            "attribute" => {
+                let (Some(on), Some(name)) = (
+                    left.child_by_field_name("object"),
+                    left.child_by_field_name("attribute"),
+                ) else {
+                    return;
+                };
+                let name = self.text(name);
+                let on = (on.kind() == "identifier").then(|| self.text(on));
+                match on.and_then(|on| self.this(on, scope)) {
+                    Some(class) => self.fields.push(FieldOf {
+                        class,
+                        name,
+                        in_body: false,
+                        at: At { scope: read, block },
+                        to,
+                    }),
+                    None => {
+                        self.assigned.insert(name);
+                    }
+                }
+            }
+            _ => self.visit(left, scope, block),
+        }
+    }
+
+    /// The class `name` is the `self` of.
+    fn this(&self, name: &str, mut scope: u32) -> Option<u32> {
+        while scope != PY_NONE {
+            let s = &self.scopes[scope as usize];
+            if let Some(b) = s
+                .bound
+                .get(name)
+                .filter(|_| !matches!(s.kind, ScopeKind::Class(_)))
+            {
+                return match b.as_slice() {
+                    [
+                        Binding {
+                            to: To::This(c), ..
+                        },
+                    ] => Some(*c),
+                    _ => None,
+                };
+            }
+            scope = s.parent;
+        }
+        None
+    }
+
+    fn import(&mut self, n: Node<'t>, scope: u32, block: u32) {
+        let from = n.child_by_field_name("module_name");
+        let spec: Option<String> =
+            from.map(|m| self.text(m).split_whitespace().collect());
+        let mut c = n.walk();
+        for item in n.named_children(&mut c) {
+            if Some(item) == from {
+                continue;
+            }
+            let (name, alias) = match item.kind() {
+                "dotted_name" => (item, None),
+                "aliased_import" => match item.child_by_field_name("name") {
+                    Some(name) => (name, item.child_by_field_name("alias")),
+                    None => continue,
+                },
+                "wildcard_import" => {
+                    self.out.stars.extend(spec.clone());
+                    continue;
+                }
+                _ => continue,
+            };
+            let path = self.text(name);
+            let (local, to) = match (&spec, alias) {
+                (Some(spec), alias) => (
+                    alias.map_or(path, |a| self.text(a)),
+                    To::Import(spec.clone(), path.to_string()),
+                ),
+                (None, Some(a)) => {
+                    (self.text(a), To::Import(path.to_string(), String::new()))
+                }
+                // `import a.b` binds `a`.
+                (None, None) => {
+                    let head = path.split('.').next().unwrap_or(path);
+                    (head, To::Import(head.to_string(), String::new()))
+                }
+            };
+            let binding = Binding {
+                at: n.end_byte() as u32,
+                block,
+                scope,
+                to,
+            };
+            self.bind(local, scope, binding);
+        }
+    }
+
+    // ---- annotations ----
+
+    /// An annotation, with the names of nested classes in full. One that
+    /// names something of a function is not known.
+    fn annotation(&self, n: Node, scope: u32) -> PyType {
+        let mut ty = parse_type(self.text(n), 0);
+        self.qualify(&mut ty, scope);
+        ty
+    }
+
+    fn qualify(&self, ty: &mut PyType, scope: u32) {
+        match ty {
+            PyType::Named(name, args) => {
+                let head = name.split('.').next().unwrap_or(name);
+                let mut at = scope;
+                let mut innermost = true;
+                while at != PY_NONE && at != 0 {
+                    let s = &self.scopes[at as usize];
+                    if let Some(b) = s.bound.get(head) {
+                        match (s.kind, b.last().map(|b| &b.to)) {
+                            (ScopeKind::Class(_), Some(To::Class(c))) if innermost => {
+                                let class = &self.out.classes[*c as usize];
+                                if class.local {
+                                    *ty = PyType::Unknown;
+                                    return;
+                                }
+                                *name = format!("{}{}", class.path, &name[head.len()..]);
+                                break;
+                            }
+                            (ScopeKind::Class(_), _) => {}
+                            _ => {
+                                *ty = PyType::Unknown;
+                                return;
+                            }
+                        }
+                    }
+                    innermost = false;
+                    at = s.parent;
+                }
+                for a in args {
+                    self.qualify(a, scope);
+                }
+            }
+            PyType::Union(of) | PyType::List(of) => {
+                for a in of {
+                    self.qualify(a, scope);
+                }
+            }
+            PyType::Unknown | PyType::Null | PyType::Ellipsis => {}
+        }
+    }
+
+    // ---- values ----
+
+    fn finish(mut self) -> PyValues {
+        for s in &mut self.scopes {
+            let whole = s.block;
+            let function = s.kind == ScopeKind::Function;
+            let start = self.blocks[whole as usize].start;
+            for bindings in s.bound.values_mut() {
+                // A type declared for a local holds for all it is given.
+                let declared = bindings
+                    .iter_mut()
+                    .find(|b| matches!(b.to, To::Written(_)) && b.at != start)
+                    .filter(|_| function);
+                if let Some(b) = declared {
+                    (b.at, b.block) = (0, whole);
+                    *bindings = vec![b.clone()];
+                } else {
+                    // A loop's target is bound where its body starts.
+                    bindings.sort_by_key(|b| b.at);
+                }
+            }
+        }
+        let mut r = Reader {
+            memo: HashMap::new(),
+            open: HashSet::new(),
+            depth: 0,
+        };
+        for f in std::mem::take(&mut self.fields) {
+            let is = match f.to {
+                To::Written(t) => PyHeld::Written(t),
+                to => {
+                    let b = Binding {
+                        at: 0,
+                        block: f.at.block,
+                        scope: f.at.scope,
+                        to,
+                    };
+                    match self.bound_to(&mut r, &b) {
+                        // `None` says nothing of the others.
+                        v if self.is_null(v) => continue,
+                        v => PyHeld::Value(v),
+                    }
+                }
+            };
+            self.out.classes[f.class as usize].fields.push(PyField {
+                name: f.name.to_string(),
+                is,
+                in_body: f.in_body,
+            });
+        }
+        let mut names: Vec<(&'t str, Vec<Binding<'t>>)> = self.scopes[0]
+            .bound
+            .iter()
+            .map(|(n, b)| (*n, b.clone()))
+            .collect();
+        names.sort_unstable_by_key(|(n, _)| *n);
+        for (name, bindings) in names {
+            for b in bindings {
+                let is = match b.to {
+                    To::Class(c) => PyBound::Class(c),
+                    To::Function(f) => PyBound::Function(f),
+                    To::Import(spec, orig) => PyBound::Import(spec, orig),
+                    To::Written(t) => PyBound::Written(t),
+                    _ => match self.bound_to(&mut r, &b) {
+                        v if self.is_null(v) => continue,
+                        v => PyBound::Value(v),
+                    },
+                };
+                self.out.bound.push((name.to_string(), is));
+            }
+        }
+        for Call { node, at } in std::mem::take(&mut self.calls) {
+            let mut around = at.scope;
+            while matches!(
+                self.scopes[around as usize].kind,
+                ScopeKind::Inline | ScopeKind::Class(_)
+            ) {
+                around = self.scopes[around as usize].parent;
+            }
+            if around == 0 {
+                continue;
+            }
+            let Some(f) = node.child_by_field_name("function") else {
+                continue;
+            };
+            let (Some(on), Some(name)) = (
+                f.child_by_field_name("object"),
+                f.child_by_field_name("attribute"),
+            ) else {
+                continue;
+            };
+            let v = self.read(&mut r, on, at);
+            let on = match self.out.values.get(v as usize) {
+                // What these are is read where they are resolved by name.
+                None
+                | Some(
+                    PyValue::Null
+                    | PyValue::Name(_)
+                    | PyValue::Import(..)
+                    | PyValue::This(_)
+                    | PyValue::Class(_)
+                    | PyValue::Super(_),
+                ) => PY_NONE,
+                Some(_) => v,
+            };
+            self.out.sites.push(PySite {
+                site_byte: node.start_byte() as u32,
+                name: self.text(name).to_string(),
+                on,
+            });
+        }
+        self.out.sites.sort_by_key(|s| s.site_byte);
+        self.out.assigned = self.assigned.iter().map(|n| n.to_string()).collect();
+        self.out
+    }
+
+    fn is_null(&self, v: u32) -> bool {
+        matches!(self.out.values.get(v as usize), Some(PyValue::Null))
+    }
+
+    fn put(&mut self, v: PyValue) -> u32 {
+        self.out.values.push(v);
+        self.out.values.len() as u32 - 1
+    }
+
+    /// `v` made into something else, unless it is not known.
+    fn off(&mut self, v: u32, to: impl FnOnce(u32) -> PyValue) -> u32 {
+        match v {
+            PY_NONE => PY_NONE,
+            v => self.put(to(v)),
+        }
+    }
+
+    fn bound_to(&mut self, r: &mut Reader, b: &Binding<'t>) -> u32 {
+        match &b.to {
+            To::Unknown | To::Class(_) | To::Function(_) => PY_NONE,
+            To::This(c) => self.put(PyValue::This(*c)),
+            To::Cls(c) => self.put(PyValue::Class(*c)),
+            To::Written(t) => self.put(PyValue::Of(t.clone())),
+            To::Args(t) => {
+                let of = self.put(PyValue::Of(t.clone()));
+                self.put(PyValue::Many("tuple".into(), of))
+            }
+            To::Kwargs(t) => {
+                let key = self.put(PyValue::Literal("str".into()));
+                let of = self.put(PyValue::Of(t.clone()));
+                self.put(PyValue::Dict(key, of))
+            }
+            To::Import(spec, orig) => {
+                self.put(PyValue::Import(spec.clone(), orig.clone()))
+            }
+            To::From(n, how, path) => {
+                let at = At {
+                    scope: b.scope,
+                    block: b.block,
+                };
+                let (n, path) = (*n, path.clone());
+                let v = self.read(r, n, at);
+                let mut v = match how {
+                    How::Assigned => v,
+                    How::Element => self.off(v, PyValue::Element),
+                    How::AsyncElement => self.off(v, PyValue::AsyncElement),
+                    How::Entered => self.off(v, PyValue::Entered),
+                    How::AsyncEntered => self.off(v, PyValue::AsyncEntered),
+                };
+                for i in path {
+                    v = self.off(v, |v| PyValue::Part(v, i));
+                }
+                v
+            }
+        }
+    }
+
+    /// What a name is where it is read.
+    fn name(&mut self, r: &mut Reader, name: &'t str, at: At, pos: u32) -> u32 {
+        let mut scope = at.scope;
+        let mut inline = true;
+        while scope != PY_NONE {
+            let s = &self.scopes[scope as usize];
+            if scope == 0 || s.global.contains(name) {
+                return self.put(PyValue::Name(name.to_string()));
+            }
+            let skip = matches!(s.kind, ScopeKind::Class(_)) && scope != at.scope;
+            if skip || !s.bound.contains_key(name) {
+                inline &= s.kind == ScopeKind::Inline;
+                scope = s.parent;
+                continue;
+            }
+            if s.narrowed.contains(name) {
+                return PY_NONE;
+            }
+            let bindings = &s.bound[name];
+            let one = match inline {
+                true => self.reaching(bindings, at.block, pos),
+                false => None,
+            };
+            if let Some(b) = one {
+                let b = b.clone();
+                return self.bound_to(r, &b);
+            }
+            if bindings.len() > MAX_BINDINGS {
+                return PY_NONE;
+            }
+            let bindings = bindings.clone();
+            let mut any = Vec::with_capacity(bindings.len());
+            for b in &bindings {
+                match self.bound_to(r, b) {
+                    PY_NONE => {
+                        any.clear();
+                        break;
+                    }
+                    v if self.is_null(v) => {}
+                    v => any.push(v),
+                }
+            }
+            return match any.as_slice() {
+                [] => PY_NONE,
+                [one] => *one,
+                _ => self.put(PyValue::Either(any)),
+            };
+        }
+        PY_NONE
+    }
+
+    /// The one binding a read at `pos` sees, where only one can be. They
+    /// are in order.
+    fn reaching<'b>(
+        &self,
+        bindings: &'b [Binding<'t>],
+        block: u32,
+        pos: u32,
+    ) -> Option<&'b Binding<'t>> {
+        let next = bindings.partition_point(|b| b.at <= pos);
+        let last = bindings.get(next.checked_sub(1)?)?;
+        let within = &self.blocks[last.block as usize];
+        if !(within.start <= pos && pos < within.end) {
+            return None;
+        }
+        // A loop that begins after it may come back with another.
+        let mut end = 0;
+        let mut at = block;
+        while at != PY_NONE && at != last.block {
+            let b = &self.blocks[at as usize];
+            if b.repeats {
+                end = b.end;
+            }
+            at = b.parent;
+        }
+        bindings.get(next).is_none_or(|b| b.at >= end).then_some(last)
+    }
+
+    fn read(&mut self, r: &mut Reader, n: Node<'t>, at: At) -> u32 {
+        if let Some(v) = r.memo.get(&n.id()) {
+            return *v;
+        }
+        // A name bound by what it is read in.
+        if r.depth >= MAX_DEPTH || !r.open.insert(n.id()) {
+            return PY_NONE;
+        }
+        r.depth += 1;
+        let v = self.expression(r, n, at);
+        r.depth -= 1;
+        r.open.remove(&n.id());
+        r.memo.insert(n.id(), v);
+        v
+    }
+
+    fn literal(&mut self, name: &str) -> u32 {
+        self.put(PyValue::Literal(name.to_string()))
+    }
+
+    fn expression(&mut self, r: &mut Reader, n: Node<'t>, at: At) -> u32 {
+        let field = |f: &str| n.child_by_field_name(f);
+        match n.kind() {
+            "identifier" => self.name(r, self.text(n), at, n.start_byte() as u32),
+            "none" => self.put(PyValue::Null),
+            "string" | "concatenated_string" => {
+                let bytes = self.text(n).starts_with(['b', 'B']);
+                self.literal(if bytes { "bytes" } else { "str" })
+            }
+            "integer" => self.literal("int"),
+            "float" => self.literal("float"),
+            "true" | "false" | "comparison_operator" | "not_operator" => {
+                self.literal("bool")
+            }
+            "parenthesized_expression" => match n.named_child(0) {
+                Some(e) => self.read(r, e, at),
+                None => PY_NONE,
+            },
+            "named_expression" => match field("value") {
+                Some(e) => self.read(r, e, at),
+                None => PY_NONE,
+            },
+            "attribute" => {
+                let (Some(on), Some(name)) = (field("object"), field("attribute")) else {
+                    return PY_NONE;
+                };
+                if self.is_narrowed(n, at) {
+                    return PY_NONE;
+                }
+                let name = self.text(name).to_string();
+                let on = self.read(r, on, at);
+                self.off(on, |on| PyValue::Member(on, name))
+            }
+            "call" => self.call(r, n, at),
+            "subscript" => {
+                let Some(on) = field("value") else {
+                    return PY_NONE;
+                };
+                let on = self.read(r, on, at);
+                let mut c = n.walk();
+                let mut keys = n.children_by_field_name("subscript", &mut c);
+                let (key, more) = (keys.next(), keys.next().is_some());
+                match key {
+                    Some(k) if k.kind() == "slice" && !more => {
+                        self.off(on, PyValue::Slice)
+                    }
+                    Some(k) => {
+                        let i = self.text(k).parse().ok().filter(|_| !more);
+                        self.off(on, |on| PyValue::Index(on, i))
+                    }
+                    None => PY_NONE,
+                }
+            }
+            "await" => match n.named_child(0) {
+                Some(e) => {
+                    let v = self.read(r, e, at);
+                    self.off(v, PyValue::Await)
+                }
+                None => PY_NONE,
+            },
+            "conditional_expression" => {
+                let (Some(a), Some(b)) = (n.named_child(0), n.named_child(2)) else {
+                    return PY_NONE;
+                };
+                self.either(r, a, b, at)
+            }
+            "boolean_operator" => {
+                let (Some(a), Some(b)) = (field("left"), field("right")) else {
+                    return PY_NONE;
+                };
+                match field("operator").is_some_and(|o| o.kind() == "or") {
+                    true => self.either(r, a, b, at),
+                    false => self.read(r, b, at),
+                }
+            }
+            "binary_operator" => {
+                let (Some(a), Some(o)) = (field("left"), field("operator")) else {
+                    return PY_NONE;
+                };
+                match matches!(a.kind(), "string" | "concatenated_string")
+                    && matches!(o.kind(), "%" | "*")
+                {
+                    true => self.literal("str"),
+                    false => PY_NONE,
+                }
+            }
+            "list" | "set" => {
+                let of = self.elements(r, n, at);
+                self.put(PyValue::Many(n.kind().to_string(), of))
+            }
+            "tuple" | "expression_list" => {
+                if n.named_child_count() > MAX_ARGS {
+                    return self.put(PyValue::Many("tuple".into(), PY_NONE));
+                }
+                let mut c = n.walk();
+                let mut parts = Vec::new();
+                for e in n.named_children(&mut c) {
+                    if e.kind() == "list_splat" {
+                        return self.put(PyValue::Many("tuple".into(), PY_NONE));
+                    }
+                    parts.push(self.read(r, e, at));
+                }
+                self.put(PyValue::Tuple(parts))
+            }
+            "dictionary" => {
+                let of = self.elements(r, n, at);
+                let key = self.pair_key(n);
+                self.put(PyValue::Dict(key, of))
+            }
+            "list_comprehension" | "set_comprehension" | "generator_expression"
+            | "dictionary_comprehension" => {
+                let Some(own) = self.comprehensions.get(&n.id()).copied() else {
+                    return PY_NONE;
+                };
+                let Some(body) = field("body") else {
+                    return PY_NONE;
+                };
+                let at = At {
+                    scope: own,
+                    block: self.scopes[own as usize].block,
+                };
+                if body.kind() == "pair" {
+                    let (Some(k), Some(v)) = (
+                        body.child_by_field_name("key"),
+                        body.child_by_field_name("value"),
+                    ) else {
+                        return PY_NONE;
+                    };
+                    let (k, v) = (self.read(r, k, at), self.read(r, v, at));
+                    return self.put(PyValue::Dict(k, v));
+                }
+                let of = self.read(r, body, at);
+                let kind = match n.kind() {
+                    "list_comprehension" => "list",
+                    "set_comprehension" => "set",
+                    _ => "iterator",
+                };
+                self.put(PyValue::Many(kind.into(), of))
+            }
+            _ => PY_NONE,
+        }
+    }
+
+    /// Whether the function tests what class this attribute is of.
+    fn is_narrowed(&self, n: Node, at: At) -> bool {
+        if n.end_byte() - n.start_byte() > MAX_NARROWED {
+            return false;
+        }
+        let mut scope = at.scope;
+        while scope != PY_NONE {
+            let s = &self.scopes[scope as usize];
+            if !s.narrowed.is_empty() && s.narrowed.contains(self.text(n)) {
+                return true;
+            }
+            scope = s.parent;
+        }
+        false
+    }
+
+    fn either(&mut self, r: &mut Reader, a: Node<'t>, b: Node<'t>, at: At) -> u32 {
+        let (a, b) = (self.read(r, a, at), self.read(r, b, at));
+        match (self.is_null(a), self.is_null(b)) {
+            (true, _) => b,
+            (_, true) => a,
+            _ if a == PY_NONE || b == PY_NONE => PY_NONE,
+            _ => self.put(PyValue::Either(vec![a, b])),
+        }
+    }
+
+    /// What every element, or every value of a dictionary, is.
+    fn elements(&mut self, r: &mut Reader, n: Node<'t>, at: At) -> u32 {
+        if n.named_child_count() > MAX_ARGS {
+            return PY_NONE;
+        }
+        let mut c = n.walk();
+        let mut of = Vec::new();
+        for e in n.named_children(&mut c) {
+            let e = match e.kind() {
+                "pair" => match e.child_by_field_name("value") {
+                    Some(v) => v,
+                    None => return PY_NONE,
+                },
+                "comment" => continue,
+                _ => e,
+            };
+            match self.read(r, e, at) {
+                PY_NONE => return PY_NONE,
+                v => of.push(v),
+            }
+        }
+        match of.as_slice() {
+            [] => PY_NONE,
+            [one] => *one,
+            _ => self.put(PyValue::Either(of)),
+        }
+    }
+
+    fn pair_key(&mut self, n: Node<'t>) -> u32 {
+        let mut c = n.walk();
+        let strings = n.named_child_count() > 0
+            && n.named_children(&mut c).all(|p| {
+                p.child_by_field_name("key")
+                    .is_some_and(|k| k.kind() == "string")
+            });
+        match strings {
+            true => self.literal("str"),
+            false => PY_NONE,
+        }
+    }
+
+    fn call(&mut self, r: &mut Reader, n: Node<'t>, at: At) -> u32 {
+        let (Some(f), Some(args)) = (
+            n.child_by_field_name("function"),
+            n.child_by_field_name("arguments"),
+        ) else {
+            return PY_NONE;
+        };
+        if f.kind() == "identifier" && self.text(f) == "super" {
+            let mut scope = at.scope;
+            while scope != PY_NONE {
+                let s = &self.scopes[scope as usize];
+                if let ScopeKind::Class(c) = s.kind {
+                    return self.put(PyValue::Super(c));
+                }
+                scope = s.parent;
+            }
+            return PY_NONE;
+        }
+        let last = match f.kind() {
+            "attribute" => f.child_by_field_name("attribute"),
+            _ => Some(f),
+        };
+        if last.is_some_and(|l| self.text(l) == "cast")
+            && args.named_child_count() == 2
+            && let Some(ty) = args.named_child(0)
+        {
+            let ty = self.annotation(ty, at.scope);
+            return self.put(PyValue::Of(ty));
+        }
+        let callee = self.read(r, f, at);
+        if callee == PY_NONE {
+            return PY_NONE;
+        }
+        let mut given = Vec::new();
+        if args.kind() != "argument_list" {
+            given.push(self.read(r, args, at));
+        } else {
+            let mut c = args.walk();
+            for a in args.named_children(&mut c) {
+                if given.len() >= MAX_ARGS {
+                    given.push(PY_NONE);
+                    break;
+                }
+                given.push(match a.kind() {
+                    "comment" => continue,
+                    "keyword_argument" => match a.child_by_field_name("value") {
+                        Some(v) => self.read(r, v, at),
+                        None => PY_NONE,
+                    },
+                    _ => self.read(r, a, at),
+                });
+            }
+        }
+        self.put(PyValue::Call(callee, given))
+    }
+}
+
+struct Reader {
+    /// What each expression was read as.
+    memo: HashMap<usize, u32>,
+    /// Those being read.
+    open: HashSet<usize>,
+    depth: u32,
+}
+
+fn unread<'t>(scope: u32, block: u32) -> Binding<'t> {
+    Binding {
+        at: 0,
+        block,
+        scope,
+        to: To::Unknown,
+    }
+}
+
+/// Whether each `return` of a function gives its first parameter.
+fn returns_only_first(body: Node, src: &[u8], f: Node) -> bool {
+    let text = |n: Node| std::str::from_utf8(&src[n.byte_range()]).unwrap_or("");
+    let Some(first) = f
+        .child_by_field_name("parameters")
+        .and_then(|p| p.named_child(0))
+    else {
+        return false;
+    };
+    let mut found = false;
+    let mut open = vec![body];
+    while let Some(n) = open.pop() {
+        match n.kind() {
+            "function_definition" | "class_definition" | "lambda" => continue,
+            "return_statement" => {
+                if n.named_child(0).is_none_or(|v| text(v) != text(first)) {
+                    return false;
+                }
+                found = true;
+            }
+            _ => {
+                let mut c = n.walk();
+                open.extend(n.named_children(&mut c));
+            }
+        }
+    }
+    found
+}
+
+/// Reads an annotation, quoted or not.
+fn parse_type(text: &str, depth: u32) -> PyType {
+    let mut p = TypeParser {
+        text: text.as_bytes(),
+        at: 0,
+    };
+    let ty = p.union(depth);
+    p.space();
+    match p.at == p.text.len() {
+        true => ty,
+        false => PyType::Unknown,
+    }
+}
+
+struct TypeParser<'a> {
+    text: &'a [u8],
+    at: usize,
+}
+
+impl TypeParser<'_> {
+    fn space(&mut self) {
+        while self.text.get(self.at).is_some_and(u8::is_ascii_whitespace) {
+            self.at += 1;
+        }
+    }
+
+    fn eat(&mut self, c: u8) -> bool {
+        self.space();
+        let found = self.text.get(self.at) == Some(&c);
+        self.at += usize::from(found);
+        found
+    }
+
+    fn union(&mut self, depth: u32) -> PyType {
+        if depth > TYPE_DEPTH {
+            self.at = self.text.len() + 1;
+            return PyType::Unknown;
+        }
+        let first = self.one(depth);
+        if !self.eat(b'|') {
+            return first;
+        }
+        let mut of = vec![first, self.one(depth)];
+        while self.eat(b'|') {
+            of.push(self.one(depth));
+        }
+        PyType::Union(of)
+    }
+
+    /// Up to `]`.
+    fn list(&mut self, depth: u32) -> Vec<PyType> {
+        let mut out = Vec::new();
+        while !self.eat(b']') {
+            let before = self.at;
+            out.push(self.union(depth + 1));
+            if !self.eat(b',') && !self.eat(b']') || self.at == before {
+                self.at = self.text.len() + 1;
+                return out;
+            } else if self.text.get(self.at - 1) == Some(&b']') {
+                return out;
+            }
+        }
+        out
+    }
+
+    fn one(&mut self, depth: u32) -> PyType {
+        self.space();
+        let rest = self.text.get(self.at..).unwrap_or(b"");
+        match rest.first() {
+            Some(q @ (b'"' | b'\'')) => {
+                let Some(end) = rest[1..].iter().position(|c| c == q) else {
+                    self.at = self.text.len() + 1;
+                    return PyType::Unknown;
+                };
+                self.at += end + 2;
+                let inner = std::str::from_utf8(&rest[1..=end]).unwrap_or("");
+                parse_type(inner, depth + 1)
+            }
+            Some(b'[') => {
+                self.at += 1;
+                PyType::List(self.list(depth))
+            }
+            Some(b'(') => {
+                self.at += 1;
+                let ty = self.union(depth + 1);
+                match self.eat(b')') {
+                    true => ty,
+                    false => PyType::Unknown,
+                }
+            }
+            Some(b'.') if rest.starts_with(b"...") => {
+                self.at += 3;
+                PyType::Ellipsis
+            }
+            Some(c) if c.is_ascii_alphabetic() || *c == b'_' || *c >= 0x80 => {
+                let end = rest
+                    .iter()
+                    .position(|c| {
+                        !(c.is_ascii_alphanumeric()
+                            || matches!(c, b'_' | b'.')
+                            || *c >= 0x80)
+                    })
+                    .unwrap_or(rest.len());
+                self.at += end;
+                let name = std::str::from_utf8(&rest[..end]).unwrap_or("");
+                if name == "None" {
+                    return PyType::Null;
+                }
+                let args = match self.eat(b'[') {
+                    true => self.list(depth),
+                    false => Vec::new(),
+                };
+                PyType::Named(name.to_string(), args)
+            }
+            _ => {
+                self.at = self.text.len() + 1;
+                PyType::Unknown
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn annotations_are_read_as_written() {
+        let named = |n: &str, a: Vec<PyType>| PyType::Named(n.into(), a);
+        let a = || named("A", vec![]);
+        assert_eq!(parse_type("A", 0), a());
+        assert_eq!(parse_type("'A'", 0), a());
+        assert_eq!(parse_type("list[ A , ]", 0), named("list", vec![a()]));
+        assert_eq!(
+            parse_type("\"dict[str, 'A']\" | None", 0),
+            PyType::Union(vec![
+                named("dict", vec![named("str", vec![]), a()]),
+                PyType::Null
+            ])
+        );
+        assert_eq!(
+            parse_type("tuple[A, ...]", 0),
+            named("tuple", vec![a(), PyType::Ellipsis])
+        );
+        assert_eq!(
+            parse_type("Callable[[A], m.B]", 0),
+            named("Callable", vec![PyType::List(vec![a()]), named("m.B", vec![])])
+        );
+        for bad in ["", "A B", "f(x)", "list[A", "A]", "[", "1", "\"", "A |"] {
+            assert_eq!(parse_type(bad, 0), PyType::Unknown, "{bad}");
+        }
+        let deep = format!("{}A{}", "list[".repeat(5000), "]".repeat(5000));
+        assert_eq!(parse_type(&deep, 0), PyType::Unknown);
+    }
+}

@@ -1,0 +1,1485 @@
+//! Python: a method called on a value no name of a class stands beside
+//! (`xs[0].run()`, `for x in repo.all(): x.run()`, `with store() as s:
+//! s.run()`), typed by the annotations and constructions it is read
+//! through.
+//!
+//! `cgg_lang::py_values` records each such value by the values it is read
+//! off. [`settle`] follows them: names through the modules that import
+//! them, attributes and methods through the classes that declare them, and
+//! what the built-in collections give of their type arguments
+//! ([`cgg_core::stdlib::python_types`]). A class of the tree settles the
+//! call on the method it declares or inherits
+//! ([`FileFacts::ns_calls`]). A value that can only come from outside the
+//! tree makes it a [`FileFacts::dep_receivers`] entry, which no method of
+//! the tree is called on. Every other call stays as it was: most values of
+//! a Python program are not annotated, and one whose type is not settled
+//! is not known to be anything.
+
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path};
+use std::sync::Arc;
+
+use cgg_core::py_types::{
+    PY_NONE, PyBound, PyFunction, PyHeld, PyType, PyValue, PyValues,
+};
+use cgg_core::stdlib::python_types as std_types;
+use cgg_core::stdlib::python_types::{PyBuiltin, PyGives, PyMeans};
+use cgg_core::{FileFacts, NsCall};
+use rayon::prelude::*;
+
+/// How many modules a name is followed through, and how many values one is
+/// read off in other files.
+const MAX_HOPS: u8 = 6;
+/// How deep a type that is followed nests.
+const ARG_DEPTH: usize = 4;
+/// Classes one inherits from.
+const MAX_BASES: usize = 64;
+/// Classes that declare a method, checked against one another.
+const MAX_OWNERS: usize = 256;
+
+/// A class, by its module and its place in [`PyValues::classes`].
+type Class = (u32, u32);
+type Args = Arc<[Ty]>;
+
+#[derive(Clone, Debug, PartialEq)]
+enum Ty {
+    Unknown,
+    Null,
+    Instance(Class),
+    Type(Class),
+    /// A function, and what it is read off.
+    Function(u32, u32, Option<Class>),
+    /// A module or package of the tree, by its dotted path.
+    Module(Arc<str>),
+    /// A module, class or function outside the tree, by its path.
+    OutsideName(Arc<str>),
+    /// A value from outside the tree.
+    Outside(Arc<Outside>),
+    OutsideMember(Arc<Outside>),
+    /// A value of a built-in type, by its name in [`std_types`].
+    Std(&'static str, Args),
+    StdMember(Arc<Ty>, Arc<str>),
+    /// A built-in function or type.
+    Builtin(PyBuiltin),
+    Tuple(Args),
+    /// What `await` and `with` give of it.
+    Awaited(Arc<Ty>),
+    Manager(Arc<Ty>),
+    /// `Self`, before the class is known.
+    Own,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Outside {
+    /// The type, or what the value is read off.
+    path: Arc<str>,
+    /// Built by a call of the type: no subclass's.
+    exact: bool,
+    /// Read off an attribute of another: what the program puts there is
+    /// its own.
+    read: bool,
+}
+
+/// A type, and whether nothing can make it another.
+#[derive(Clone, Debug, PartialEq)]
+struct Val {
+    ty: Ty,
+    sure: bool,
+}
+
+const UNKNOWN: Val = Val {
+    ty: Ty::Unknown,
+    sure: true,
+};
+
+fn sure(ty: Ty) -> Val {
+    Val { ty, sure: true }
+}
+
+fn none() -> Args {
+    Arc::from([])
+}
+
+fn plain_value(kind: &'static str) -> Ty {
+    Ty::Std(kind, none())
+}
+
+fn depth(ty: &Ty) -> usize {
+    1 + match ty {
+        Ty::Std(_, args) | Ty::Tuple(args) => args.iter().map(depth).max(),
+        Ty::Awaited(t) | Ty::Manager(t) | Ty::StdMember(t, _) => Some(depth(t)),
+        _ => None,
+    }
+    .unwrap_or(0)
+}
+
+fn bounded(ty: Ty) -> Ty {
+    match depth(&ty) > ARG_DEPTH {
+        true => Ty::Unknown,
+        false => ty,
+    }
+}
+
+fn of_one(kind: &'static str, element: Ty) -> Ty {
+    bounded(Ty::Std(kind, [element].into()))
+}
+
+fn of_two(kind: &'static str, key: Ty, value: Ty) -> Ty {
+    bounded(Ty::Std(kind, [key, value].into()))
+}
+
+/// Whether nothing of the tree, nor anything unknown, is in a value.
+fn plain(ty: &Ty) -> bool {
+    match ty {
+        Ty::Null | Ty::Outside(_) | Ty::OutsideName(_) => true,
+        Ty::Std(_, args) | Ty::Tuple(args) => args.iter().all(plain),
+        _ => false,
+    }
+}
+
+/// The one type of several values; `None` says nothing.
+fn agreed(of: impl IntoIterator<Item = Val>) -> Val {
+    let mut out: Option<Val> = None;
+    for v in of {
+        match (&mut out, v) {
+            (_, Val { ty: Ty::Null, .. }) => {}
+            (None, v) => out = Some(v),
+            (Some(o), v) if o.ty == v.ty => o.sure &= v.sure,
+            _ => return UNKNOWN,
+        }
+    }
+    out.unwrap_or(sure(Ty::Null))
+}
+
+fn last(path: &str) -> &str {
+    path.rsplit('.').next().unwrap_or(path)
+}
+
+fn head(path: &str) -> &str {
+    path.split('.').next().unwrap_or(path)
+}
+
+/// `orig` under the module `spec`.
+fn joined(spec: &str, orig: &str) -> String {
+    let dot = if spec.ends_with('.') { "" } else { "." };
+    format!("{spec}{dot}{orig}")
+}
+
+struct Module<'a> {
+    facts: &'a FileFacts,
+    values: Option<&'a PyValues>,
+    /// `pkg/reg.py` and `pkg/reg/__init__.py` are `pkg.reg`.
+    path: Vec<String>,
+    /// The directory it is in.
+    dir: Vec<String>,
+    bound: HashMap<&'a str, Vec<&'a PyBound>>,
+    /// The functions of each class, by name.
+    methods: Vec<HashMap<&'a str, Vec<u32>>>,
+}
+
+/// What a class has in its line of bases.
+#[derive(Clone, Debug, PartialEq)]
+enum Base {
+    Class(Class),
+    Outside(Arc<str>),
+    Std(Ty),
+    Unknown,
+}
+
+struct World<'a> {
+    modules: Vec<Module<'a>>,
+    by_last: HashMap<String, Vec<u32>>,
+    /// Names of the tree's directories and modules.
+    names: HashSet<String>,
+    packages: HashSet<Vec<String>>,
+    /// Attributes some file assigns on an object that is not its own.
+    assigned: HashSet<&'a str>,
+    /// The classes that declare a function, by its name.
+    declaring: HashMap<&'a str, Vec<Class>>,
+    /// Names of functions outside every class.
+    functions: HashSet<&'a str>,
+}
+
+fn components(p: &Path) -> Vec<String> {
+    p.components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => s.to_str().map(str::to_string),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What a call gets.
+enum Settled {
+    To(NsCall),
+    Outside(String),
+}
+
+/// Settles the calls of [`PyValues::sites`].
+pub fn settle(facts: &mut [FileFacts]) {
+    let any = |f: &FileFacts| f.py_values.as_ref().is_some_and(|v| !v.sites.is_empty());
+    if !facts.iter().any(any) {
+        return;
+    }
+    let settled: Vec<Vec<(usize, Settled)>> = {
+        let world = World::build(facts);
+        let at: HashMap<_, _> = world
+            .modules
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m.facts.file, i as u32))
+            .collect();
+        facts
+            .par_iter()
+            .map(|f| match at.get(&f.file) {
+                Some(m) => Eval::new(&world, *m).run(),
+                None => Vec::new(),
+            })
+            .collect()
+    };
+    for (f, settled) in facts.iter_mut().zip(settled) {
+        for (ri, to) in settled {
+            match to {
+                Settled::To(call) => {
+                    f.references[ri].weak_receiver_type = false;
+                    f.ns_calls.insert(ri, call);
+                }
+                Settled::Outside(path) => {
+                    f.dep_receivers.insert(ri, path);
+                }
+            }
+        }
+    }
+}
+
+impl<'a> World<'a> {
+    fn build(facts: &'a [FileFacts]) -> Self {
+        let mut out = World {
+            modules: Vec::new(),
+            by_last: HashMap::new(),
+            names: HashSet::new(),
+            packages: HashSet::new(),
+            assigned: HashSet::new(),
+            declaring: HashMap::new(),
+            functions: HashSet::new(),
+        };
+        for f in facts.iter().filter(|f| f.language == "python") {
+            let mut path = components(Path::new(&*f.path_in_tree()));
+            let file = path.pop().unwrap_or_default();
+            let stem = file.rsplit_once('.').map_or(file.as_str(), |(s, _)| s);
+            let dir = path.clone();
+            out.names.extend(path.iter().cloned());
+            out.names.insert(stem.to_string());
+            if stem == "__init__" {
+                out.packages.insert(dir.clone());
+            } else {
+                path.push(stem.to_string());
+            }
+            let values = f.py_values.as_deref();
+            let at = out.modules.len() as u32;
+            let mut methods = Vec::new();
+            let mut bound: HashMap<&str, Vec<&PyBound>> = HashMap::new();
+            if let Some(v) = values {
+                methods.resize_with(v.classes.len(), HashMap::new);
+                for (i, d) in v.functions.iter().enumerate() {
+                    let Some(c) = d.class else {
+                        out.functions.insert(&d.name);
+                        continue;
+                    };
+                    let of: &mut HashMap<&str, Vec<u32>> = &mut methods[c as usize];
+                    let of = of.entry(&d.name).or_default();
+                    if of.is_empty() {
+                        out.declaring.entry(&d.name).or_default().push((at, c));
+                    }
+                    of.push(i as u32);
+                }
+                for (name, b) in &v.bound {
+                    bound.entry(name).or_default().push(b);
+                }
+                out.assigned.extend(v.assigned.iter().map(String::as_str));
+            }
+            if let Some(l) = path.last() {
+                out.by_last.entry(l.clone()).or_default().push(at);
+            }
+            out.modules.push(Module {
+                facts: f,
+                values,
+                path,
+                dir,
+                bound,
+                methods,
+            });
+        }
+        out
+    }
+
+    /// The modules `spec` may name from `importer`, the nearest where the
+    /// tree has several.
+    fn find(&self, importer: u32, spec: &str) -> Option<u32> {
+        let from = &self.modules[importer as usize];
+        let level = spec.chars().take_while(|c| *c == '.').count();
+        let rest = spec[level..].split('.').filter(|s| !s.is_empty());
+        let mut path: Vec<&str> = Vec::new();
+        if level > 0 {
+            let up = from.dir.len().checked_sub(level - 1)?;
+            path.extend(from.dir[..up].iter().map(String::as_str));
+        }
+        path.extend(rest);
+        let mut best: Option<(usize, u32)> = None;
+        let mut tie = false;
+        for &m in self.by_last.get(*path.last()?).into_iter().flatten() {
+            let module = &self.modules[m as usize];
+            let above = module.path.len().checked_sub(path.len());
+            let fits = above.is_some_and(|a| {
+                let a = &a;
+                module.path[*a..].iter().zip(&path).all(|(a, b)| a == b)
+                    && (level == 0 || *a == 0)
+                    // What a package holds is not imported by its last name.
+                    && (*a == 0 || !self.packages.contains(&module.path[..*a]))
+            });
+            if !fits {
+                continue;
+            }
+            let shared = module
+                .path
+                .iter()
+                .zip(&from.path)
+                .take_while(|(a, b)| a == b)
+                .count();
+            match best {
+                Some((s, _)) if s > shared => {}
+                Some((s, _)) if s == shared => tie = true,
+                _ => (best, tie) = (Some((shared, m)), false),
+            }
+        }
+        best.filter(|_| !tie).map(|(_, m)| m)
+    }
+
+    /// Whether nothing of the tree is called so.
+    fn is_outside(&self, spec: &str) -> bool {
+        !spec.starts_with('.') && !spec.is_empty() && !self.names.contains(head(spec))
+    }
+
+    fn function(&self, m: u32, f: u32) -> Option<&'a PyFunction> {
+        self.modules[m as usize]
+            .values?
+            .functions
+            .get(f as usize)
+    }
+}
+
+/// What a class has under a name.
+enum Member {
+    /// These functions of one class.
+    Functions(Class, Vec<u32>),
+    Field(Val),
+    /// Nothing, and whether a base outside the tree may lend it, and
+    /// whether anything else may.
+    None { outside: bool, open: bool },
+}
+
+struct Eval<'w, 'a> {
+    world: &'w World<'a>,
+    at: u32,
+    /// Values of any module, by module and place.
+    memo: HashMap<(u32, u32), Val>,
+    names: HashMap<(u32, String), Option<Val>>,
+    lines: HashMap<Class, Arc<[Base]>>,
+    hops: Cell<u8>,
+}
+
+impl<'w, 'a> Eval<'w, 'a> {
+    fn new(world: &'w World<'a>, at: u32) -> Self {
+        Eval {
+            world,
+            at,
+            memo: HashMap::new(),
+            names: HashMap::new(),
+            lines: HashMap::new(),
+            hops: Cell::new(0),
+        }
+    }
+
+    fn run(mut self) -> Vec<(usize, Settled)> {
+        let mut out = Vec::new();
+        let world = self.world;
+        let module = &world.modules[self.at as usize];
+        let (f, Some(values)) = (module.facts, module.values) else {
+            return out;
+        };
+        let known = |name: &str| {
+            world.declaring.contains_key(name) || world.functions.contains(name)
+        };
+        let mut sites: HashMap<(u32, &str), Vec<u32>> = HashMap::new();
+        for s in values.sites.iter().filter(|s| known(&s.name)) {
+            sites.entry((s.site_byte, &s.name)).or_default().push(s.on);
+        }
+        sites.retain(|_, on| on.iter().any(|v| *v != PY_NONE));
+        if sites.is_empty() {
+            return out;
+        }
+        // The calls of one name that start together (`b.add(1).add(2)`)
+        // are recorded outermost first, as the sites are.
+        let mut refs: HashMap<(u32, &str), Vec<usize>> = HashMap::new();
+        for (i, r) in f.references.iter().enumerate() {
+            let key = (r.site_byte, r.name.as_str());
+            if !r.value_ref
+                && !r.property_read
+                && r.receiver_hint != cgg_core::VALUE_REF_HINT
+                && r.receiver_hint != cgg_core::STRING_REF_HINT
+                && sites.contains_key(&key)
+            {
+                refs.entry(key).or_default().push(i);
+            }
+        }
+        for (key, at) in refs {
+            let on = &sites[&key];
+            if on.len() != at.len() {
+                continue;
+            }
+            for (ri, v) in at.iter().zip(on) {
+                let r = &f.references[*ri];
+                if *v == PY_NONE
+                    || r.typed_receiver && !r.weak_receiver_type
+                    || f.ns_calls.contains_key(ri)
+                {
+                    continue;
+                }
+                let v = self.value(self.at, *v);
+                out.extend(self.settled(&v, key.1).map(|s| (*ri, s)));
+            }
+        }
+        out.sort_unstable_by_key(|(ri, _)| *ri);
+        out
+    }
+
+    /// What a call of `name` on `on` gets.
+    fn settled(&mut self, on: &Val, name: &str) -> Option<Settled> {
+        match &on.ty {
+            Ty::Instance(c) | Ty::Type(c) => {
+                let (member, doubt) = self.member(*c, name, true);
+                match member {
+                    Member::Functions((m, _), found) => {
+                        let module = &self.world.modules[m as usize];
+                        let of = |i: &u32| self.world.function(m, *i);
+                        let found: Vec<&PyFunction> = found.iter().filter_map(of).collect();
+                        let has = |f: &PyFunction, d: &[&str]| {
+                            f.decorators.iter().any(|x| d.contains(&x.as_str()))
+                        };
+                        if found
+                            .iter()
+                            .any(|f| has(f, &["property", "cached_property", "setter"]))
+                        {
+                            return None;
+                        }
+                        // The one that is not a declaration for a checker.
+                        let mut run: Vec<_> =
+                            found.iter().filter(|f| !has(f, &["overload"])).collect();
+                        if run.is_empty() {
+                            run = found.iter().collect();
+                        }
+                        let defs = run.iter().map(|f| (module.facts.file, f.start_byte));
+                        let defs: Vec<_> = defs.collect();
+                        let qn = &module
+                            .facts
+                            .definitions
+                            .iter()
+                            .find(|d| d.start_byte == defs[0].1)?
+                            .qualified_name;
+                        let mut call = NsCall::new(qn.clone(), defs);
+                        call.doubtful = doubt || !on.sure || call.defs.len() > 1;
+                        Some(Settled::To(call))
+                    }
+                    Member::None {
+                        outside,
+                        open: false,
+                    } if on.sure
+                        && matches!(on.ty, Ty::Instance(_))
+                        && !self.declared_below(*c, name) =>
+                    {
+                        let line = self.line(*c);
+                        let lent = line.iter().find_map(|b| match b {
+                            Base::Outside(p) => Some(head(p).to_string()),
+                            _ => None,
+                        });
+                        match lent.filter(|_| outside) {
+                            Some(p) => Some(Settled::Outside(p)),
+                            None => Some(Settled::To(NsCall::new(
+                                name.to_string(),
+                                Vec::new(),
+                            ))),
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            // An attribute is read once: what is behind it may be the
+            // program's.
+            Ty::OutsideMember(o) if o.read => None,
+            Ty::Outside(o) | Ty::OutsideMember(o) => {
+                let exact = o.exact && matches!(on.ty, Ty::Outside(_));
+                let lent = exact || !self.exposed(name, |b| !matches!(b, Base::Std(_)));
+                lent.then(|| Settled::Outside(head(&o.path).to_string()))
+            }
+            Ty::Std(kind, _) => {
+                // An abstract one may be a class of the tree.
+                let concrete = matches!(
+                    *kind,
+                    "str" | "bytes" | "int" | "float" | "bool" | "list" | "set" | "dict"
+                        | "tuple"
+                );
+                let lent = concrete
+                    && !self.exposed(name, |b| match b {
+                        Base::Std(Ty::Std(k, _)) => k == kind,
+                        Base::Std(_) => *kind == "tuple",
+                        _ => true,
+                    });
+                lent.then(|| Settled::Outside("builtins".to_string()))
+            }
+            Ty::Tuple(_) if !self.exposed(name, |_| true) => {
+                Some(Settled::Outside("builtins".to_string()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a class of the tree that declares `name` has a base that
+    /// `counts`: something outside may hand out one of its objects.
+    fn exposed(&mut self, name: &str, counts: impl Fn(&Base) -> bool) -> bool {
+        let world = self.world;
+        let owners = world.declaring.get(name).map_or(&[][..], Vec::as_slice);
+        owners.len() > MAX_OWNERS
+            || owners.iter().any(|c| {
+                let line = self.line(*c);
+                line.iter()
+                    .any(|b| !matches!(b, Base::Class(_)) && counts(b))
+            })
+    }
+
+    /// Whether a class derived from `of` declares `name`.
+    fn declared_below(&mut self, of: Class, name: &str) -> bool {
+        let world = self.world;
+        let owners = world.declaring.get(name).map_or(&[][..], Vec::as_slice);
+        owners.len() > MAX_OWNERS
+            || owners
+                .iter()
+                .any(|c| self.line(*c).iter().any(|b| *b == Base::Class(of)))
+    }
+
+    // ---- names ----
+
+    /// What `name` is in the module `m`; `None` where nothing binds it.
+    fn lookup(&mut self, m: u32, name: &str) -> Option<Val> {
+        let key = (m, name.to_string());
+        if let Some(v) = self.names.get(&key) {
+            return v.clone();
+        }
+        if self.hops.get() >= MAX_HOPS {
+            return Some(UNKNOWN);
+        }
+        // Not through itself.
+        self.names.insert(key.clone(), Some(UNKNOWN));
+        self.hops.set(self.hops.get() + 1);
+        let v = self.look_up(m, name);
+        self.hops.set(self.hops.get() - 1);
+        self.names.insert(key, v.clone());
+        v
+    }
+
+    fn look_up(&mut self, m: u32, name: &str) -> Option<Val> {
+        let world = self.world;
+        let module = &world.modules[m as usize];
+        let Some(values) = module.values else {
+            return Some(UNKNOWN);
+        };
+        if let Some(bound) = module.bound.get(name) {
+            if let [PyBound::Value(v)] = bound.as_slice()
+                && let Some(PyValue::Name(n)) = values.values.get(*v as usize)
+                && n == name
+            {
+                return Some(UNKNOWN);
+            }
+            let all: Vec<Val> = bound
+                .iter()
+                .map(|b| match b {
+                    PyBound::Class(c) => sure(Ty::Type((m, *c))),
+                    PyBound::Function(f) => sure(Ty::Function(m, *f, None)),
+                    PyBound::Import(spec, orig) => self.import(m, spec, orig),
+                    PyBound::Written(t) => Val {
+                        ty: self.written(m, t),
+                        sure: false,
+                    },
+                    PyBound::Value(v) => {
+                        let v = self.value(m, *v);
+                        // A class under another name.
+                        let named = matches!(v.ty, Ty::Type(_) | Ty::OutsideName(_));
+                        Val {
+                            sure: v.sure && named,
+                            ty: v.ty,
+                        }
+                    }
+                })
+                .collect();
+            // Two functions of one name: overloads, or a fallback.
+            return Some(agreed(all));
+        }
+        for spec in &values.stars {
+            if let Some(from) = world.find(m, spec) {
+                if let Some(v) = self.lookup(from, name) {
+                    return Some(v);
+                }
+            } else if !world.is_outside(spec) {
+                return Some(UNKNOWN);
+            }
+        }
+        None
+    }
+
+    /// `from spec import orig`, or `import spec` without it.
+    fn import(&mut self, m: u32, spec: &str, orig: &str) -> Val {
+        if self.world.is_outside(spec) {
+            let path = match orig {
+                "" => spec.to_string(),
+                orig => joined(spec, orig),
+            };
+            return sure(Ty::OutsideName(path.into()));
+        }
+        let from = &self.world.modules[m as usize];
+        // A relative path is kept from the root of the tree.
+        let level = spec.chars().take_while(|c| *c == '.').count();
+        let whole = |s: &str| -> Option<String> {
+            if level == 0 {
+                return Some(s.to_string());
+            }
+            let up = from.dir.len().checked_sub(level - 1)?;
+            let mut p = from.dir[..up].join(".");
+            for part in s[level..].split('.').filter(|p| !p.is_empty()) {
+                if !p.is_empty() {
+                    p.push('.');
+                }
+                p.push_str(part);
+            }
+            Some(p)
+        };
+        if orig.is_empty() {
+            return match whole(spec) {
+                Some(p) => sure(Ty::Module(p.into())),
+                None => UNKNOWN,
+            };
+        }
+        let found = self.world.find(m, spec);
+        if let Some(from) = found
+            && from != m
+            && let Some(v) = self.lookup(from, orig)
+        {
+            return v;
+        }
+        let path = joined(spec, orig);
+        match self.world.find(m, &path).and_then(|_| whole(&path)) {
+            Some(p) => sure(Ty::Module(p.into())),
+            None => UNKNOWN,
+        }
+    }
+
+    /// `path.name` for a module or package of the tree.
+    fn in_module(&mut self, path: &str, name: &str) -> Val {
+        if let Some(m) = self.world.find(self.at, path)
+            && let Some(v) = self.lookup(m, name)
+        {
+            return v;
+        }
+        let below = joined(path, name);
+        // Perhaps a directory with no `__init__`.
+        match self.world.names.contains(name) {
+            true => sure(Ty::Module(below.into())),
+            false => UNKNOWN,
+        }
+    }
+
+    fn builtin(&self, name: &str) -> Option<Ty> {
+        std_types::PY_BUILTINS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, b)| Ty::Builtin(*b))
+            .or_else(|| (name == "dict").then(|| Ty::OutsideName("builtins.dict".into())))
+            .or_else(|| (name == "open").then(|| Ty::OutsideName("io.open".into())))
+    }
+
+    // ---- annotations ----
+
+    fn written(&mut self, m: u32, ty: &PyType) -> Ty {
+        bounded(self.annotated(m, ty, 0))
+    }
+
+    fn annotated(&mut self, m: u32, ty: &PyType, deep: usize) -> Ty {
+        if deep > ARG_DEPTH {
+            return Ty::Unknown;
+        }
+        match ty {
+            PyType::Null => Ty::Null,
+            PyType::Union(of) => self.union(m, of, deep),
+            PyType::Unknown | PyType::List(_) | PyType::Ellipsis => Ty::Unknown,
+            PyType::Named(name, args) => {
+                let first = head(name);
+                let Some(mut v) = self.lookup(m, first) else {
+                    return match name.contains('.') {
+                        true => Ty::Unknown,
+                        false => self.means(m, name, args, deep),
+                    };
+                };
+                for part in name.split('.').skip(1) {
+                    v = self.read(&v, part);
+                }
+                match v.ty {
+                    Ty::Type(c) => Ty::Instance(c),
+                    Ty::OutsideName(path) => self.outside_type(m, &path, args, deep),
+                    _ => Ty::Unknown,
+                }
+            }
+        }
+    }
+
+    fn union(&mut self, m: u32, of: &[PyType], deep: usize) -> Ty {
+        let of: Vec<Val> = of
+            .iter()
+            .map(|t| sure(self.annotated(m, t, deep + 1)))
+            .collect();
+        agreed(of).ty
+    }
+
+    /// A built-in type, or one of `typing`.
+    fn means(&mut self, m: u32, name: &str, args: &[PyType], deep: usize) -> Ty {
+        let Some((_, means)) = std_types::PY_MEANS.iter().find(|(n, _)| *n == name) else {
+            return Ty::Unknown;
+        };
+        let mut arg = |i: usize| match args.get(i) {
+            Some(t) => self.annotated(m, t, deep + 1),
+            None => Ty::Unknown,
+        };
+        match means {
+            PyMeans::One(kind) => of_one(kind, arg(0)),
+            PyMeans::Pair(kind) => of_two(kind, arg(0), arg(1)),
+            PyMeans::Tuple if matches!(args, [_, PyType::Ellipsis] | []) => {
+                of_one("tuple", arg(0))
+            }
+            PyMeans::Tuple => Ty::Tuple((0..args.len()).map(arg).collect()),
+            PyMeans::First => arg(0),
+            PyMeans::Union => self.union(m, args, deep),
+            PyMeans::Type => match arg(0) {
+                Ty::Instance(c) => Ty::Type(c),
+                _ => Ty::Unknown,
+            },
+            PyMeans::Awaited => match args.last() {
+                Some(t) => Ty::Awaited(Arc::new(self.annotated(m, t, deep + 1))),
+                None => Ty::Unknown,
+            },
+            PyMeans::Entered => Ty::Manager(Arc::new(arg(0))),
+            PyMeans::Own => Ty::Own,
+            PyMeans::Plain(kind) => plain_value(kind),
+        }
+    }
+
+    fn outside_type(&mut self, m: u32, path: &str, args: &[PyType], deep: usize) -> Ty {
+        let (module, name) = path.rsplit_once('.').unwrap_or(("", path));
+        if std_types::PY_MEANS_MODULES.contains(&module) {
+            return self.means(m, name, args, deep);
+        }
+        if std_types::PY_ATTRIBUTE_WRAPPERS.contains(&path) {
+            return match args {
+                [t] => self.annotated(m, t, deep + 1),
+                _ => Ty::Unknown,
+            };
+        }
+        let whole = args.iter().all(|t| {
+            let t = self.annotated(m, t, deep + 1);
+            plain(&t)
+        });
+        // A bare module is no type.
+        if !whole || module.is_empty() || holds(path) {
+            return Ty::Unknown;
+        }
+        Ty::Outside(Arc::new(Outside {
+            path: path.into(),
+            exact: false,
+            read: false,
+        }))
+    }
+
+    // ---- classes ----
+
+    /// A class and what it inherits from, in the order its members are
+    /// looked up.
+    fn line(&mut self, of: Class) -> Arc<[Base]> {
+        if let Some(l) = self.lines.get(&of) {
+            return l.clone();
+        }
+        // Not through itself.
+        self.lines.insert(of, [Base::Class(of)].into());
+        let world = self.world;
+        let module = &world.modules[of.0 as usize];
+        let mut out = vec![Base::Class(of)];
+        let bases = module
+            .values
+            .and_then(|v| v.classes.get(of.1 as usize))
+            .map_or(&[][..], |c| &c.bases);
+        for b in bases {
+            if let PyType::Named(name, _) = b
+                && std_types::PY_INERT_BASES.contains(&last(name))
+                && !module.bound.get(head(name)).is_some_and(|b| {
+                    b.iter().any(|b| !matches!(b, PyBound::Import(..)))
+                })
+            {
+                continue;
+            }
+            match self.written(of.0, b) {
+                Ty::Instance(c) => out.extend(self.line(c).iter().cloned()),
+                Ty::Outside(o) => out.push(Base::Outside(o.path.clone())),
+                t @ (Ty::Std(..) | Ty::Tuple(_)) => out.push(Base::Std(t)),
+                _ => out.push(Base::Unknown),
+            }
+            if out.len() > MAX_BASES {
+                out.push(Base::Unknown);
+                break;
+            }
+        }
+        // A base several lead to comes after all of them.
+        let mut seen: Vec<Base> = Vec::new();
+        for b in out.into_iter().rev() {
+            if !matches!(b, Base::Class(_)) || !seen.contains(&b) {
+                seen.push(b);
+            }
+        }
+        seen.reverse();
+        let line: Arc<[Base]> = seen.into();
+        self.lines.insert(of, line.clone());
+        line
+    }
+
+    /// What `of` has under `name`, and whether something before it in line
+    /// may have it too. `own`: read off the object itself, whose class is
+    /// the one that is given.
+    fn member(&mut self, of: Class, name: &str, own: bool) -> (Member, bool) {
+        let world = self.world;
+        let line = self.line(of);
+        let (mut outside, mut open) = (false, false);
+        for b in line.iter() {
+            let (m, c) = match b {
+                Base::Class(c) => *c,
+                Base::Outside(_) => {
+                    outside = true;
+                    continue;
+                }
+                Base::Std(_) => continue,
+                Base::Unknown => {
+                    open = true;
+                    continue;
+                }
+            };
+            let module = &world.modules[m as usize];
+            let Some(class) = module.values.and_then(|v| v.classes.get(c as usize)) else {
+                continue;
+            };
+            let methods = &module.methods[c as usize];
+            let fields: Vec<_> = class.fields.iter().filter(|f| f.name == name).collect();
+            if !fields.is_empty() {
+                let written = fields.iter().find_map(|f| match &f.is {
+                    PyHeld::Written(t) => Some(t),
+                    PyHeld::Value(_) => None,
+                });
+                let v = match written {
+                    Some(t) => sure(self.written(m, t)),
+                    None => {
+                        let all: Vec<Val> = fields
+                            .iter()
+                            .map(|f| match f.is {
+                                PyHeld::Value(PY_NONE) => UNKNOWN,
+                                PyHeld::Value(v) => {
+                                    let v = self.value(m, v);
+                                    match f.in_body && matches!(v.ty, Ty::Outside(_)) {
+                                        true => UNKNOWN,
+                                        false => v,
+                                    }
+                                }
+                                PyHeld::Written(_) => UNKNOWN,
+                            })
+                            .collect();
+                        let v = agreed(all);
+                        Val {
+                            sure: v.sure && own && !world.assigned.contains(name),
+                            ty: v.ty,
+                        }
+                    }
+                };
+                // What `__get__` gives is not read.
+                if let Ty::Instance(d) = v.ty
+                    && let (Member::Functions(..), _) = self.member(d, "__get__", false)
+                {
+                    return (Member::Field(UNKNOWN), true);
+                }
+                return (Member::Field(v), outside || open);
+            }
+            if let Some(found) = methods.get(name) {
+                return (Member::Functions((m, c), found.clone()), outside || open);
+            }
+            open |= methods.contains_key("__getattr__")
+                || methods.contains_key("__getattribute__");
+        }
+        (Member::None { outside, open }, outside || open)
+    }
+
+    /// What a function returns, called on `on`.
+    fn returned(&mut self, m: u32, f: u32, on: Option<Class>) -> Val {
+        let Some(d) = self.world.function(m, f) else {
+            return UNKNOWN;
+        };
+        let mut entered = false;
+        for name in &d.decorators {
+            match name.as_str() {
+                "contextmanager" | "asynccontextmanager" => entered = true,
+                n if std_types::PY_PLAIN_DECORATORS.contains(&n) => {}
+                _ => return UNKNOWN,
+            }
+        }
+        let ty = match d.returns_self {
+            true => Ty::Own,
+            false => self.written(m, &d.returns),
+        };
+        let ty = match on {
+            Some(c) => owned(ty, c),
+            None => ty,
+        };
+        sure(match (entered, d.is_async) {
+            (true, _) => match ty {
+                Ty::Std("iterator", args) => match args.first() {
+                    Some(t) => Ty::Manager(Arc::new(t.clone())),
+                    None => Ty::Unknown,
+                },
+                _ => Ty::Unknown,
+            },
+            (_, true) => Ty::Awaited(Arc::new(ty)),
+            _ => ty,
+        })
+    }
+
+    /// What several functions of one name return.
+    fn returned_by(&mut self, m: u32, found: &[u32], on: Option<Class>) -> Val {
+        let all: Vec<Val> = found.iter().map(|f| self.returned(m, *f, on)).collect();
+        let known = all.iter().all(|v| v.ty != Ty::Unknown);
+        match known {
+            true => agreed(all),
+            false => UNKNOWN,
+        }
+    }
+
+    /// What a method of the tree's own classes returns
+    /// (`__enter__`, `__iter__`, `__getitem__`).
+    fn special(&mut self, on: &Val, class: Class, name: &str) -> Val {
+        match self.member(class, name, false) {
+            (Member::Functions((m, _), found), doubt) => {
+                let v = self.returned_by(m, &found, Some(class));
+                Val {
+                    sure: v.sure && on.sure && !doubt,
+                    ty: v.ty,
+                }
+            }
+            _ => UNKNOWN,
+        }
+    }
+
+    // ---- values ----
+
+    fn value(&mut self, m: u32, v: u32) -> Val {
+        if v == PY_NONE {
+            return UNKNOWN;
+        }
+        if let Some(t) = self.memo.get(&(m, v)) {
+            return t.clone();
+        }
+        let world = self.world;
+        let Some(value) = world.modules[m as usize]
+            .values
+            .and_then(|p| p.values.get(v as usize))
+        else {
+            return UNKNOWN;
+        };
+        // Not through itself, by way of another module's.
+        self.memo.insert((m, v), UNKNOWN);
+        let mut out = self.evaluate(m, value);
+        out.ty = bounded(out.ty);
+        self.memo.insert((m, v), out.clone());
+        out
+    }
+
+    fn evaluate(&mut self, m: u32, value: &PyValue) -> Val {
+        match value {
+            PyValue::Null => sure(Ty::Null),
+            PyValue::Of(t) => sure(self.written(m, t)),
+            PyValue::Literal(name) => {
+                sure(match std_types::PY_MEANS.iter().find(|(n, _)| n == name) {
+                    Some((_, PyMeans::Plain(kind))) => plain_value(kind),
+                    _ => Ty::Unknown,
+                })
+            }
+            PyValue::Name(name) => match self.lookup(m, name) {
+                Some(v) => v,
+                None => self.builtin(name).map_or(UNKNOWN, sure),
+            },
+            PyValue::Import(spec, orig) => self.import(m, spec, orig),
+            PyValue::This(c) => sure(Ty::Instance((m, *c))),
+            PyValue::Class(c) => sure(Ty::Type((m, *c))),
+            PyValue::Super(_) => UNKNOWN,
+            PyValue::Member(on, name) => {
+                let on = self.value(m, *on);
+                self.read(&on, name)
+            }
+            PyValue::Call(callee, given) => {
+                let callee = self.value(m, *callee);
+                if callee.ty == Ty::Unknown {
+                    return UNKNOWN;
+                }
+                let given: Vec<Val> = given.iter().map(|a| self.value(m, *a)).collect();
+                let v = self.called(&callee, &given);
+                Val {
+                    sure: v.sure && callee.sure,
+                    ty: v.ty,
+                }
+            }
+            PyValue::Index(on, i) => {
+                let on = self.value(m, *on);
+                self.indexed(&on, *i)
+            }
+            PyValue::Slice(on) => {
+                let on = self.value(m, *on);
+                match on.ty {
+                    Ty::Std(..) => on,
+                    Ty::Tuple(_) => UNKNOWN,
+                    _ => UNKNOWN,
+                }
+            }
+            PyValue::Element(on) => {
+                let on = self.value(m, *on);
+                self.element(&on, "__iter__")
+            }
+            PyValue::AsyncElement(on) => {
+                let mut on = self.value(m, *on);
+                // An async generator, by what its body yields.
+                if let Ty::Awaited(t) = &on.ty {
+                    on.ty = (**t).clone();
+                }
+                self.element(&on, "__aiter__")
+            }
+            PyValue::Await(on) => {
+                let on = self.value(m, *on);
+                let ty = match &on.ty {
+                    Ty::Awaited(t) => (**t).clone(),
+                    Ty::Outside(o) => from(o),
+                    _ => Ty::Unknown,
+                };
+                Val { ty, sure: on.sure }
+            }
+            PyValue::Entered(on) => {
+                let on = self.value(m, *on);
+                self.entered(&on, "__enter__")
+            }
+            PyValue::AsyncEntered(on) => {
+                let on = self.value(m, *on);
+                match self.entered(&on, "__aenter__") {
+                    Val {
+                        ty: Ty::Awaited(t),
+                        sure,
+                    } => Val {
+                        ty: (*t).clone(),
+                        sure,
+                    },
+                    v => v,
+                }
+            }
+            PyValue::Part(on, i) => {
+                let on = self.value(m, *on);
+                match &on.ty {
+                    Ty::Tuple(parts) => Val {
+                        ty: parts.get(*i as usize).cloned().unwrap_or(Ty::Unknown),
+                        sure: on.sure,
+                    },
+                    _ => self.element(&on, "__iter__"),
+                }
+            }
+            PyValue::Either(of) => {
+                let of: Vec<Val> = of.iter().map(|v| self.value(m, *v)).collect();
+                match of.iter().any(|v| v.ty == Ty::Unknown) {
+                    true => UNKNOWN,
+                    false => agreed(of),
+                }
+            }
+            PyValue::Tuple(parts) => {
+                let parts: Vec<Val> = parts.iter().map(|v| self.value(m, *v)).collect();
+                Val {
+                    sure: parts.iter().all(|p| p.sure),
+                    ty: Ty::Tuple(parts.into_iter().map(|p| p.ty).collect()),
+                }
+            }
+            // More may be added to it.
+            PyValue::Many(kind, of) => {
+                let of = self.value(m, *of);
+                let kind = match kind.as_str() {
+                    "list" => "list",
+                    "set" => "set",
+                    "tuple" => "tuple",
+                    _ => "iterator",
+                };
+                Val {
+                    ty: of_one(kind, of.ty),
+                    sure: of.sure && kind == "tuple",
+                }
+            }
+            PyValue::Dict(key, of) => {
+                let (key, of) = (self.value(m, *key), self.value(m, *of));
+                Val {
+                    ty: of_two("dict", key.ty, of.ty),
+                    sure: false,
+                }
+            }
+        }
+    }
+
+    /// `on.name`
+    fn read(&mut self, on: &Val, name: &str) -> Val {
+        match &on.ty {
+            Ty::Instance(c) => {
+                let (member, doubt) = self.member(*c, name, on.sure);
+                match member {
+                    Member::Field(v) => Val {
+                        ty: owned(v.ty, *c),
+                        sure: v.sure && on.sure && !doubt,
+                    },
+                    Member::Functions((m, _), found) => {
+                        let read = found.iter().any(|f| {
+                            self.world.function(m, *f).is_some_and(|f| {
+                                f.decorators
+                                    .iter()
+                                    .any(|d| d.ends_with("property"))
+                            })
+                        });
+                        let v = match (read, found.as_slice()) {
+                            // The first is the getter.
+                            (true, [f, ..]) => self.returned(m, *f, Some(*c)),
+                            (_, [f]) => sure(Ty::Function(m, *f, Some(*c))),
+                            // Overloads.
+                            (_, [f, rest @ ..]) => {
+                                let one = self.returned_by(m, &found, Some(*c));
+                                match one.ty == Ty::Unknown || rest.is_empty() {
+                                    true => UNKNOWN,
+                                    false => sure(Ty::Function(m, *f, Some(*c))),
+                                }
+                            }
+                            _ => UNKNOWN,
+                        };
+                        Val {
+                            sure: v.sure && on.sure && !doubt,
+                            ty: v.ty,
+                        }
+                    }
+                    Member::None { .. } => UNKNOWN,
+                }
+            }
+            Ty::Type(c) => {
+                let world = self.world;
+                let module = &world.modules[c.0 as usize];
+                // A class written in it.
+                let nested = module.values.and_then(|v| {
+                    v.classes.iter().position(|n| {
+                        n.outer == Some(c.1) && !n.local && last(&n.path) == name
+                    })
+                });
+                if let Some(n) = nested {
+                    return sure(Ty::Type((c.0, n as u32)));
+                }
+                match self.member(*c, name, false) {
+                    (Member::Functions((m, _), found), doubt) => match found.as_slice() {
+                        [f] if self.world.function(m, *f).is_some_and(|f| {
+                            f.decorators
+                                .iter()
+                                .any(|d| d == "classmethod" || d == "staticmethod")
+                        }) =>
+                        {
+                            Val {
+                                ty: Ty::Function(m, *f, Some(*c)),
+                                sure: on.sure && !doubt,
+                            }
+                        }
+                        _ => UNKNOWN,
+                    },
+                    _ => UNKNOWN,
+                }
+            }
+            Ty::Module(path) => self.in_module(path, name),
+            Ty::OutsideName(path) => {
+                sure(Ty::OutsideName(joined(path, name).into()))
+            }
+            Ty::Outside(o) if !self.world.assigned.contains(name) => Val {
+                ty: Ty::OutsideMember(o.clone()),
+                sure: on.sure,
+            },
+            Ty::Std(..) => Val {
+                ty: Ty::StdMember(Arc::new(on.ty.clone()), name.into()),
+                sure: on.sure,
+            },
+            _ => UNKNOWN,
+        }
+    }
+
+    fn called(&mut self, callee: &Val, given: &[Val]) -> Val {
+        let nothing_ours = given.iter().all(|g| plain(&g.ty));
+        match &callee.ty {
+            Ty::Type(c) => match self.member(*c, "__new__", false) {
+                (Member::None { .. }, _) => sure(Ty::Instance(*c)),
+                _ => UNKNOWN,
+            },
+            Ty::Function(m, f, on) => {
+                let name = self.world.function(*m, *f).map(|f| f.name.as_str());
+                match (on, name) {
+                    (Some(c), Some(name)) => match self.member(*c, name, false) {
+                        (Member::Functions((m, _), found), _) => {
+                            self.returned_by(m, &found, Some(*c))
+                        }
+                        _ => UNKNOWN,
+                    },
+                    _ => self.returned(*m, *f, None),
+                }
+            }
+            Ty::OutsideName(path) => {
+                if std_types::PY_COPIES.contains(&&**path) {
+                    return given.first().cloned().unwrap_or(UNKNOWN);
+                }
+                if &**path == "builtins.dict" {
+                    return sure(match given {
+                        [Val { ty: t @ Ty::Std("dict", _), .. }] => t.clone(),
+                        _ => of_two("dict", Ty::Unknown, Ty::Unknown),
+                    });
+                }
+                if holds(path) {
+                    return UNKNOWN;
+                }
+                let name = last(path);
+                let class = name.starts_with(|c: char| c.is_ascii_uppercase())
+                    && !cgg_core::stdlib::PROXY_CONSTRUCTORS.contains(&name);
+                if !class && !nothing_ours {
+                    return UNKNOWN;
+                }
+                sure(Ty::Outside(Arc::new(Outside {
+                    path: path.clone(),
+                    exact: class,
+                    // What is built around the program's own objects may
+                    // give them back.
+                    read: !nothing_ours,
+                })))
+            }
+            Ty::OutsideMember(o) if nothing_ours && !o.read => sure(from(o)),
+            Ty::StdMember(on, name) => sure(std_call(on, name, given)),
+            Ty::Builtin(b) => self.built(*b, given),
+            _ => UNKNOWN,
+        }
+    }
+
+    fn built(&mut self, b: PyBuiltin, given: &[Val]) -> Val {
+        let first = given.first().cloned().unwrap_or(UNKNOWN);
+        let each = |ev: &mut Self, v: &Val| ev.element(v, "__iter__").ty;
+        let ty = match b {
+            PyBuiltin::Plain(kind) => return sure(plain_value(kind)),
+            PyBuiltin::Of(kind) => of_one(kind, each(self, &first)),
+            PyBuiltin::Enumerate => {
+                let pair = [plain_value("int"), each(self, &first)];
+                of_one("iterator", Ty::Tuple(pair.into()))
+            }
+            PyBuiltin::Zip => {
+                let parts: Vec<Ty> = given.iter().map(|g| each(self, g)).collect();
+                of_one("iterator", Ty::Tuple(parts.into()))
+            }
+            PyBuiltin::Filter => match given.get(1) {
+                Some(of) => {
+                    let ty = of_one("iterator", each(self, of));
+                    return Val { ty, sure: of.sure };
+                }
+                None => Ty::Unknown,
+            },
+            PyBuiltin::Next => {
+                let one = each(self, &first);
+                match given.get(1).map(|d| &d.ty) {
+                    None | Some(Ty::Null) => one,
+                    Some(d) if *d == one => one,
+                    _ => Ty::Unknown,
+                }
+            }
+            PyBuiltin::Best => match given {
+                [one] => each(self, one),
+                // A key or a default.
+                [one, _] if matches!(one.ty, Ty::Std(..)) => match each(self, one) {
+                    t @ Ty::Instance(_) => t,
+                    _ => Ty::Unknown,
+                },
+                _ => match given.iter().any(|g| g.ty == Ty::Unknown) {
+                    true => Ty::Unknown,
+                    false => return agreed(given.to_vec()),
+                },
+            },
+        };
+        Val {
+            ty,
+            sure: first.sure,
+        }
+    }
+
+    /// What `for` over a value gives.
+    fn element(&mut self, on: &Val, iter: &str) -> Val {
+        let ty = match &on.ty {
+            Ty::Std("str", _) => plain_value("str"),
+            Ty::Std(_, args) => args.first().cloned().unwrap_or(Ty::Unknown),
+            Ty::Tuple(parts) => {
+                return Val {
+                    ty: agreed(parts.iter().cloned().map(sure)).ty,
+                    sure: on.sure,
+                };
+            }
+            Ty::Outside(o) => from(o),
+            Ty::Instance(c) => {
+                let v = self.special(on, *c, iter);
+                if let Ty::Std(_, args) = &v.ty {
+                    return Val {
+                        ty: args.first().cloned().unwrap_or(Ty::Unknown),
+                        sure: v.sure,
+                    };
+                }
+                self.of_base(*c, |t| match t {
+                    Ty::Std(_, args) => args.first().cloned(),
+                    _ => None,
+                })
+            }
+            _ => Ty::Unknown,
+        };
+        Val { ty, sure: on.sure }
+    }
+
+    /// What the built-in collection a class derives from gives.
+    fn of_base(&mut self, c: Class, gives: impl Fn(&Ty) -> Option<Ty>) -> Ty {
+        let line = self.line(c);
+        let mut of = line.iter().filter_map(|b| match b {
+            Base::Std(t) => gives(t),
+            _ => None,
+        });
+        of.next().unwrap_or(Ty::Unknown)
+    }
+
+    fn indexed(&mut self, on: &Val, i: Option<i32>) -> Val {
+        let of = |t: &Ty| match t {
+            Ty::Std("str", _) => Some(plain_value("str")),
+            Ty::Std("dict" | "mapping", args) => args.get(1).cloned(),
+            Ty::Std("iterator", _) => None,
+            Ty::Std(_, args) => args.first().cloned(),
+            Ty::Tuple(parts) => {
+                let i = i?;
+                let i = match i < 0 {
+                    true => parts.len().checked_sub(i.unsigned_abs() as usize)?,
+                    false => i as usize,
+                };
+                parts.get(i).cloned()
+            }
+            _ => None,
+        };
+        let ty = match &on.ty {
+            Ty::Outside(o) => from(o),
+            Ty::Instance(c) => {
+                let v = self.special(on, *c, "__getitem__");
+                if v.ty != Ty::Unknown {
+                    return v;
+                }
+                self.of_base(*c, of)
+            }
+            t => of(t).unwrap_or(Ty::Unknown),
+        };
+        Val { ty, sure: on.sure }
+    }
+
+    fn entered(&mut self, on: &Val, enter: &str) -> Val {
+        let ty = match &on.ty {
+            Ty::Manager(t) => (**t).clone(),
+            Ty::Outside(o) => from(o),
+            Ty::Instance(c) => return self.special(on, *c, enter),
+            _ => Ty::Unknown,
+        };
+        Val { ty, sure: on.sure }
+    }
+}
+
+/// `Self` made the class it is read on.
+fn owned(ty: Ty, class: Class) -> Ty {
+    let all = |args: &Args| -> Args { args.iter().map(|t| owned(t.clone(), class)).collect() };
+    match ty {
+        Ty::Own => Ty::Instance(class),
+        Ty::Std(kind, args) => Ty::Std(kind, all(&args)),
+        Ty::Tuple(args) => Ty::Tuple(all(&args)),
+        Ty::Awaited(t) => Ty::Awaited(Arc::new(owned((*t).clone(), class))),
+        Ty::Manager(t) => Ty::Manager(Arc::new(owned((*t).clone(), class))),
+        t => t,
+    }
+}
+
+/// What a value from outside gives of itself.
+fn from(o: &Arc<Outside>) -> Ty {
+    match o.read {
+        true => Ty::Unknown,
+        false => Ty::Outside(Arc::new(Outside {
+            path: o.path.clone(),
+            exact: false,
+            read: false,
+        })),
+    }
+}
+
+/// Whether what a module gives may be the program's own.
+fn holds(path: &str) -> bool {
+    std_types::PY_HOLDER_MODULES.contains(&head(path))
+        || cgg_core::stdlib::is_py_open_type_module(path)
+}
+
+/// What a method of a built-in type gives.
+fn std_call(on: &Ty, name: &str, given: &[Val]) -> Ty {
+    let Ty::Std(kind, args) = on else {
+        return Ty::Unknown;
+    };
+    let arg = |i: usize| args.get(i).cloned().unwrap_or(Ty::Unknown);
+    if args.is_empty() {
+        return match name {
+            "split" | "rsplit" | "splitlines" => of_one("list", plain_value(kind)),
+            "encode" => plain_value("bytes"),
+            "decode" => plain_value("str"),
+            "partition" | "rpartition" => of_one("tuple", plain_value(kind)),
+            "count" | "find" | "rfind" | "index" | "rindex" => plain_value("int"),
+            _ if name.starts_with("is") || name.ends_with("swith") => {
+                plain_value("bool")
+            }
+            _ if matches!(*kind, "str" | "bytes") => plain_value(kind),
+            _ => Ty::Unknown,
+        };
+    }
+    let found = std_types::PY_METHODS
+        .iter()
+        .find(|(kinds, n, _)| *n == name && kinds.contains(kind));
+    let Some((.., gives)) = found else {
+        return Ty::Unknown;
+    };
+    let value = || arg(args.len() - 1);
+    match gives {
+        PyGives::Element => value(),
+        PyGives::ElementOr => match given.get(1).map(|d| &d.ty) {
+            None | Some(Ty::Null) => value(),
+            Some(d) if *d == value() => value(),
+            _ => Ty::Unknown,
+        },
+        PyGives::Same => on.clone(),
+        PyGives::Keys => of_one("iterator", arg(0)),
+        PyGives::Values => of_one("iterator", value()),
+        PyGives::Items => of_one("iterator", Ty::Tuple([arg(0), value()].into())),
+        PyGives::Item => bounded(Ty::Tuple([arg(0), value()].into())),
+    }
+}
