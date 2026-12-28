@@ -2996,7 +2996,8 @@ know](#adding-a-framework-cgg-does-not-know).
   and (opt-in via `--dynamic-dispatch`) dispatch to known implementors and
   overrides: Rust traits, C++ virtuals, class inheritance in Python, Java, C#,
   Kotlin, Scala, Groovy, TS, JS, Swift, Dart, PHP, Ruby, Solidity, Apex and
-  QL, SystemVerilog classes (a virtual method to its overrides),
+  QL (also between Java, Kotlin, Scala and Groovy, where the override is
+  marked), SystemVerilog classes (a virtual method to its overrides),
   Objective-C superclasses, protocols and categories, Go interfaces
   (satisfied structurally) and Clojure protocols and multimethods; does not
   handle generics or fully dynamic typing in general. What it does read:
