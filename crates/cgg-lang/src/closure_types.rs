@@ -11,8 +11,8 @@
 //! Shapes are grammar node kinds, per language:
 //! * Dart `function_expression` — `(Foo x) => …`, `(Foo x) { … }`
 //! * C# `lambda_expression` — `(Foo x) => …`, `(Foo? x) => { … }`
-//! * Scala `lambda_expression` — `(x: Foo) => …`; `case_clause` —
-//!   and the other patterns: [`crate::scala_patterns`], which the walker calls
+//! * Scala `lambda_expression` — `(x: Foo) => …`; its patterns are read by
+//!   [`crate::scala_patterns`], which the walker calls
 
 use cgg_core::{FileFacts, ScopedType};
 use tree_sitter::Node;
@@ -305,7 +305,7 @@ mod tests {
         let names: Vec<(&str, &str)> =
             v.iter().map(|(n, t, _)| (n.as_str(), t.as_str())).collect();
         // Near misses: an untyped parameter and a primitive one.
-        assert_eq!(names, vec![("x", "Foo")]);
+        assert_eq!(names, vec![("x", "Foo"), ("y", "Bar")]);
         assert!(v[0].2.starts_with("(Foo x)") && v[0].2.ends_with('}'));
     }
 
