@@ -713,9 +713,11 @@ impl<'a> Pass<'a> {
                         self.walk_tokens(t);
                     }
                 }
-                PLAIN_MACROS
-                    .contains(&self.field_text(n, "macro"))
-                    .then_some(BUILTIN)
+                let name = self.field_text(n, "macro");
+                if name == "vec" {
+                    return self.of_vec(n);
+                }
+                PLAIN_MACROS.contains(&name).then_some(BUILTIN)
             }
             K::Impl => {
                 let owner = self.owner_of(n);
@@ -886,6 +888,24 @@ impl<'a> Pass<'a> {
                 Some(self.origin(Made::Declared(RustDeclared::Function(full))))
             }
         }
+    }
+
+    /// `vec![a, b]` of plain names: they are of one type.
+    fn of_vec(&self, call: Node) -> Option<Origin> {
+        let tokens = named(call).into_iter().find(|t| t.kind() == "token_tree")?;
+        let inner = self.text(tokens);
+        let mut names = inner
+            .get(1..inner.len().checked_sub(1)?)?
+            .split(',')
+            .map(|n| n.trim().trim_start_matches('&'))
+            .filter(|n| !n.is_empty());
+        let of = |name: &str| {
+            let plain = name.chars().all(|c| c.is_alphanumeric() || c == '_');
+            let made = self.lookup(name).filter(|_| plain)?;
+            self.own(made).is_none().then_some(made)
+        };
+        let first = of(names.next()?)?;
+        names.all(|n| of(n).is_some()).then_some(first)
     }
 
     /// `matches!(n.kind(), "a" | "b")`: a macro's arguments are tokens, in
