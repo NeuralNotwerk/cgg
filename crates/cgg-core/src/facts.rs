@@ -3617,6 +3617,11 @@ pub struct JsFacts {
     /// parameter or `/* global f */` comment. Empty in a file that may bind
     /// names cgg does not see (`with`, a syntax error).
     pub unbound: Vec<String>,
+    /// The sites of the bare calls of names it binds in other functions than
+    /// those around the call, in order. Empty where [`Self::unbound`] is.
+    pub unbound_sites: Vec<u32>,
+    /// The classes it declares in a function, by first and last byte.
+    pub inner_classes: Vec<(u32, u32)>,
     /// The file is no module: what it declares at top level is global.
     pub script: bool,
     /// Global names the file sets or declares: `window.f = …`, `f = …` to a

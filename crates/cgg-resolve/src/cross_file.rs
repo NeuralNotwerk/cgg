@@ -5283,9 +5283,10 @@ pub fn resolve(
                         && !r.dot_call
                     {
                         cids.retain(|c| {
-                            graph.callables.get(c).is_none_or(|n| {
-                                modix.js_bare_reaches(facts.file, &r.name, n.file)
-                            })
+                            graph
+                                .callables
+                                .get(c)
+                                .is_none_or(|n| modix.js_bare_reaches(facts.file, r, n))
                         });
                     }
                     (!cids.is_empty()).then_some(cids)
