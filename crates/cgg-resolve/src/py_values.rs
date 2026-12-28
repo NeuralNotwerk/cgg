@@ -134,9 +134,10 @@ fn depth(ty: &Ty) -> usize {
 }
 
 fn bounded(ty: Ty) -> Ty {
-    match depth(&ty) > ARG_DEPTH {
-        true => Ty::Unknown,
-        false => ty,
+    match ty {
+        ty if depth(&ty) <= ARG_DEPTH => ty,
+        Ty::Instance(c, _) => Ty::Instance(c, None),
+        _ => Ty::Unknown,
     }
 }
 
@@ -173,11 +174,12 @@ fn agreed(of: impl IntoIterator<Item = Val>) -> Val {
             if out.contains(ty) {
                 continue;
             }
-            // One class, of what is not known where they differ.
-            if let Ty::Instance(c, _) = ty
-                && let Some(o) = out
-                    .iter_mut()
-                    .find(|o| matches!(o, Ty::Instance(o, _) if o == c))
+            // One class, of what is not known in one of them.
+            if let Ty::Instance(c, args) = ty
+                && let Some(o) = out.iter_mut().find(|o| {
+                    matches!(o, Ty::Instance(o, of)
+                        if o == c && (of.is_none() || args.is_none()))
+                })
             {
                 *o = Ty::Instance(*c, None);
                 continue;
@@ -763,7 +765,15 @@ impl<'w, 'a> Eval<'w, 'a> {
                     }
                     let any = any.clone();
                     let exact = self.constructed(self.at, written, 0);
-                    let any = self.any_of(&any, key.1, exact, fanout_cap);
+                    let any =
+                        self.any_of(&any, key.1, exact, fanout_cap)
+                            .map(|s| match s {
+                                Settled::To(mut call) => {
+                                    call.doubtful |= !v.sure;
+                                    Settled::To(call)
+                                }
+                                s => s,
+                            });
                     out.extend(any.map(|s| (*ri, s)));
                     continue;
                 }
@@ -812,13 +822,17 @@ impl<'w, 'a> Eval<'w, 'a> {
     ) -> Option<Settled> {
         let mut all: Option<NsCall> = None;
         let mut outside = None;
+        // One inherited by all of them is what runs.
+        let mut shared = true;
         for ty in of {
             if matches!(ty, Ty::OutsideName(_)) {
+                shared = false;
                 continue;
             }
             let mut call = match self.settled(&sure(ty.clone()), name)? {
                 Settled::To(call) => call,
                 Settled::Outside(p) => {
+                    shared = false;
                     outside.get_or_insert(p);
                     continue;
                 }
@@ -829,10 +843,14 @@ impl<'w, 'a> Eval<'w, 'a> {
             {
                 match self.implementations(*c, name, cap) {
                     Others::None => {}
-                    Others::These(defs) => call.defs = defs,
+                    Others::These(defs) => {
+                        call.defs = defs;
+                        call.doubtful = true;
+                    }
                     Others::TooMany => return None,
                 }
             }
+            shared &= !call.doubtful && !call.defs.is_empty();
             match &mut all {
                 None => all = Some(call),
                 Some(a) if a.defs.is_empty() => *a = call,
@@ -844,7 +862,7 @@ impl<'w, 'a> Eval<'w, 'a> {
         };
         let mut seen = HashSet::new();
         all.defs.retain(|d| seen.insert(*d));
-        all.doubtful = true;
+        all.doubtful = !shared || all.defs.len() > 1;
         (all.defs.len() <= cap.max(MAX_ANY)).then_some(Settled::To(all))
     }
 
@@ -1163,8 +1181,7 @@ impl<'w, 'a> Eval<'w, 'a> {
             // A type declared for a name holds for all it is given.
             let declared = bound.iter().find(|b| matches!(b, PyBound::Written(_)));
             let bound = declared.map_or(bound.as_slice(), std::slice::from_ref);
-            // Some file may give it another value: `module.name = …`.
-            let given = world.assigned.contains(name);
+            // Some file gives it another value: `module.name = …`.
             if declared.is_none()
                 && world.patched.contains(name)
                 && bound.iter().any(|b| matches!(b, PyBound::Value(_)))
@@ -1177,10 +1194,7 @@ impl<'w, 'a> Eval<'w, 'a> {
                     PyBound::Class(c) => sure(Ty::Type((m, *c))),
                     PyBound::Function(f) => sure(Ty::Function(m, *f, None)),
                     PyBound::Import(spec, orig) => self.import(m, spec, orig),
-                    PyBound::Written(t) => Val {
-                        ty: self.written(m, t),
-                        sure: !given,
-                    },
+                    PyBound::Written(t) => sure(self.written(m, t)),
                     PyBound::Value(v) => {
                         let display = values.values.get(*v as usize);
                         let mut v = self.value(m, *v);
@@ -1191,12 +1205,7 @@ impl<'w, 'a> Eval<'w, 'a> {
                         {
                             v.ty = Ty::Std(kind, Default::default());
                         }
-                        // A class under another name.
-                        let named = matches!(v.ty, Ty::Type(_) | Ty::OutsideName(_));
-                        Val {
-                            sure: v.sure && (named || !given),
-                            ty: v.ty,
-                        }
+                        v
                     }
                 })
                 .collect();

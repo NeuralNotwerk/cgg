@@ -26,6 +26,9 @@ const MAX_DEPTH: u32 = 64;
 const MAX_NARROWED: usize = 200;
 /// Bindings of one name that are read together.
 const MAX_BINDINGS: usize = 16;
+/// Values one receiver leads to that are read again, having come upon
+/// themselves on the way.
+const MAX_AGAIN: usize = 200;
 /// Checks of one name looked at from one read of it.
 const MAX_CHECKS: usize = 16;
 
@@ -77,8 +80,8 @@ struct Scope<'t> {
     kind: ScopeKind,
     block: u32,
     bound: HashMap<&'t str, Vec<Binding<'t>>>,
-    /// What an `isinstance` or a `match` may have told more of.
-    narrowed: HashSet<&'t str>,
+    /// What an `isinstance` or a `match` may have told more of, and where.
+    narrowed: HashMap<&'t str, Vec<u32>>,
     /// Names of a `global` statement.
     global: HashSet<&'t str>,
     /// The type parameters of a class: `class Box[T]`.
@@ -219,7 +222,7 @@ impl<'t> Walker<'t> {
             kind,
             block,
             bound: HashMap::new(),
-            narrowed: HashSet::new(),
+            narrowed: HashMap::new(),
             global: HashSet::new(),
             params: Vec::new(),
             returns: None,
@@ -313,13 +316,15 @@ impl<'t> Walker<'t> {
         let mut found = Vec::new();
         self.tells(test, is, &mut found);
         for (of, tells, is) in found {
-            self.checks_of(of, tells, is, scope, start, end);
+            let at = of.start_byte();
+            self.checks_of((of, at), tells, is, scope, start, end);
         }
     }
 
+    /// `of`: what is tested, and when.
     fn checks_of(
         &mut self,
-        of: Node<'t>,
+        (of, at): (Node<'t>, usize),
         tells: Tells<'t>,
         is: bool,
         scope: u32,
@@ -327,7 +332,7 @@ impl<'t> Walker<'t> {
         end: usize,
     ) {
         let check = Check {
-            at: of.start_byte() as u32,
+            at: at as u32,
             tells,
             is,
             scope,
@@ -378,6 +383,15 @@ impl<'t> Walker<'t> {
                             self.holds(test, false, scope, end, around.end_byte());
                         }
                     }
+                    // Tested once more, after what its body did.
+                    _ if !self.text(body).contains("break") => {
+                        let mut found = Vec::new();
+                        self.tells(test, false, &mut found);
+                        for (of, tells, is) in found {
+                            let last = around.map_or(end, |p| p.end_byte());
+                            self.checks_of((of, end), tells, is, scope, end, last);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -426,6 +440,7 @@ impl<'t> Walker<'t> {
                         continue;
                     };
                     let tells = Tells::Fits(p);
+                    let of = (of, of.start_byte());
                     self.checks_of(of, tells, true, scope, p.end_byte(), case.end_byte());
                     if case.child_by_field_name("guard").is_none() && takes_all(p) {
                         let end = n.end_byte();
@@ -760,8 +775,9 @@ impl<'t> Walker<'t> {
                     && let Some(subject) = n.child_by_field_name("subject")
                 {
                     let holder = self.holder(scope);
-                    let subject = self.text(subject);
-                    self.scopes[holder as usize].narrowed.insert(subject);
+                    let (at, subject) = (subject.start_byte(), self.text(subject));
+                    let narrowed = &mut self.scopes[holder as usize].narrowed;
+                    narrowed.entry(subject).or_default().push(at as u32);
                 }
                 self.children(n, scope, block);
             }
@@ -918,8 +934,9 @@ impl<'t> Walker<'t> {
                             .and_then(|a| a.named_child(0))
                     {
                         let holder = self.holder(scope);
-                        let of = self.text(of);
-                        self.scopes[holder as usize].narrowed.insert(of);
+                        let (at, of) = (of.start_byte(), self.text(of));
+                        let narrowed = &mut self.scopes[holder as usize].narrowed;
+                        narrowed.entry(of).or_default().push(at as u32);
                     }
                 }
                 self.children(n, scope, block);
@@ -1459,7 +1476,7 @@ impl<'t> Walker<'t> {
                     .filter(|_| function);
                 if let Some(b) = declared {
                     let mut b = b.clone();
-                    if s.narrowed.contains(name) {
+                    if s.narrowed.contains_key(name) {
                         let writes = bindings.iter().map(|b| b.at).collect();
                         self.writes.insert((i as u32, name), writes);
                     }
@@ -1475,6 +1492,8 @@ impl<'t> Walker<'t> {
             memo: HashMap::new(),
             open: HashSet::new(),
             depth: 0,
+            cut: 0,
+            again: 0,
         };
         for (of, returns) in std::mem::take(&mut self.returns) {
             // `return cls()`, or a local that holds one.
@@ -1677,7 +1696,7 @@ impl<'t> Walker<'t> {
                     .filter(|b| self.holder(b.scope) == scope)
                     .cloned()
                     .collect();
-                if let Some(b) = self.reaching(&own, at.block, pos) {
+                if let Some(b) = self.reaching(&own, at.block, pos, true) {
                     let b = b.clone();
                     return self.bound_to(r, &b);
                 }
@@ -1687,7 +1706,7 @@ impl<'t> Walker<'t> {
                 if !self.is_tested(name, at.scope) || !self.is_held(name) {
                     return self.put(of);
                 }
-                return self.tested(r, name, 0, at, pos, |w, _| w.put(of));
+                return self.tested(r, name, 0, at, pos, false, |w, _| w.put(of));
             }
             let skip = matches!(s.kind, ScopeKind::Class(_)) && scope != at.scope;
             if skip || !s.bound.contains_key(name) {
@@ -1700,7 +1719,12 @@ impl<'t> Walker<'t> {
                     let v = self.held(r, name, scope, inline, at, pos);
                     return self.off(v, |v| PyValue::Except(v, Vec::new()));
                 }
-                return self.tested(r, name, scope, at, pos, |w, r| {
+                // Given its value after the last test.
+                let bindings = &self.scopes[scope as usize].bound[name];
+                let fresh = self
+                    .reaching(bindings, at.block, pos, true)
+                    .is_some_and(|b| !self.is_tested_since(name, at.scope, b.at, pos));
+                return self.tested(r, name, scope, at, pos, fresh, |w, r| {
                     w.held(r, name, scope, inline, at, pos)
                 });
             }
@@ -1710,7 +1734,8 @@ impl<'t> Walker<'t> {
     }
 
     /// What a tested name or attribute is: what the tests before `pos` tell,
-    /// or `else_` without the classes they ruled out.
+    /// or `else_` without the classes they ruled out. `fresh`: it was given
+    /// its value after them.
     fn tested(
         &mut self,
         r: &mut Reader,
@@ -1718,6 +1743,7 @@ impl<'t> Walker<'t> {
         scope: u32,
         at: At,
         pos: u32,
+        fresh: bool,
         else_: impl FnOnce(&mut Self, &mut Reader) -> u32,
     ) -> u32 {
         match self.told(r, path, scope, at, pos) {
@@ -1725,7 +1751,10 @@ impl<'t> Walker<'t> {
                 self.checked.insert(pos);
                 v
             }
-            Err(not) => {
+            Err(mut not) => {
+                if fresh && not.is_empty() {
+                    not.push(PY_NONE);
+                }
                 let v = else_(self, r);
                 self.off(v, |v| PyValue::Except(v, not))
             }
@@ -1744,7 +1773,7 @@ impl<'t> Walker<'t> {
     ) -> u32 {
         let bindings = &self.scopes[scope as usize].bound[name];
         let one = match inline {
-            true => self.reaching(bindings, at.block, pos),
+            true => self.reaching(bindings, at.block, pos, true),
             false => None,
         };
         if let Some(b) = one {
@@ -1763,7 +1792,15 @@ impl<'t> Walker<'t> {
                 continue;
             }
             match self.bound_to(r, b) {
-                PY_NONE => return PY_NONE,
+                // What the last statement of a loop gives it, often by way
+                // of itself (`node = node.parent`).
+                PY_NONE => {
+                    let first = self.reaching(&bindings, at.block, pos, false).cloned();
+                    return match first.filter(|_| inline) {
+                        Some(b) => self.bound_to(r, &b),
+                        None => PY_NONE,
+                    };
+                }
                 v if self.is_null(v) => {}
                 v => any.push(v),
             }
@@ -1780,12 +1817,13 @@ impl<'t> Walker<'t> {
     }
 
     /// The one binding a read at `pos` sees, where only one can be. They
-    /// are in order.
+    /// are in order. `all`: also of those a loop ends with.
     fn reaching<'b>(
         &self,
         bindings: &'b [Binding<'t>],
         block: u32,
         pos: u32,
+        all: bool,
     ) -> Option<&'b Binding<'t>> {
         let next = bindings.partition_point(|b| b.at <= pos);
         let last = bindings.get(next.checked_sub(1)?)?;
@@ -1805,7 +1843,7 @@ impl<'t> Walker<'t> {
         }
         bindings
             .get(next)
-            .is_none_or(|b| b.at > end)
+            .is_none_or(|b| b.at > end || !all && b.at == end)
             .then_some(last)
     }
 
@@ -1815,13 +1853,23 @@ impl<'t> Walker<'t> {
         }
         // A name bound by what it is read in.
         if r.depth >= MAX_DEPTH || !r.open.insert(n.id()) {
+            r.cut += 1;
             return PY_NONE;
         }
+        if r.depth == 0 {
+            r.again = 0;
+        }
+        let cut = r.cut;
         r.depth += 1;
         let v = self.expression(r, n, at);
         r.depth -= 1;
         r.open.remove(&n.id());
-        r.memo.insert(n.id(), v);
+        // What came upon a value being read may be more, read by itself.
+        if v == PY_NONE && r.cut != cut && r.depth > 0 && r.again < MAX_AGAIN {
+            r.again += 1;
+        } else {
+            r.memo.insert(n.id(), v);
+        }
         v
     }
 
@@ -1863,7 +1911,7 @@ impl<'t> Walker<'t> {
                     let path = self.text(n);
                     let scope = self.binder(path.split('.').next().unwrap_or(path), at);
                     let pos = n.start_byte() as u32;
-                    return self.tested(r, path, scope, at, pos, |w, r| {
+                    return self.tested(r, path, scope, at, pos, false, |w, r| {
                         let on = w.read(r, on, at);
                         w.off(on, |on| PyValue::Member(on, name))
                     });
@@ -2012,7 +2060,19 @@ impl<'t> Walker<'t> {
     fn is_tested(&self, text: &str, mut scope: u32) -> bool {
         while scope != PY_NONE {
             let s = &self.scopes[scope as usize];
-            if !s.narrowed.is_empty() && s.narrowed.contains(text) {
+            if !s.narrowed.is_empty() && s.narrowed.contains_key(text) {
+                return true;
+            }
+            scope = s.parent;
+        }
+        false
+    }
+
+    fn is_tested_since(&self, name: &str, mut scope: u32, from: u32, to: u32) -> bool {
+        while scope != PY_NONE {
+            let s = &self.scopes[scope as usize];
+            let mut at = s.narrowed.get(name).into_iter().flatten();
+            if at.any(|at| from <= *at && *at < to) {
                 return true;
             }
             scope = s.parent;
@@ -2169,6 +2229,10 @@ struct Reader {
     /// Those being read.
     open: HashSet<usize>,
     depth: u32,
+    /// How often one of those was read again, and how many values were not
+    /// kept for it.
+    cut: usize,
+    again: usize,
 }
 
 /// Whether nothing after the statements of `body` runs next.
