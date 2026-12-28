@@ -98,6 +98,7 @@ impl LanguagePlugin for PythonPlugin {
             globals: BTreeSet::new(),
             py: cgg_core::PyFacts::default(),
             assigns_members: false,
+            bindings: None,
         };
         walker.walk(tree.root_node());
         let local_classes = std::mem::take(&mut walker.function_local_classes);
@@ -113,7 +114,7 @@ impl LanguagePlugin for PythonPlugin {
         if !out.module_types.is_empty() {
             let mut counts: BTreeMap<String, u32> = BTreeMap::new();
             let mut globals: BTreeSet<String> = BTreeSet::new();
-            module_rebinds(tree.root_node(), source, true, &mut counts, &mut globals);
+            module_rebinds(tree.root_node(), source, &mut counts, &mut globals);
             out.module_types.retain(|m| {
                 counts.get(&m.var_name).copied().unwrap_or(0) <= 1
                     && !globals.contains(&m.var_name)
@@ -344,6 +345,9 @@ fn module_name(path: &Path, tree_files: Option<&crate::TreeFiles>) -> String {
 }
 
 struct Walker<'a> {
+    /// The names the function last asked about binds, and how often:
+    /// see [`python_bindings`].
+    bindings: Option<(usize, std::collections::HashMap<&'a str, usize>)>,
     /// File-level aliases of a registrar (`tool = mcp.tool`), read at the
     /// module node: see `registrar::file_aliases`.
     registrar_aliases: std::collections::HashMap<String, String>,
@@ -1371,7 +1375,7 @@ impl<'a> Walker<'a> {
         else {
             return;
         };
-        if python_binding_count(func, &name, self.source) != 1 {
+        if self.binding_count(func, &name) != 1 {
             return;
         }
         self.facts.scoped_types.push(cgg_core::ScopedType {
@@ -1412,7 +1416,7 @@ impl<'a> Walker<'a> {
             })
             .collect();
         for (name, ty) in splats {
-            if name.is_empty() || python_binding_count(func, &name, self.source) != 1 {
+            if name.is_empty() || self.binding_count(func, &name) != 1 {
                 continue;
             }
             self.facts.scoped_types.push(cgg_core::ScopedType {
@@ -1422,6 +1426,19 @@ impl<'a> Walker<'a> {
                 end_byte: func.end_byte() as u32,
             });
         }
+    }
+
+    /// How often `func` binds `name`: see [`python_bindings`].
+    fn binding_count(&mut self, func: Node, name: &str) -> usize {
+        if self
+            .bindings
+            .as_ref()
+            .is_none_or(|(id, _)| *id != func.id())
+        {
+            self.bindings = Some((func.id(), python_bindings(func, self.source)));
+        }
+        let (_, counts) = self.bindings.as_ref().unwrap();
+        counts.get(name).copied().unwrap_or(0)
     }
 
     /// `def f(opts={})`: nothing declares the parameter's type, but its
@@ -1437,7 +1454,7 @@ impl<'a> Walker<'a> {
             return;
         };
         let mut c = params.walk();
-        let typed: Vec<(String, &'static str)> = params
+        let mut typed: Vec<(String, &'static str)> = params
             .named_children(&mut c)
             .filter(|p| p.kind() == "default_parameter")
             .filter_map(|p| {
@@ -1445,8 +1462,8 @@ impl<'a> Walker<'a> {
                 let ty = self.container_literal_type(p.child_by_field_name("value")?)?;
                 Some((self.text(id).to_string(), ty))
             })
-            .filter(|(name, _)| python_binding_count(func, name, self.source) == 1)
             .collect();
+        typed.retain(|(name, _)| self.binding_count(func, name) == 1);
         if typed.is_empty() {
             return;
         }
@@ -1562,7 +1579,7 @@ impl<'a> Walker<'a> {
                 let target = self.text(right).to_string();
                 let bound_here = std::iter::successors(left.parent(), |n| n.parent())
                     .find(|n| matches!(n.kind(), "function_definition" | "lambda"))
-                    .is_none_or(|f| python_binding_count(f, &target, self.source) > 0);
+                    .is_none_or(|f| self.binding_count(f, &target) > 0);
                 if bound_here {
                     self.note_param_field(left, &field, &target);
                     if let Some(fields) = self.class_callable_fields.last_mut() {
@@ -2645,6 +2662,7 @@ fn parameter_field_types(class: Node, source: &[u8]) -> BTreeMap<String, String>
     let text = |n: Node| n.utf8_text(source).unwrap_or("");
     // Field → its type; `None` once an assignment says something else.
     let mut fields: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut bound = None;
     let mut stack: Vec<(Node, Option<Node>)> = class
         .child_by_field_name("body")
         .map(|b| (b, None))
@@ -2694,7 +2712,14 @@ fn parameter_field_types(class: Node, source: &[u8]) -> BTreeMap<String, String>
                             && left.kind() == "attribute"
                     })
                     .zip(func)
-                    .filter(|(r, f)| python_binding_count(*f, text(*r), source) == 1)
+                    .filter(|(r, f)| {
+                        if bound.as_ref().is_none_or(|(id, _)| *id != f.id()) {
+                            bound = Some((f.id(), python_bindings(*f, source)));
+                        }
+                        bound
+                            .as_ref()
+                            .is_some_and(|(_, c)| c.get(text(*r)) == Some(&1))
+                    })
                     .and_then(|(r, f)| parameter_annotation(f, text(r), source));
                 fields
                     .entry(text(attr).to_string())
@@ -2734,61 +2759,47 @@ fn parameter_annotation(func: Node, name: &str, source: &[u8]) -> Option<String>
 }
 
 /// How many times `func` (its parameters and body, nested functions
-/// included) binds `name`: parameters, assignment and augmented
+/// included) binds each name: parameters, assignment and augmented
 /// assignment targets (inside tuples and lists too), `for` and
 /// comprehension targets, `with … as`, `:=`, `except … as`, `import …
 /// as`, `global`/`nonlocal`, and nested `def`/`class` names. Counted
 /// over-generously: two or more means "not one binding".
-fn python_binding_count(func: Node, name: &str, source: &[u8]) -> usize {
-    fn names_in(n: Node, name: &str, source: &[u8]) -> usize {
-        match n.kind() {
-            "identifier" => usize::from(n.utf8_text(source).ok() == Some(name)),
-            "attribute" | "subscript" => 0,
-            _ => {
-                let mut c = n.walk();
-                n.named_children(&mut c)
-                    .map(|k| names_in(k, name, source))
-                    .sum()
-            }
-        }
-    }
-    let mut count = 0;
+fn python_bindings<'s>(
+    func: Node,
+    source: &'s [u8],
+) -> std::collections::HashMap<&'s str, usize> {
+    let mut counts = std::collections::HashMap::new();
+    let mut cursor = func.walk();
+    let mut names = Vec::new();
     let mut stack = vec![func];
     while let Some(n) = stack.pop() {
-        match n.kind() {
-            "assignment" | "augmented_assignment" => {
-                if let Some(l) = n.child_by_field_name("left") {
-                    count += names_in(l, name, source);
-                }
+        let at = match n.kind() {
+            "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => {
+                n.child_by_field_name("left")
             }
-            "for_statement" | "for_in_clause" => {
-                if let Some(l) = n.child_by_field_name("left") {
-                    count += names_in(l, name, source);
-                }
-            }
-            "named_expression" => {
-                if let Some(l) = n.child_by_field_name("name") {
-                    count += names_in(l, name, source);
-                }
-            }
+            "named_expression" => n.child_by_field_name("name"),
             "as_pattern_target" | "global_statement" | "nonlocal_statement"
-            | "parameters" | "lambda_parameters" | "aliased_import" => {
-                count += names_in(n, name, source);
-            }
+            | "parameters" | "lambda_parameters" | "aliased_import" => Some(n),
             "function_definition" | "class_definition" if n != func => {
-                if let Some(l) = n.child_by_field_name("name") {
-                    count += names_in(l, name, source);
-                }
+                n.child_by_field_name("name")
             }
-            _ => {}
+            _ => None,
+        };
+        names.extend(at);
+        while let Some(n) = names.pop() {
+            match n.kind() {
+                "identifier" => {
+                    if let Ok(t) = n.utf8_text(source) {
+                        *counts.entry(t).or_default() += 1;
+                    }
+                }
+                "attribute" | "subscript" => {}
+                _ => names.extend(n.named_children(&mut cursor)),
+            }
         }
-        if count > 1 {
-            return count;
-        }
-        let mut c = n.walk();
-        stack.extend(n.named_children(&mut c));
+        stack.extend(n.named_children(&mut cursor));
     }
-    count
+    counts
 }
 
 /// The bases of `class A(make_base()):` that a call computes, as written
@@ -2836,39 +2847,55 @@ fn constructor_type(func: Node, source: &[u8]) -> Option<String> {
 /// assignments and `for` targets outside every function and class) into
 /// `counts`, and collects every name a `global` statement declares.
 fn module_rebinds(
-    node: Node,
+    root: Node,
     src: &[u8],
-    module_level: bool,
     counts: &mut BTreeMap<String, u32>,
     globals: &mut BTreeSet<String>,
 ) {
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        let level = module_level
-            && !matches!(
-                child.kind(),
-                "function_definition" | "class_definition" | "lambda"
-            );
-        match child.kind() {
+    let mut cursor = root.walk();
+    // How deep the walk is, and at what depth it entered a function or class.
+    let (mut depth, mut inner) = (0usize, usize::MAX);
+    loop {
+        let node = cursor.node();
+        let mut enter = true;
+        match node.kind() {
             "global_statement" => {
-                let mut c = child.walk();
-                for id in child.named_children(&mut c) {
+                let mut c = node.walk();
+                for id in node.named_children(&mut c) {
                     if id.kind() == "identifier"
                         && let Ok(t) = id.utf8_text(src)
                     {
                         globals.insert(t.to_string());
                     }
                 }
-                continue;
+                enter = false;
             }
-            "assignment" | "augmented_assignment" | "for_statement" if level => {
-                if let Some(left) = child.child_by_field_name("left") {
+            "function_definition" | "class_definition" | "lambda" if inner > depth => {
+                inner = depth;
+            }
+            "assignment" | "augmented_assignment" | "for_statement" if inner > depth => {
+                if let Some(left) = node.child_by_field_name("left") {
                     bound_names(left, src, counts);
                 }
             }
             _ => {}
         }
-        module_rebinds(child, src, level, counts, globals);
+        if enter && cursor.goto_first_child() {
+            depth += 1;
+            continue;
+        }
+        loop {
+            if inner == depth {
+                inner = usize::MAX;
+            }
+            if cursor.goto_next_sibling() {
+                break;
+            }
+            if !cursor.goto_parent() {
+                return;
+            }
+            depth -= 1;
+        }
     }
 }
 

@@ -233,7 +233,10 @@ impl<'t> Walker<'t> {
     fn children(&mut self, n: Node<'t>, scope: u32, block: u32) {
         let mut c = n.walk();
         for child in n.named_children(&mut c) {
-            self.visit(child, scope, block);
+            // A name or a number binds and calls nothing.
+            if child.child_count() > 0 {
+                self.visit(child, scope, block);
+            }
         }
     }
 
