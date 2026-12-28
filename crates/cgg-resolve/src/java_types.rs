@@ -1645,6 +1645,9 @@ impl<'w, 'a> Eval<'w, 'a> {
         let class = &self.w.classes[c];
         if !found.is_empty() {
             let found = self.choose(found, args);
+            if found.is_empty() {
+                return (None, Ty::Unknown);
+            }
             let doubt = found.iter().any(|(f, _)| {
                 let k = self.w.owner_of(*f);
                 self.w.classes[k].copied && self.w.root(f.0) != self.w.root(self.file)

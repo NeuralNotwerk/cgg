@@ -846,12 +846,14 @@ class Base { void inh() {} }
 class Svc extends Base {
   void own() {}
   void run() { helper(); own(); inh() }
+  void each(List xs) { xs.each { helper() } }
 }
 ",
         )],
-        absent: &[],
+        // Only a closure has a delegate that may be an `Other`.
+        absent: &[("Svc.run", "Other.helper")],
         present: &[
-            ("Svc.run", "Other.helper", "medium"),
+            ("Svc.each", "Other.helper", "medium"),
             ("Svc.run", "Svc.own", "high"),
             ("Svc.run", "Base.inh", "high"),
         ],

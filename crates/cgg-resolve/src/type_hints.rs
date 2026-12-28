@@ -8396,6 +8396,7 @@ fn lookup_call_local_decl<'a>(
                     d.start_byte <= lt.scope_byte
                         && lt.scope_byte < d.end_byte
                         && !d.is_object_initializer()
+                        && !runs_groovy_fields(facts, d)
                 })
         })
         .collect();
@@ -8417,6 +8418,16 @@ fn lookup_call_local_decl<'a>(
         }
     })?;
     call_result_callee(&facts.language, &lt.type_name).map(|_| lt)
+}
+
+/// Whether `d` stands for the values of a Groovy class's fields: what is
+/// declared directly in it is a field, which the class's methods see.
+fn runs_groovy_fields(facts: &FileFacts, d: &DefRecord) -> bool {
+    facts.language == "groovy"
+        && matches!(
+            d.simple_name.as_str(),
+            cgg_core::STATIC_INITIALIZER_NAME | cgg_core::INSTANCE_INITIALIZER_NAME
+        )
 }
 
 /// Whether a Groovy declaration no binding of the file's locals records
@@ -8540,6 +8551,7 @@ fn lookup_local_type_where<'a>(
                 && lt.scope_byte < d.end_byte
                 && d.simple_name != cgg_core::TOP_LEVEL_STATEMENTS_NAME
                 && !d.is_object_initializer()
+                && !runs_groovy_fields(facts, d)
         });
         if !inside_other && best_file.is_none_or(|(b, _)| lt.scope_byte >= b) {
             best_file = Some((lt.scope_byte, lt.type_name.as_str()));

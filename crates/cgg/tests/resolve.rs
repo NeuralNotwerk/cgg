@@ -6975,6 +6975,7 @@ fn groovy_error_shapes_keep_their_class() {
     assert_eq!(
         defs,
         vec![
+            ("app.FeatureSpec.<instance-init>".to_string(), 9),
             ("app.FeatureSpec.check".to_string(), 31),
             ("app.FeatureSpec.runs a build".to_string(), 11),
             ("app.Helper.name".to_string(), 4),

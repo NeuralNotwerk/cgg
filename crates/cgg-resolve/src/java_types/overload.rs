@@ -381,13 +381,18 @@ impl<'a> Eval<'_, 'a> {
     ) -> Vec<(Fun, Args<'a>)> {
         if let ([(f, of)], [first, ..]) = (found.as_slice(), args)
             && self.java.groovy
-            && let JavaExpr::Map { .. } = self.java.exprs[*first as usize].1
+            && matches!(
+                self.java.exprs[*first as usize].1,
+                JavaExpr::Map { .. } | JavaExpr::Value(_)
+            )
+            && matches!(&self.eval(*first), Ty::Outside(p, _) if library::is_map(p))
         {
             // Named arguments are one map: no method that takes none is it.
             let owner = self.w.owner_of(*f);
             let takes = self.w.param(*f, owner, 0, args.len());
             let takes = takes.map(|t| self.w.with(&t, owner, of, &[]));
-            let fits = takes.is_none_or(|t| self.argument_fit(&t, *first) != Fit::No);
+            let fits = self.w.function(*f).varargs
+                || takes.is_none_or(|t| self.argument_fit(&t, *first) != Fit::No);
             return if fits { found } else { Vec::new() };
         }
         if found.len() < 2 || found.len() > 64 {
