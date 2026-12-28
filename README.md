@@ -543,8 +543,8 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | -------- | --------------------- | -------------- | ----- | ----- |
 | Rust | pub-use chains, Cargo.toml crate names | params, `Foo::new()`, tuple results, unit structs | Module paths from src/ | `.rs` |
 | Python | from-import, import-as | params, `Foo()`, `self.x = Foo()`, `x: Foo` | `__init__.py` package walk; `.ipynb` supported; Jinja/Django templates read as a function `Jinja_<file>` (rendered, included, macros imported) | `.py` `.pyi` `.ipynb`, templates `.j2` `.jinja` `.jinja2` and `.html` `.htm` `.xml` `.txt` under `templates/` with a template tag |
-| JavaScript | ESM import, CJS require() | `new Foo()` | exports.fn, defineGetter; AngularJS 1.x injection by service name (`dispatch`, low), `$routeProvider`/`$stateProvider` routes and template `ng-click`-style bindings as entries | `.js` `.mjs` `.cjs` `.jsx` |
-| TypeScript | ESM import | params, `new Foo()` | Delegates to JS walker; InversifyJS `@inject` calls to the bound class (`dispatch`, low); Angular template and `host` bindings (`templateUrl` file or inline `template`) as `ui` entries on the component members they call, or on those of a field declared as a class | `.ts` `.tsx` `.mts` `.cts` |
+| JavaScript | ESM import, CJS require(), `await import()` | `new Foo()` | exports.fn, defineGetter; AngularJS 1.x injection by service name (`dispatch`, low), `$routeProvider`/`$stateProvider` routes and template `ng-click`-style bindings as entries | `.js` `.mjs` `.cjs` `.jsx` |
+| TypeScript | ESM import, `await import()` | params, `new Foo()` | Delegates to JS walker; InversifyJS `@inject` calls to the bound class (`dispatch`, low); Angular template and `host` bindings (`templateUrl` file or inline `template`) as `ui` entries on the component members they call, or on those of a field declared as a class | `.ts` `.tsx` `.mts` `.cts` |
 | Go | package imports | params, `var T`, `New*()`, struct fields, call and method results, slice elements and `range` values, channel values, type assertions and type switch cases | Interface methods, func literals | `.go` |
 | Java | import, import static | params, `Type var`, `var`, `new Foo()`, call results, elements of arrays and collections, lambda parameters | Local variable types; overloads by argument type; Lombok and record members as synthetic call targets, named by the `lombok.config` chain's accessor, `noIsPrefix` and builder-class defaults; `@Delegate` fields expanded into the delegate type's public methods | `.java`, JSP `.jsp` `.jspf` `.jspx` `.tag` `.tagx` |
 | Apex | none (classes are global) | params, `Type var`, `new Foo()`, fields, call results, elements | Declared types, ignoring case; overloads by argument type; platform values reach nothing in the tree; property accessors as callables | `.cls` (not LaTeX), `.trigger` |
@@ -594,7 +594,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(17071 callables, 57311 edges, 13471 cross-file, 3033ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(17160 callables, 57574 edges, 13550 cross-file, 5385ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -1144,7 +1144,7 @@ flowchart LR
   N152 --> N75
   N152 --> N230
   N152 --> N119
-  N155 -->|11x| N175
+  N155 -->|12x| N175
   N155 --> N73
   N167 --> N75
   N169 --> N75

@@ -259,6 +259,10 @@ pub(crate) fn hiding(root: Node, source: &[u8], facts: &mut FileFacts) {
 fn module_heads(facts: &FileFacts) -> HashSet<String> {
     let first = |p: &str| p.split('.').next().unwrap_or(p).to_string();
     let mut heads: HashSet<String> = own_heads(facts).map(first).collect();
+    // `const make = Factory.make`.
+    let statics = facts.definitions.iter();
+    let statics = statics.filter(|d| d.variant == cgg_core::DefVariant::StaticMethod);
+    heads.extend(statics.map(|d| first(&d.qualified_name)));
     for i in &facts.imports {
         if matches!(i.kind.as_str(), "import" | "from-import") {
             heads.extend(i.alias.split(',').map(|item| {

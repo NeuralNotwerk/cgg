@@ -178,6 +178,11 @@ pub(crate) struct ModuleIndex<'a> {
     js_alias_prefixes: Vec<String>,
     /// JS/TS: package names and exact aliases the tree declares.
     js_known_packages: HashSet<String>,
+    /// JS/TS: names some file writes to the global scope or declares there.
+    js_globals: HashSet<&'a str>,
+    /// JS/TS: the packages a file of which copies names it does not write
+    /// out to the global scope ([`cgg_core::JsFacts::global_names`]).
+    js_open_globals: HashSet<Option<&'a str>>,
     /// Go: every `go.mod` module path the tree declares.
     go_modules: Vec<&'a str>,
     /// Python: file → (dotted module name, is a package `__init__.py`).
@@ -306,6 +311,15 @@ impl<'a> ModuleIndex<'a> {
             .filter(|f| crate::aura_helpers::is_helper(f))
             .map(|f| f.file)
             .collect();
+        for (f, js) in facts.iter().filter_map(|f| Some((f, f.js.as_ref()?))) {
+            for n in &js.global_names {
+                if n == "*" {
+                    ix.js_open_globals.insert(js_package_name(f));
+                } else {
+                    ix.js_globals.insert(n);
+                }
+            }
+        }
         for f in facts {
             for r in f.js_reads.iter().filter(|r| r.scope.is_none()) {
                 ix.js_reads
@@ -758,6 +772,43 @@ impl<'a> ModuleIndex<'a> {
             segs.push(stem);
             self.push_js_key(segs, f.file);
         }
+    }
+
+    /// The function the name `name` stands for at the level of `m`: its
+    /// own, or one it imports.
+    pub(crate) fn js_function_named(&self, m: FileId, name: &str) -> Vec<CallableId> {
+        let own = self.js_module_level(m, name);
+        if !own.is_empty() {
+            return own;
+        }
+        self.js_follow_import(m, name, &[], true, "", 0, &mut HashSet::new())
+    }
+
+    /// Whether a bare call of `name` in `from` may reach a function of
+    /// `target` though nothing the file declares or imports is behind it:
+    /// `from` binds the name after all, or the function is global.
+    pub(crate) fn js_bare_reaches(
+        &self,
+        from: FileId,
+        name: &str,
+        target: FileId,
+    ) -> bool {
+        let Some(f) = self.facts.get(&from) else {
+            return true;
+        };
+        let unbound = f.js.as_ref().is_some_and(|js| {
+            js.unbound
+                .binary_search_by(|n| n.as_str().cmp(name))
+                .is_ok()
+        });
+        !unbound
+            || from == target
+            || self.js_globals.contains(name)
+            || self
+                .facts
+                .get(&target)
+                .is_none_or(|t| t.js.as_ref().is_some_and(|js| js.script))
+            || self.js_open_globals.contains(&js_package_name(f))
     }
 
     fn js_export_table(&self, f: &FileFacts) -> JsExports {
@@ -2306,6 +2357,13 @@ impl FileModules {
                 }
             }
             "javascript" | "typescript" => {
+                // What a function loads (`const { save } = require('./a')`)
+                // hides the file's own function there.
+                for imp in facts.imports.iter().filter(|i| i.scope.is_some()) {
+                    for item in imp.alias.split(',') {
+                        fm.own_defs.remove(split_as(item).1);
+                    }
+                }
                 // A name two imports bind is left to the old reading.
                 let mut conflicted: HashSet<String> = HashSet::new();
                 let mut bind = |name: &str, b: JsBinding| {
@@ -3283,6 +3341,14 @@ impl FileModules {
             }
         }
     }
+}
+
+/// The npm package a JS/TS file belongs to (its `package-name` record).
+fn js_package_name(f: &FileFacts) -> Option<&str> {
+    f.imports
+        .iter()
+        .find(|i| i.kind == "package-name")
+        .map(|i| i.alias.as_str())
 }
 
 /// A JS/TS module no analyzed file is: a relative specifier names a file

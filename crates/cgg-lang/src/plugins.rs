@@ -46,7 +46,10 @@ pub use java_lombok::{
 };
 pub(crate) mod angular;
 pub mod javascript;
+mod js_fields;
 mod js_objects;
+mod js_properties;
+mod js_scope;
 pub mod julia;
 pub mod kivy;
 pub mod kotlin;
@@ -335,6 +338,16 @@ pub(crate) fn record_class_annotations(
 /// (`cgg_resolve::frameworks`, the base-type index), so a chain passes
 /// through a class with no members (`class EmptyBase: XCTestCase {}`).
 pub const CLASS_BASES_KIND: &str = "class-bases";
+
+/// Before a base in a JS/TS [`CLASS_BASES_KIND`] detail: a class handed to
+/// the mixin call the base is (`class App extends Boot(Rest)` records
+/// `(mixed)Rest`). The class derives from it as a rule, and from what the
+/// mixin adds, which no record names. Any other line with a `(` names no
+/// class.
+pub const MIXED_BASE: &str = "(mixed)";
+
+/// Before the name of a mixin itself (`(mixin)Boot`), in the same detail.
+pub const MIXIN_CALL: &str = "(mixin)";
 
 /// The [`cgg_core::facts::ViewRef`] kind naming the types a Groovy class
 /// answers calls with beside its bases, one per line of the detail: those

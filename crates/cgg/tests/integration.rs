@@ -125,6 +125,7 @@ pub mod js_objects;
 pub mod js_receiver_types;
 pub mod js_route_owners;
 pub mod js_server_shapes;
+pub mod js_values;
 pub mod jsp;
 pub mod jsx_components;
 pub mod julia_calls;

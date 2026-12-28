@@ -68,9 +68,11 @@ impl LanguagePlugin for JavaScriptPlugin {
         let mut w = JsWalker::new(value_position_ctx(ctx, source), source, &mut facts);
         w.walk(tree.root_node());
         let assigned = std::mem::take(&mut w.assigned_requires);
-        let built = std::mem::take(&mut w.built_fields);
+        let mut built = std::mem::take(&mut w.built_fields);
+        let js = std::mem::take(&mut w.names).finish(tree.root_node(), source, w.facts);
         let mut out = facts;
         scope_assigned_requires(&mut out, &assigned, tree, source);
+        out.js = js;
         push_package_name(&mut out, own_package, exported_as);
         mark_default_exports(&mut out, tree.root_node(), source);
         // A script calls the namespaces of the TypeScript modules it
@@ -78,7 +80,12 @@ impl LanguagePlugin for JavaScriptPlugin {
         if crate::longest_line_bytes(source) <= crate::MINIFIED_LINE_BYTES {
             super::ts_namespaces::hiding(tree.root_node(), source, &mut out);
             super::vuex::collect(tree.root_node(), source, &mut out);
+            built.extend(super::js_fields::built_by_functions(
+                tree.root_node(),
+                source,
+            ));
             settle_built_fields(&mut out, built);
+            note_stored(&mut out, tree.root_node(), source);
         }
         if ctx.deadcode_signals {
             out.unreachable =
@@ -86,6 +93,7 @@ impl LanguagePlugin for JavaScriptPlugin {
         }
         if ctx.deadcode_signals {
             out.dyn_uses = super::dynuse::extract(tree, source, "javascript");
+            out.property_uses = super::js_properties::collect(tree, source);
         }
         out
     }
@@ -455,6 +463,8 @@ pub(crate) struct JsWalker<'a> {
     object_heads: std::collections::HashSet<String>,
     /// The file may write a TypeScript namespace.
     writes_namespace: bool,
+    /// What the file binds, for the names it only calls.
+    pub(super) names: super::js_scope::Scope<'a>,
 }
 
 /// TypeScript `import P = A.B;` declarations at file or namespace level
@@ -551,6 +561,7 @@ impl<'a> JsWalker<'a> {
             held_objects: std::collections::HashSet::new(),
             object_heads: std::collections::HashSet::new(),
             writes_namespace: false,
+            names: Default::default(),
         }
     }
 
@@ -646,6 +657,63 @@ impl<'a> JsWalker<'a> {
         }
     }
 
+    /// The mixins the class's `extends` calls ([`super::MIXIN_CALL`]) and the
+    /// classes they are handed ([`super::MIXED_BASE`]), nested calls and
+    /// `mix(Base).with(M)` included.
+    fn mixed_bases(&self, class: Node) -> Vec<String> {
+        let mut c = class.walk();
+        let Some(heritage) = class
+            .named_children(&mut c)
+            .find(|n| n.kind() == "class_heritage")
+        else {
+            return Vec::new();
+        };
+        let mut hc = heritage.walk();
+        let written = heritage.named_children(&mut hc).next();
+        // TypeScript wraps the base in an `extends_clause`.
+        let base = written.and_then(|b| b.child_by_field_name("value").or(Some(b)));
+        let mut calls: Vec<Node> = base
+            .filter(|b| b.kind() == "call_expression")
+            .into_iter()
+            .collect();
+        let mut out = Vec::new();
+        while let Some(call) = calls.pop() {
+            if let Some(f) = call.child_by_field_name("function") {
+                let name = f.child_by_field_name("property").unwrap_or(f);
+                if matches!(name.kind(), "identifier" | "property_identifier") {
+                    out.push(format!("{}{}", super::MIXIN_CALL, self.text(name)));
+                }
+            }
+            let callee = call.child_by_field_name("function").map(|f| {
+                f.child_by_field_name("object")
+                    .filter(|_| f.kind() == "member_expression")
+                    .unwrap_or(f)
+            });
+            let args = call.child_by_field_name("arguments");
+            let mut ac = call.walk();
+            let handed: Vec<Node> = args
+                .into_iter()
+                .flat_map(|a| a.named_children(&mut ac).collect::<Vec<_>>())
+                .collect();
+            calls.extend(
+                callee
+                    .into_iter()
+                    .chain(handed.iter().copied())
+                    .filter(|n| n.kind() == "call_expression"),
+            );
+            for a in handed {
+                let name = self.text(a);
+                let last = name.rsplit('.').next().unwrap_or(name);
+                if matches!(a.kind(), "identifier" | "member_expression")
+                    && cgg_core::looks_like_type_name(last)
+                {
+                    out.push(format!("{}{name}", super::MIXED_BASE));
+                }
+            }
+        }
+        out
+    }
+
     /// TypeScript: the class's typed fields (`private repo: Repo;`,
     /// `cache = new Cache()`) and constructor parameter properties
     /// (`constructor(private readonly repo: Repo)`), and Angular
@@ -696,7 +764,7 @@ impl<'a> JsWalker<'a> {
         let mut fields: Vec<(String, String)> = Vec::new();
         // Types read only where they come from outside the tree
         // (`cgg_core::FIELD_VALUE_SUFFIX`).
-        let mut built = constructed_fields(body, self.source);
+        let mut built = constructed_fields(vec![body], self.source);
         let mut values: std::collections::BTreeMap<String, String> = built
             .iter()
             .map(|(f, (t, _))| (f.clone(), t.clone()))
@@ -871,6 +939,7 @@ impl<'a> JsWalker<'a> {
     }
 
     pub(crate) fn walk(&mut self, node: Node) {
+        self.names.note(node, self.source);
         if node.kind() == "program" && node.parent().is_none() {
             self.registrar_aliases =
                 super::registrar::file_aliases(&self.ctx, node, self.source);
@@ -910,7 +979,8 @@ impl<'a> JsWalker<'a> {
                 self.bases.push(super::attrs::base_types(node, self.source));
                 if !name.is_empty() {
                     self.record_open_base(node, &name);
-                    let bases = self.bases.last().cloned().unwrap_or_default();
+                    let mut bases = self.bases.last().cloned().unwrap_or_default();
+                    bases.extend(self.mixed_bases(node));
                     super::record_class_bases(self.facts, node, &name, &bases);
                     self.scope.push(name);
                     let first_def = self.facts.definitions.len();
@@ -2327,18 +2397,24 @@ impl<'a> JsWalker<'a> {
             let Some(value) = child.child_by_field_name("value") else {
                 continue;
             };
-            if value.kind() != "call_expression" {
+            // `const { save } = await import('./mod')` binds the same names.
+            let loaded = match value.kind() {
+                "await_expression" => value.named_child(0),
+                _ => Some(value),
+            };
+            let Some(call) = loaded.filter(|v| v.kind() == "call_expression") else {
                 continue;
-            }
-            let func = value.child_by_field_name("function");
-            if func.map(|f| self.text(f)) != Some("require") {
+            };
+            let func = call.child_by_field_name("function");
+            let loader = if call == value { "require" } else { "import" };
+            if func.map(|f| self.text(f)) != Some(loader) {
                 // `const app = require('fastify')()`: the module is loaded
                 // and called in place, and nothing here names it.
                 self.record_called_require(func, node);
                 continue;
             }
             // Extract the path from arguments
-            let args = value.child_by_field_name("arguments");
+            let args = call.child_by_field_name("arguments");
             let path = args.and_then(|a| {
                 let count = a.child_count();
                 for i in 0..count {
@@ -3168,6 +3244,22 @@ impl<'a> JsWalker<'a> {
                     .unwrap_or_default();
                 (prop, obj)
             }
+            // `api['load']()` is `api.load()`.
+            "subscript_expression" => {
+                let key = func.child_by_field_name("index").map(|k| self.text(k));
+                let key = key.and_then(|k| {
+                    let k = k.trim_matches(['"', '\'']);
+                    let ident = k.starts_with(|c: char| !c.is_ascii_digit())
+                        && k.chars().all(|c| c.is_alphanumeric() || "_$".contains(c));
+                    (ident && func.child_by_field_name("index")?.kind() == "string")
+                        .then(|| k.to_string())
+                });
+                let (Some(key), Some(object)) = (key, func.child_by_field_name("object"))
+                else {
+                    return;
+                };
+                (key, self.text(object).to_string())
+            }
             // `super(…)` in a derived class's constructor: the base's
             // constructor, reached through the base chain.
             "super" => ("constructor".to_string(), "super".to_string()),
@@ -3175,6 +3267,9 @@ impl<'a> JsWalker<'a> {
         };
         if name.is_empty() {
             return;
+        }
+        if let Some(loaded) = awaited_module(&recv) {
+            shaped = Some(loaded);
         }
         // `P.f()` / `new P()` through `import P = A.B;`: `A.B.f()`.
         let (name, recv) =
@@ -3480,6 +3575,18 @@ impl<'a> JsWalker<'a> {
     }
 }
 
+/// `(await import('./m')).api` as `require('./m').api`: the module is loaded
+/// where it is used, and nothing names it.
+fn awaited_module(receiver: &str) -> Option<String> {
+    // `await (await import('./m')).go()` parses as a call of `await`.
+    let receiver = receiver.strip_prefix("await ").unwrap_or(receiver);
+    let inner = receiver.strip_prefix("(await import(")?;
+    let quote = inner.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let (spec, rest) = inner[1..].split_once(quote)?;
+    let rest = rest.strip_prefix("))")?;
+    Some(format!("require({quote}{spec}{quote}){rest}"))
+}
+
 /// `ak.Producer`, the whole of a type written through one name.
 fn qualified_type(raw: &str) -> Option<&str> {
     let ident = |s: &str| {
@@ -3491,17 +3598,17 @@ fn qualified_type(raw: &str) -> Option<&str> {
     (ident(ns) && ident(ty)).then_some(raw)
 }
 
-/// The fields the methods of the class `body` assign a `new X()` and
+/// The fields `bodies` (a class's, or its methods') assign a `new X()` and
 /// nothing else but `null` or `undefined`, with the class as written and
 /// where each assignment is.
-fn constructed_fields(
-    body: Node,
+pub(super) fn constructed_fields(
+    bodies: Vec<Node>,
     source: &[u8],
 ) -> std::collections::BTreeMap<String, (String, Vec<u32>)> {
     let text = |n: Node| n.utf8_text(source).unwrap_or("");
     let mut fields: std::collections::BTreeMap<String, Option<(String, Vec<u32>)>> =
         std::collections::BTreeMap::new();
-    let mut stack = vec![body];
+    let mut stack = bodies;
     while let Some(n) = stack.pop() {
         let mut c = n.walk();
         for k in n.named_children(&mut c) {
@@ -3566,6 +3673,15 @@ fn constructed_fields(
         .into_iter()
         .filter_map(|(f, t)| t.map(|t| (f, t)))
         .collect()
+}
+
+/// Fills [`cgg_core::JsFacts::stored_params`] and its kin.
+pub(crate) fn note_stored(facts: &mut FileFacts, root: Node, source: &[u8]) {
+    let (stored, handed) = super::js_fields::stored(root, source);
+    if !stored.is_empty() || !handed.is_empty() {
+        let js = facts.js.get_or_insert_default();
+        (js.stored_params, js.handed) = (stored, handed);
+    }
 }
 
 /// Keeps in [`FileFacts::built_fields`] the fields whose class is not the

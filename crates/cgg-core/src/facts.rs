@@ -325,7 +325,7 @@ pub const DYN_BEAN_PROPERTY: &str = "bean-property";
 /// for the expansions (`*_add`), or a plain name a command variable holds.
 pub const DYN_NAME_PATTERN: &str = "name-pattern";
 
-/// C#: which property each accessor of a file belongs to, and the property
+/// C#, Apex, JavaScript and TypeScript: which property each accessor of a file belongs to, and the property
 /// names the file writes, `--dead-code` only. An accessor's node is named
 /// for its keyword (`A.get`), and the default graph draws no edge for a
 /// property read, so this is what tells an accessor something may run from
@@ -2135,6 +2135,9 @@ pub struct FileFacts {
     /// Python only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyed_objects: Vec<KeyedObject>,
+    /// What only the JS/TS resolver passes read (see [`JsFacts`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub js: Option<Box<JsFacts>>,
     /// What only the Python resolver passes read (see [`PyFacts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub py: Option<Box<PyFacts>>,
@@ -3564,6 +3567,57 @@ pub enum VhdlSite {
     ProcedureOrComponent,
 }
 
+/// JavaScript/TypeScript: which names the file takes from the global scope,
+/// and which it puts there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JsFacts {
+    /// Bare names the file calls and binds nowhere: no import, declaration,
+    /// parameter or `/* global f */` comment. Empty in a file that may bind
+    /// names cgg does not see (`with`, a syntax error).
+    pub unbound: Vec<String>,
+    /// The file is no module: what it declares at top level is global.
+    pub script: bool,
+    /// Global names the file sets or declares: `window.f = …`, `f = …` to a
+    /// name it does not declare, `declare global { … }`. `*` when it copies
+    /// names it does not write out (`Object.assign(global, helpers)`).
+    pub global_names: Vec<String>,
+    /// The constructor parameters its classes keep in a field.
+    pub stored_params: Vec<JsStoredParam>,
+    /// The functions it may hand to constructors.
+    pub handed: Vec<JsHanded>,
+    /// Calls of a name the file gives more than one value: the site, its line and
+    /// the values that are names.
+    pub values: Vec<(u32, u32, Vec<String>)>,
+}
+
+/// `this.check = check` in a constructor taking `check`, or a TypeScript
+/// parameter property.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JsStoredParam {
+    /// The constructor's [`DefRecord::start_byte`].
+    pub method: u32,
+    pub field: String,
+    pub index: u32,
+    /// The key it is read from, for `constructor({ check })`.
+    pub key: String,
+}
+
+/// One argument of `new Runner(doCheck, { done: this.onDone })`, or of
+/// `super(…)`, that may name a function.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JsHanded {
+    /// The class as written; `super` for a base's constructor.
+    pub class: String,
+    pub index: u32,
+    /// The key it is written under, in an object literal.
+    pub key: String,
+    /// `doCheck`, `this.onDone`.
+    pub value: String,
+    pub value_byte: u32,
+    /// The method the call is written in, for `this` and `super`.
+    pub method: Option<u32>,
+}
+
 /// Python: how the file reads the dicts it or another file builds, the
 /// functions it hands to constructors, and which names it binds.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -4012,6 +4066,7 @@ impl FileFacts {
             lean: None,
             verilog: None,
             keyed_objects: Vec::new(),
+            js: None,
             py: None,
             host_global_writes: Vec::new(),
             import_lists: Vec::new(),

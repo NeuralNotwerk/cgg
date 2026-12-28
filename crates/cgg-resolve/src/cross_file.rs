@@ -1521,6 +1521,11 @@ impl SuperChains {
                     if b.is_empty() {
                         continue;
                     }
+                    // A mixin's own members are read apart (`js_mixins`).
+                    if b.starts_with(cgg_lang::plugins::MIXIN_CALL) {
+                        continue;
+                    }
+                    let b = b.strip_prefix(cgg_lang::plugins::MIXED_BASE).unwrap_or(b);
                     let read = if b.contains('(') {
                         None
                     } else if links.is_some_and(|l| l.is_outside(f.file, b)) {
@@ -2609,7 +2614,10 @@ pub fn resolve(
             let bases: Vec<&str> = v
                 .detail
                 .lines()
-                .map(str::trim)
+                .map(|b| {
+                    let b = b.trim();
+                    b.strip_prefix(cgg_lang::plugins::MIXED_BASE).unwrap_or(b)
+                })
                 .filter(|b| !b.is_empty() && !b.contains('('))
                 .collect();
             if bases.is_empty() {
@@ -3198,9 +3206,20 @@ pub fn resolve(
     // form, which the determinism test in crates/cgg/tests pins.
     let cs_file_scoped = CsFileScopedTypes::build(facts);
     let cs_types = crate::cs_types::CsTypes::build(facts);
+    let js_mixins = crate::js_mixins::Mixins::build(graph, facts);
     // Import → file, for calls written through a workspace module
     // (FINDINGS A4/A5; see `modules`).
     let modix = crate::modules::ModuleIndex::build(graph, facts, &vocab);
+    let js_callbacks = base_links.as_ref().map(|links| {
+        crate::js_callbacks::Callbacks::build(
+            graph,
+            facts,
+            links,
+            &by_owner_method,
+            &modix,
+            fanout_cap,
+        )
+    });
     let swift = crate::swift_modules::SwiftModules::build(graph, facts);
     // Library scope (Dart imports, exports, parts; WS14; see `libscope`).
     let libix = crate::libscope::LibIndex::build(graph, facts);
@@ -5222,6 +5241,24 @@ pub fn resolve(
                             Some(cids)
                         }
                     });
+                // JS/TS: a bare name the file binds nowhere is a global, so
+                // no other module's function.
+                let resolved = resolved.and_then(|mut cids| {
+                    if matches!(lang.as_str(), "javascript" | "typescript")
+                        && matches!(
+                            r.receiver_hint.as_str(),
+                            "" | cgg_core::VALUE_REF_HINT
+                        )
+                        && !r.dot_call
+                    {
+                        cids.retain(|c| {
+                            graph.callables.get(c).is_none_or(|n| {
+                                modix.js_bare_reaches(facts.file, &r.name, n.file)
+                            })
+                        });
+                    }
+                    (!cids.is_empty()).then_some(cids)
+                });
                 // Scala: never an extension for a type the receiver's is
                 // no kind of.
                 let resolved = resolved.and_then(|mut cids| {
@@ -5338,6 +5375,93 @@ pub fn resolve(
                         Some(vec![c])
                     }
                     None => resolved,
+                };
+                // What a mixin of the class or of a base adds to it.
+                let resolved = if !js_mixins.is_empty()
+                    && !module_certain
+                    && matches!(lang.as_str(), "javascript" | "typescript")
+                    && (matches!(r.receiver_hint.as_str(), "this" | "super")
+                        || r.typed_receiver && !r.receiver_hint.contains('.')
+                        || cgg_core::looks_like_type_name(&r.receiver_hint))
+                    && let Some(class) = match r.receiver_hint.as_str() {
+                        "this" | "super" => caller_qn.and_then(owner_from_qn),
+                        ty => Some(ty),
+                    } {
+                    let classes = with_ancestors(
+                        &lang,
+                        vec![class.rsplit('.').next().unwrap_or(class).to_string()],
+                        &bases_by_owner,
+                    );
+                    let mut found = js_mixins.members(classes.iter(), &r.name);
+                    if found.is_empty() || found.len() > fanout_cap {
+                        resolved
+                    } else {
+                        (external, refused_module, fanout_rec) = (None, None, None);
+                        (no_ctor, by_name, instance_guess) = (false, false, false);
+                        capped = 0;
+                        // Beside what the named bases declare.
+                        for c in resolved.into_iter().flatten() {
+                            let owner = graph
+                                .callables
+                                .get(&c)
+                                .and_then(|n| owner_from_qn(&n.qualified_name));
+                            if owner.is_some_and(|o| classes.contains(o))
+                                && !found.contains(&c)
+                            {
+                                found.push(c);
+                            }
+                        }
+                        Some(found)
+                    }
+                } else {
+                    resolved
+                };
+                // `this.check()`: the functions the constructor was handed.
+                let resolved = match (enclosing, &js_callbacks, &base_links) {
+                    (Some(caller), Some(held), Some(links))
+                        if !r.value_ref
+                            && matches!(lang.as_str(), "javascript" | "typescript")
+                            && (r.receiver_hint == "this"
+                                || r.typed_receiver && !r.receiver_hint.is_empty()
+                                || cgg_core::looks_like_type_name(&r.receiver_hint)) =>
+                    {
+                        let on = r.receiver_hint.as_str();
+                        // A same-named method of a class that has nothing to
+                        // do with the caller's is a guess they win over.
+                        let related = |c: &CallableId| {
+                            let (Some(c), Some(own)) =
+                                (graph.callables.get(c), graph.callables.get(&caller))
+                            else {
+                                return true;
+                            };
+                            let kin = |a, b| {
+                                class_kinship(links, &cs_types, a, b)
+                                    .is_some_and(|k| k != Kinship::Unrelated)
+                            };
+                            kin(own, c) || kin(c, own)
+                        };
+                        let guess = !module_certain
+                            && resolved.as_ref().is_none_or(|v| {
+                                if on == "this" {
+                                    !v.iter().any(related)
+                                } else {
+                                    by_name
+                                }
+                            });
+                        let kept = guess
+                            .then(|| {
+                                held.reached(
+                                    graph, links, caller, on, &r.name, fanout_cap,
+                                )
+                            })
+                            .flatten();
+                        if kept.is_some() {
+                            (external, refused_module, fanout_rec) = (None, None, None);
+                            (module_certain, by_name, capped) = (false, true, 0);
+                        }
+                        kept.or(resolved)
+                    }
+                    _ => resolved,
                 };
                 // A TypeScript namespace member, settled by scope
                 // (`ts_namespaces::settle`): the definitions it names, or
@@ -6916,6 +7040,13 @@ pub fn resolve(
     // Vuex actions and mutations called by name.
     crate::vuex::link(facts, &modix, &callables_by_span, &mut out);
     out.overwritten = crate::js_objects::overwritten(graph, facts, &modix);
+    crate::js_objects::other_values(
+        graph,
+        facts,
+        &modix,
+        &|f, spans, byte| enclosing_callable_at(&callables_by_span, f, spans, byte),
+        &mut out.edges,
+    );
     // A hidden function goes only where the member that hides it came in.
     if !out.retracted.is_empty() {
         let replaced: std::collections::HashSet<(CallableId, u32)> =
@@ -7057,6 +7188,7 @@ pub fn resolve(
             &derived_by_any_base,
             &phpix,
             &libix,
+            (base_links.as_ref(), &cs_types),
         );
         let mut doubted: std::collections::HashSet<(CallableId, CallableId, u32)> =
             doubts.iter().map(|d| d.key).collect();
@@ -7405,6 +7537,31 @@ fn dispatched_member(
     }
 }
 
+/// How the class declaring `of` stands to the one declaring `to`, by the
+/// scopes that wrote each base; `None` where either's class is not known.
+fn class_kinship(
+    links: &BaseLinks,
+    cs: &crate::cs_types::CsTypes<'_>,
+    of: &cgg_core::graph::CallableNode,
+    to: &cgg_core::graph::CallableNode,
+) -> Option<Kinship> {
+    let lang = of.language.as_str();
+    if !crate::class_scope::links_bases(lang) {
+        return None;
+    }
+    let key = |n: &cgg_core::graph::CallableNode| links.def_key(n.file, n.start_byte);
+    let (of, to) = (key(of)?, key(to)?);
+    Some(if lang != "csharp" {
+        links.kinship(lang, of, to)
+    } else if of == to || cs.ancestors(of).contains(&to) {
+        Kinship::Ancestor
+    } else if cs.bases_open(of) {
+        Kinship::Perhaps
+    } else {
+        Kinship::Unrelated
+    })
+}
+
 /// The `high` direct edges among `edges` at a `self`/`this` call site
 /// ([`crate::intra_file::self_receiver_reaches_bases`]), or at a bare
 /// call to a member of the calling class in
@@ -7421,6 +7578,7 @@ fn self_call_doubts<'e>(
     derived_by_base: &HashMap<(String, String), Vec<String>>,
     phpix: &crate::libscope::PhpIndex,
     libix: &crate::libscope::LibIndex<'_>,
+    (links, cs): (Option<&BaseLinks>, &crate::cs_types::CsTypes<'_>),
 ) -> Vec<SelfCallDoubt> {
     // `true` for a bare site, whose callee must be a member the calling
     // class declares or inherits.
@@ -7521,6 +7679,16 @@ fn self_call_doubts<'e>(
         )
         .into_iter()
         .filter(|c| *c != e.dst)
+        // Not one of a class whose base is another class of the name.
+        .filter(|c| {
+            links.is_none_or(|links| {
+                graph
+                    .callables
+                    .get(c)
+                    .and_then(|n| class_kinship(links, cs, n, src))
+                    != Some(Kinship::Unrelated)
+            })
+        })
         .filter(|c| {
             lang != "php"
                 || graph
@@ -7549,10 +7717,17 @@ fn self_call_doubts<'e>(
         if lang != "php" && !dispatched_member(graph, dst, &overrides) {
             continue;
         }
+        let kin = || links.and_then(|l| class_kinship(l, cs, src, dst));
         let ambiguous = inherited
             && match lang {
                 "php" => false,
+
                 "scala" => !libix.scala_one_inherited(src.file, e.site_byte, name),
+                // An ancestor declares the member, but the edge goes to a
+                // class that is none.
+                _ if kin() == Some(Kinship::Unrelated) => true,
+                // A mixin may declare what the class it is handed does.
+                "javascript" | "typescript" if kin() == Some(Kinship::Perhaps) => true,
                 _ => !one_declaring_ancestor(
                     lang,
                     own,
@@ -7704,13 +7879,28 @@ fn scoped_import_views(facts: &FileFacts) -> Option<Vec<FileFacts>> {
     }
     let mut groups: std::collections::BTreeMap<Vec<usize>, Vec<usize>> =
         std::collections::BTreeMap::new();
-    for (ri, r) in facts.references.iter().enumerate() {
-        let key: Vec<usize> = scoped
-            .iter()
-            .copied()
-            .filter(|&n| facts.imports[n].visible_at(r.site_byte))
-            .collect();
+    // By place, with the scopes around it: a file may load a module in each
+    // of thousands of functions.
+    let span = |n: usize| facts.imports[n].scope.unwrap_or_default();
+    let mut opening = scoped.clone();
+    opening.sort_by_key(|&n| (span(n).0, n));
+    let mut opening = opening.into_iter().peekable();
+    let mut sites: Vec<usize> = (0..facts.references.len()).collect();
+    sites.sort_by_key(|&ri| facts.references[ri].site_byte);
+    let mut around: Vec<usize> = Vec::new();
+    for ri in sites {
+        let at = facts.references[ri].site_byte;
+        while let Some(n) = opening.next_if(|&n| span(n).0 <= at) {
+            around.push(n);
+        }
+        around.retain(|&n| facts.imports[n].visible_at(at));
+        let mut key = around.clone();
+        key.sort_unstable();
         groups.entry(key).or_default().push(ri);
+    }
+    groups.values_mut().for_each(|sites| sites.sort_unstable());
+    if matches!(facts.language.as_str(), "javascript" | "typescript") {
+        groups = share_js_views(facts, groups);
     }
     // Every call site sees every import (a file whose `using`s stand in its
     // one namespace): the file as it is.
@@ -7721,6 +7911,100 @@ fn scoped_import_views(facts: &FileFacts) -> Option<Vec<FileFacts>> {
         facts.imports[n].scope.is_none() || key.binary_search(&n).is_ok()
     };
     Some(import_views(facts, groups, visible))
+}
+
+/// The most views a JS/TS file is read in, and more for a small one: each is
+/// a copy of its facts.
+const MAX_JS_VIEWS: usize = 64;
+
+/// Puts groups of call sites that can be read together into one view, where
+/// there are too many ([`MAX_JS_VIEWS`]): no name one group's imports bind is
+/// used, or bound to something else, in the other. A group that fits in none
+/// of the views loses its scoped imports, and its calls are read by name.
+fn share_js_views(
+    facts: &FileFacts,
+    groups: std::collections::BTreeMap<Vec<usize>, Vec<usize>>,
+) -> std::collections::BTreeMap<Vec<usize>, Vec<usize>> {
+    use std::collections::{BTreeMap, BTreeSet, HashSet};
+    let size = facts.definitions.len() + facts.ts_hiding.len() + 1;
+    let most = (200_000 / size).clamp(MAX_JS_VIEWS, 1024);
+    if groups.len() <= most {
+        return groups;
+    }
+    #[derive(Default)]
+    struct View<'a> {
+        imports: BTreeSet<usize>,
+        sites: Vec<usize>,
+        /// Each name bound, with what it is of which module.
+        bound: HashMap<&'a str, (&'a str, &'a str)>,
+        free: HashSet<&'a str>,
+    }
+    let mut views: Vec<View<'_>> = Vec::new();
+    let mut rest: Vec<usize> = Vec::new();
+    for (key, sites) in groups {
+        if key.is_empty() {
+            rest.extend(sites);
+            continue;
+        }
+        let mut own = View::default();
+        let mut twice = false;
+        for i in key.iter().map(|&n| &facts.imports[n]) {
+            for item in i.alias.split(',').map(str::trim) {
+                let (orig, local) = item.split_once(" as ").unwrap_or((item, item));
+                let orig = if i.kind == "import" { "*" } else { orig.trim() };
+                let what = (i.path.as_str(), orig);
+                twice |= own
+                    .bound
+                    .insert(local.trim(), what)
+                    .is_some_and(|w| w != what);
+            }
+        }
+        for r in sites.iter().map(|&ri| &facts.references[ri]) {
+            let written = match r.receiver_hint.as_str() {
+                "" => r.name.as_str(),
+                recv => recv,
+            };
+            let head = written.trim_start_matches("new ");
+            let head = head
+                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                .next()
+                .unwrap_or(head);
+            for used in [head, r.name.as_str()] {
+                if !own.bound.contains_key(used) {
+                    own.free.insert(used);
+                }
+            }
+        }
+        let fits = |v: &View<'_>| {
+            own.bound.iter().all(|(name, what)| {
+                !v.free.contains(name) && v.bound.get(name).is_none_or(|w| w == what)
+            }) && !own.free.iter().any(|name| v.bound.contains_key(name))
+        };
+        let at = match views.iter().position(|v| !twice && fits(v)) {
+            Some(at) => at,
+            None if views.len() < most => {
+                views.push(View::default());
+                views.len() - 1
+            }
+            None => {
+                rest.extend(sites);
+                continue;
+            }
+        };
+        let v = &mut views[at];
+        v.imports.extend(key);
+        v.sites.extend(sites);
+        v.bound.extend(own.bound);
+        v.free.extend(own.free);
+    }
+    let mut out: BTreeMap<Vec<usize>, Vec<usize>> = BTreeMap::new();
+    out.insert(Vec::new(), rest);
+    for v in views {
+        let of = out.entry(v.imports.into_iter().collect()).or_default();
+        of.extend(v.sites);
+    }
+    out.values_mut().for_each(|sites| sites.sort_unstable());
+    out
 }
 
 /// One view of `facts` per group of call sites (by index), holding the imports

@@ -39,6 +39,7 @@ use std::sync::OnceLock;
 
 use cgg_core::FileFacts;
 use cgg_core::ids::FileId;
+use cgg_lang::plugins::MIXED_BASE as MIXED;
 
 use crate::dispatch::{CLASS_RECORDS_ARE_EXACT, INHERITANCE_LANGS, type_stem};
 
@@ -1165,7 +1166,12 @@ impl Ctx<'_> {
                 name: Some(orig),
             }) => {
                 if js && orig == DEFAULT && !is_js_path(spec) {
-                    return Res::Unresolved;
+                    // `#lib/base`, a path alias, when one file ends so.
+                    return match spec.strip_prefix('#').map(files).as_deref() {
+                        Some([one]) => found(self.js_exported(&[*one], &[DEFAULT]))
+                            .unwrap_or(Res::Unresolved),
+                        _ => Res::Unresolved,
+                    };
                 }
                 let path: Vec<&str> = std::iter::once(orig.as_str())
                     .chain(rest.iter().copied())
@@ -2063,7 +2069,10 @@ impl Read {
                             .detail
                             .lines()
                             .map(str::trim)
-                            .filter(|b| !b.is_empty() && !b.contains('('))
+                            .filter(|b| {
+                                !b.is_empty()
+                                    && !b.trim_start_matches(MIXED).contains('(')
+                            })
                             .map(str::to_string)
                             .collect(),
                     });
@@ -2202,6 +2211,7 @@ impl Read {
                     .entry(r.key.clone())
                     .or_default();
                 for w in &r.written {
+                    let w = w.trim_start_matches(MIXED);
                     slot.extend(ctx.resolve(names, &r.key, &r.namespace, w, true));
                 }
             }
@@ -2280,11 +2290,14 @@ impl Read {
             };
             for r in &raws {
                 for w in &r.written {
+                    let base = w.trim_start_matches(MIXED);
                     let Some((keys, settled)) =
-                        place(r.file, &r.key, &r.namespace, w, true)
+                        place(r.file, &r.key, &r.namespace, base, true)
                     else {
                         continue;
                     };
+                    // The mixin may declare what the class it is handed does.
+                    let settled = settled && base.len() == w.len();
                     let slot = links
                         .entry(r.language.clone())
                         .or_default()
