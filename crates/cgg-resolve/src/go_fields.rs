@@ -1642,8 +1642,19 @@ fn typed(r: &RefRecord) -> bool {
 impl GoTypes {
     /// What outside the tree has a value written into `to`.
     fn holder(&self, to: &Slot, heads: &[Option<Ty>], file: FileId) -> Option<Holder> {
+        // An interface of the standard library whose methods cgg knows.
+        let listed = |path: &str, name: &str| {
+            !path.contains('.') && {
+                let name = format!("{}.{name}", path.rsplit('/').next().unwrap_or(path));
+                let mut known = cgg_core::stdlib::GO_STDLIB_INTERFACES.iter();
+                known.any(|(n, _)| *n == name)
+            }
+        };
         let of = |path: String, name: &str, slot: usize| Holder {
-            any: slot > 0 && cgg_core::stdlib::GO_VALUE_PACKAGES.contains(&path.as_str()),
+            any: match slot {
+                0 => listed(&path, name),
+                _ => cgg_core::stdlib::GO_VALUE_PACKAGES.contains(&path.as_str()),
+            },
             by: match name.is_empty() {
                 true => path,
                 false => format!("{path}.{name}"),
