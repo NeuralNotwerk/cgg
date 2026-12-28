@@ -74,6 +74,7 @@ impl LanguagePlugin for ScalaPlugin {
             value_fields: Vec::new(),
             last_call: None,
             generic_types: Default::default(),
+            scopes: Default::default(),
             bodies: if tree.root_node().has_error() {
                 super::scala_types::type_bodies(source)
             } else {
@@ -132,6 +133,8 @@ struct ScalaWalker<'a> {
     /// The last call the innermost method, class or object being walked
     /// makes outside the declarations nested in it.
     last_call: Option<u32>,
+    /// The scopes around the node being walked.
+    scopes: crate::scala_patterns::Scopes<'a>,
     /// The names of the types written with type arguments.
     generic_types: std::collections::BTreeSet<&'a str>,
     /// In a file whose tree has errors, its types as the text delimits
@@ -293,7 +296,7 @@ impl<'a> ScalaWalker<'a> {
         }
     }
 
-    fn walk(&mut self, node: Node) {
+    fn walk(&mut self, node: Node<'a>) {
         let entered = if self.bodies.is_empty() || !declares(node.kind()) {
             0
         } else {
@@ -316,8 +319,9 @@ impl<'a> ScalaWalker<'a> {
         self.bases.truncate(self.bases.len() - entered);
     }
 
-    fn walk_node(&mut self, node: Node) {
+    fn walk_node(&mut self, node: Node<'a>) {
         crate::closure_types::record("scala", node, self.source, self.facts);
+        crate::scala_patterns::record(node, self.source, self.facts, &mut self.scopes);
         match node.kind() {
             "generic_type" => {
                 if let Some(name) = node
@@ -814,7 +818,8 @@ impl<'a> ScalaWalker<'a> {
         });
     }
 
-    fn walk_children(&mut self, node: Node) {
+    fn walk_children(&mut self, node: Node<'a>) {
+        self.scopes.around.push(node);
         let mut c = node.walk();
         if c.goto_first_child() {
             loop {
@@ -824,6 +829,7 @@ impl<'a> ScalaWalker<'a> {
                 }
             }
         }
+        self.scopes.around.pop();
     }
 
     fn record_def(&mut self, name: &str, node: Node, variant: DefVariant) {

@@ -11,6 +11,7 @@
 
 use crate::closure_types::{CONSTRUCTOR_PATTERN, nominal};
 use cgg_core::{FileFacts, ScopedType};
+use std::collections::HashMap;
 use tree_sitter::Node;
 
 /// The type of a value a pattern takes apart.
@@ -25,21 +26,50 @@ enum Of<'t> {
     Value(Node<'t>),
 }
 
+/// What the walk of a file knows of the scopes around the node it is at: a
+/// node's parent and siblings take the tree a scan each time.
+#[derive(Default, Debug)]
+pub struct Scopes<'t> {
+    /// The nodes around, the file first.
+    pub around: Vec<Node<'t>>,
+    /// The declarations of each scope read, by its node and their names.
+    declared: HashMap<usize, HashMap<&'t str, Vec<Declared<'t>>>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Declared<'t> {
+    start: usize,
+    function: bool,
+    /// The type written, where one is and it can be read.
+    ty: Option<Node<'t>>,
+}
+
 /// Records what the patterns of `node`, a `case`, a `val` or a generator,
 /// bind.
-pub fn record(node: Node, src: &[u8], facts: &mut FileFacts) {
+pub fn record<'t>(
+    node: Node<'t>,
+    src: &'t [u8],
+    facts: &mut FileFacts,
+    scopes: &mut Scopes<'t>,
+) {
     let field = |f: &str| node.child_by_field_name(f);
     let (pattern, of, start, end) = match node.kind() {
         "case_clause" => {
             let Some(p) = field("pattern") else { return };
-            (p, matched(node, src), node.start_byte(), node.end_byte())
+            (
+                p,
+                matched(&scopes.around, src),
+                node.start_byte(),
+                node.end_byte(),
+            )
         }
         // `val (a, b) = pair()`.
         "val_definition" | "var_definition" => {
             let Some(p) = field("pattern").filter(|p| p.kind() != "identifier") else {
                 return;
             };
-            let Some(block) = node.parent().filter(|b| b.kind() != "template_body")
+            let Some(block) =
+                scopes.around.last().filter(|b| b.kind() != "template_body")
             else {
                 return;
             };
@@ -56,8 +86,8 @@ pub fn record(node: Node, src: &[u8], facts: &mut FileFacts) {
             ) else {
                 return;
             };
-            let end = std::iter::successors(node.parent(), |p| p.parent())
-                .take(3)
+            let mut around = scopes.around.iter().rev().take(3);
+            let end = around
                 .find(|p| p.kind() == "for_expression")
                 .map(|f| f.end_byte());
             let Some(end) = end.filter(|_| p.id() != value.id()) else {
@@ -78,6 +108,7 @@ pub fn record(node: Node, src: &[u8], facts: &mut FileFacts) {
     let mut b = Binder {
         src,
         facts,
+        scopes,
         start: start as u32,
         end: end as u32,
     };
@@ -86,14 +117,15 @@ pub fn record(node: Node, src: &[u8], facts: &mut FileFacts) {
 
 /// What `case` clauses match: the value of a `match`, or what the method of a
 /// collection hands its function (`xs.map { case (a, b) => … }`).
-fn matched<'t>(clause: Node<'t>, src: &[u8]) -> Option<Of<'t>> {
-    let block = clause.parent()?;
-    let mut around = block.parent()?;
+fn matched<'t>(scopes: &[Node<'t>], src: &[u8]) -> Option<Of<'t>> {
+    let mut out = scopes.iter().rev().copied();
+    out.next()?;
+    let mut around = out.next()?;
     if around.kind() == "match_expression" {
         return around.child_by_field_name("value").map(Of::Value);
     }
     if around.kind() == "block" && around.named_child_count() == 1 {
-        around = around.parent()?;
+        around = out.next()?;
     }
     if around.kind() != "call_expression" {
         return None;
@@ -129,15 +161,16 @@ fn matched<'t>(clause: Node<'t>, src: &[u8]) -> Option<Of<'t>> {
     .flatten()
 }
 
-struct Binder<'f, 's> {
-    src: &'s [u8],
+struct Binder<'f, 't> {
+    src: &'t [u8],
     facts: &'f mut FileFacts,
+    scopes: &'f mut Scopes<'t>,
     start: u32,
     end: u32,
 }
 
-impl<'s> Binder<'_, 's> {
-    fn text(&self, n: Node) -> &'s str {
+impl<'t> Binder<'_, 't> {
+    fn text(&self, n: Node) -> &'t str {
         n.utf8_text(self.src).unwrap_or("")
     }
 
@@ -153,7 +186,7 @@ impl<'s> Binder<'_, 's> {
         }
     }
 
-    fn bind(&mut self, pattern: Node, of: Option<Of>, depth: usize) {
+    fn bind(&mut self, pattern: Node<'t>, of: Option<Of<'t>>, depth: usize) {
         if depth > 32 {
             return;
         }
@@ -186,7 +219,7 @@ impl<'s> Binder<'_, 's> {
                 if let Some(Of::Type(ty)) = of
                     && variable(self.text(pattern))
                     && let Some(name) = nominal("scala", self.text(ty))
-                    && !type_parameter(ty, name, self.src)
+                    && !self.type_parameter(name)
                 {
                     self.push(pattern, name.to_string());
                 }
@@ -262,22 +295,34 @@ impl<'s> Binder<'_, 's> {
 
     /// `of` as a type, where the file writes it. `whole`: it is the value
     /// matched itself.
-    fn settled<'t>(&self, of: Of<'t>, whole: bool) -> Option<Of<'t>> {
+    fn settled(&mut self, of: Of<'t>, whole: bool) -> Option<Of<'t>> {
         match of {
             Of::Value(v) if v.kind() == "tuple_expression" => Some(of),
             Of::Value(v) => {
-                let ty = written_type(v, self.src)?;
+                let ty = self.scopes.written_type(v, self.src)?;
                 // A name for the whole value: `crate::value_copies`.
                 (!whole || !matches!(ty.kind(), "type_identifier"))
                     .then_some(Of::Type(ty))
             }
-            Of::Each(v) => self.element(Of::Type(written_type(v, self.src)?)),
+            Of::Each(v) => {
+                let ty = self.scopes.written_type(v, self.src)?;
+                self.element(Of::Type(ty))
+            }
             of => Some(of),
         }
     }
 
+    /// Whether `name` is a type parameter of a definition around.
+    fn type_parameter(&self, name: &str) -> bool {
+        self.scopes
+            .around
+            .iter()
+            .filter_map(|p| type_parameters(*p))
+            .any(|p| words(self.text(p)).any(|w| w == name))
+    }
+
     /// What one element of a value of the type `of` is.
-    fn element<'t>(&self, of: Of<'t>) -> Option<Of<'t>> {
+    fn element(&self, of: Of<'t>) -> Option<Of<'t>> {
         let Of::Type(t) = of else { return None };
         if t.kind() != "generic_type" {
             return None;
@@ -349,134 +394,225 @@ fn type_arguments<'t>(t: Node<'t>, of: &str, src: &[u8]) -> Option<Vec<Node<'t>>
         .flatten()
 }
 
-/// Whether `name`, in the type at `at`, is a type parameter of a definition
-/// around it.
-fn type_parameter(at: Node, name: &str, src: &[u8]) -> bool {
-    std::iter::successors(at.parent(), |p| p.parent())
-        .filter_map(|p| p.child_by_field_name("type_parameters"))
-        .filter_map(|p| p.utf8_text(src).ok())
-        .any(|t| {
-            t.split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .any(|w| w == name)
-        })
+/// The type parameters `def` declares.
+fn type_parameters(def: Node) -> Option<Node> {
+    if !matches!(
+        def.kind(),
+        "function_definition"
+            | "function_declaration"
+            | "class_definition"
+            | "trait_definition"
+            | "enum_definition"
+    ) {
+        return None;
+    }
+    let mut c = def.walk();
+    def.named_children(&mut c)
+        .find(|n| n.kind() == "type_parameters")
 }
 
-/// How many declarations of the scopes around a value are read for it.
-const LOOKED_AT: usize = 2048;
+/// The names a pattern, a parameter list or an enumerator may bind.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+}
 
-/// The type the file writes for `value`: a name's, by its declaration in the
-/// nearest scope that has one, or a function's result.
-fn written_type<'t>(value: Node<'t>, src: &[u8]) -> Option<Node<'t>> {
-    let (name, called) = match value.kind() {
-        "identifier" => (value, false),
-        "call_expression" => (
-            value
-                .child_by_field_name("function")
-                .filter(|f| f.kind() == "identifier")?,
-            true,
-        ),
-        _ => return None,
-    };
-    let name = name.utf8_text(src).ok()?;
-    let is = |n: Option<Node>| n.is_some_and(|n| n.utf8_text(src) == Ok(name));
-    let mut left = LOOKED_AT;
-    let mut below = value;
-    while let Some(scope) = below.parent() {
-        match scope.kind() {
-            "function_definition" => {
-                let mut c = scope.walk();
-                for list in scope.children_by_field_name("parameters", &mut c) {
-                    for p in children(list) {
-                        if is(p.child_by_field_name("name")) {
-                            return p
-                                .child_by_field_name("type")
-                                .filter(|t| !called && plain(*t));
-                        }
-                    }
-                }
+impl<'t> Scopes<'t> {
+    /// The type the file writes for `value`: a name's, by its declaration in
+    /// the nearest scope that has one, or a function's result.
+    fn written_type(&mut self, value: Node<'t>, src: &'t [u8]) -> Option<Node<'t>> {
+        let (name, called) = match value.kind() {
+            "identifier" => (value, false),
+            "call_expression" => (
+                value
+                    .child_by_field_name("function")
+                    .filter(|f| f.kind() == "identifier")?,
+                true,
+            ),
+            _ => return None,
+        };
+        let name = name.utf8_text(src).ok()?;
+        let at = value.start_byte();
+        for i in (0..self.around.len()).rev() {
+            let scope = self.around[i];
+            let members = scope.kind() == "template_body";
+            let ordered = matches!(
+                scope.kind(),
+                "block" | "indented_block" | "compilation_unit" | "for_expression"
+            );
+            // What is bound in the pattern of the clause itself.
+            if scope.kind() == "case_clause"
+                && scope
+                    .child_by_field_name("pattern")
+                    .is_none_or(|p| p.end_byte() > at)
+            {
+                continue;
             }
-            "class_definition" => {
-                let mut c = scope.walk();
-                for list in scope.children_by_field_name("class_parameters", &mut c) {
-                    for p in children(list) {
-                        if is(p.child_by_field_name("name")) {
-                            return p
-                                .child_by_field_name("type")
-                                .filter(|t| !called && plain(*t));
-                        }
-                    }
-                }
+            let declared = self
+                .declared
+                .entry(scope.id())
+                .or_insert_with(|| declarations(scope, src));
+            let Some(all) = declared.get(name) else {
+                continue;
+            };
+            let mut seen = all.iter().filter(|d| {
+                // A local function may be declared further on.
+                members || d.function || !ordered || d.start < at
+            });
+            let Some(last) = seen.next_back() else {
+                continue;
+            };
+            if last.function != called {
+                return None;
             }
-            // Names bound here have no written type, or one another pattern
-            // gives.
-            "lambda_expression" | "case_clause" | "for_expression" => {
-                let binders = match scope.kind() {
-                    "lambda_expression" => scope.child_by_field_name("parameters"),
-                    "case_clause" => scope.child_by_field_name("pattern"),
-                    _ => scope.child_by_field_name("enumerators"),
-                };
-                if binders
-                    .filter(|b| b.id() != below.id())
-                    .and_then(|b| b.utf8_text(src).ok())
-                    .is_some_and(|t| {
-                        t.split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                            .any(|w| w == name)
-                    })
-                {
-                    return None;
-                }
-            }
-            "block" | "indented_block" | "template_body" | "compilation_unit" => {
-                let members = scope.kind() == "template_body";
-                let mut found: Option<Node> = None;
-                let mut c = scope.walk();
-                for d in scope.named_children(&mut c) {
-                    left = left.checked_sub(1)?;
-                    if !members && d.start_byte() >= below.start_byte() {
-                        // A local function may be declared further on.
-                        if d.kind() != "function_definition" {
-                            continue;
-                        }
-                    }
-                    match d.kind() {
-                        "val_definition" | "var_definition" | "val_declaration"
-                        | "var_declaration" => {
-                            let p = d
-                                .child_by_field_name("pattern")
-                                .or_else(|| d.child_by_field_name("name"));
-                            if is(p) {
-                                found = d.child_by_field_name("type");
-                                if called || found.is_none() {
-                                    return None;
-                                }
-                            }
-                        }
-                        "function_definition" | "function_declaration"
-                            if is(d.child_by_field_name("name")) =>
-                        {
-                            let ty = d.child_by_field_name("return_type")?;
-                            if found.is_some_and(|f| {
-                                f.utf8_text(src).ok() != ty.utf8_text(src).ok()
-                            }) {
-                                return None;
-                            }
-                            found = Some(ty);
-                        }
-                        _ => {}
-                    }
-                }
-                if let Some(found) = found {
-                    return Some(found).filter(|t| plain(*t));
-                }
-            }
-            _ => {}
+            let ty = last.ty.filter(|t| plain(*t))?;
+            let same = |d: &Declared| {
+                d.ty.is_some_and(|t| t.utf8_text(src) == ty.utf8_text(src))
+            };
+            return (!called || seen.all(same)).then_some(ty);
         }
-        below = scope;
+        None
     }
-    None
+}
+
+/// What `scope` declares, by name.
+fn declarations<'t>(
+    scope: Node<'t>,
+    src: &'t [u8],
+) -> HashMap<&'t str, Vec<Declared<'t>>> {
+    let mut out: HashMap<&str, Vec<Declared>> = HashMap::new();
+    let mut add = |name: &'t str, start: usize, function: bool, ty: Option<Node<'t>>| {
+        out.entry(name).or_default().push(Declared {
+            start,
+            function,
+            ty,
+        });
+    };
+    match scope.kind() {
+        "function_definition" | "class_definition" => {
+            let field = match scope.kind() {
+                "class_definition" => "class_parameters",
+                _ => "parameters",
+            };
+            let mut c = scope.walk();
+            for list in scope.children_by_field_name(field, &mut c) {
+                for p in children(list) {
+                    if let Some(name) = p.child_by_field_name("name") {
+                        let ty = p.child_by_field_name("type");
+                        add(name.utf8_text(src).unwrap_or(""), p.start_byte(), false, ty);
+                    }
+                }
+            }
+        }
+        // Names bound here have no written type, or one a pattern gives.
+        "lambda_expression" | "case_clause" | "for_expression" => {
+            let field = match scope.kind() {
+                "lambda_expression" => "parameters",
+                "case_clause" => "pattern",
+                _ => "enumerators",
+            };
+            if let Some(b) = scope.child_by_field_name(field) {
+                for w in words(b.utf8_text(src).unwrap_or("")) {
+                    add(w, b.start_byte(), false, None);
+                }
+            }
+        }
+        "block" | "indented_block" | "template_body" | "compilation_unit" => {
+            for d in children(scope) {
+                match d.kind() {
+                    "val_definition" | "var_definition" | "val_declaration"
+                    | "var_declaration" => {
+                        let p = d
+                            .child_by_field_name("pattern")
+                            .or_else(|| d.child_by_field_name("name"));
+                        let Some(p) = p else { continue };
+                        if p.kind() == "identifier" {
+                            let ty = d.child_by_field_name("type");
+                            add(
+                                p.utf8_text(src).unwrap_or(""),
+                                d.start_byte(),
+                                false,
+                                ty,
+                            );
+                        } else {
+                            for w in words(p.utf8_text(src).unwrap_or("")) {
+                                add(w, d.start_byte(), false, None);
+                            }
+                        }
+                    }
+                    "function_definition" | "function_declaration" => {
+                        if let Some(name) = d.child_by_field_name("name") {
+                            // `def f[T](): (T, Int)` says it by the call.
+                            let ty = d
+                                .child_by_field_name("return_type")
+                                .filter(|_| type_parameters(d).is_none());
+                            add(
+                                name.utf8_text(src).unwrap_or(""),
+                                d.start_byte(),
+                                true,
+                                ty,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 /// Whether a type is a class's, a class's with arguments or a tuple's.
 fn plain(ty: Node) -> bool {
     matches!(ty.kind(), "type_identifier" | "generic_type" | "tuple_type")
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::LanguagePlugin;
+    use std::path::Path;
+
+    #[test]
+    fn patterns_give_their_variables_types() {
+        let src = "object M {\n  def f[T](xs: List[Foo], m: Map[K1, Foo], t: (T, Foo)) = {\n    \
+             xs.foreach { case y: Bar => y.run() }\n    \
+             xs.foreach { case Some(w) => w }\n    \
+             m.map { case (k, v) => v.run() }\n    \
+             t match { case (a, b) => b.run() }\n    \
+             xs match { case h :: r => h.run() }\n    \
+             e match { case Cast(c, _) => c.run() }\n    \
+             val (t, u) = other()\n    \
+             t match { case (p, q) => q.run() }\n  }\n}\n";
+        let plugin = crate::plugins::scala::ScalaPlugin;
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_scala::LANGUAGE.into())
+            .unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        let facts = plugin.extract(
+            &crate::ExtractCtx::plain(),
+            cgg_core::ids::FileId::new(0),
+            Path::new("M.scala"),
+            &tree,
+            src.as_bytes(),
+        );
+        let got: Vec<String> = facts
+            .scoped_types
+            .iter()
+            .map(|t| format!("{} {}", t.name, t.type_name))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "y Bar",
+                "k K1",
+                "v Foo",
+                "b Foo",
+                "h Foo",
+                "r List",
+                "c Cast(…0/2)"
+            ]
+        );
+    }
 }

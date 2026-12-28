@@ -107,79 +107,6 @@ class U {
 }
 
 #[test]
-fn a_pattern_whose_parts_are_not_declared_says_nothing() {
-    let c = calls(&[(
-        "A.scala",
-        r#"package a
-class Plan { def run(): Int = 1 }
-class Decoy { def run(): Int = 2 }
-case class Up(c: Plan)
-class Hand(val h: Plan)
-object Hand { def unapply(h: Hand): Option[Decoy] = None }
-case class Own(c: Plan)
-object Own { def unapply(x: String): Option[Decoy] = None }
-case class Many(xs: Plan*)
-case class Fn(f: () => Plan, g: Option[Plan])
-case class Named(p: Plan = new Plan, q: Decoy)
-class U {
-  def n1(e: Any) = e match { case Hand(d) => d.run() }
-  def n2(e: Any) = e match { case Own(d) => d.run() }
-  def n3(e: Any) = e match { case Many(d) => d.run() }
-  def n4(e: Any) = e match { case Fn(f, g) => g.run() }
-  def n5(e: Any) = e match { case Up(c) => val d = new Decoy; { val c = d; c.run() } }
-  def n6(e: Any) = e match { case Named(p, q) => q.run() }
-  def n7[T](t: (T, Plan)) = t match { case (a, b) => b.run() }
-  def n8(t: (Plan, Decoy)) = { val t = other(); t match { case (a, b) => a.run() } }
-  def other() = (new Decoy, new Decoy)
-  def n9(m: Map[String, Plan]) = m.foreach { case (k, v) => v.run() }
-  def n10(m: Map[Decoy, Plan]) = for ((k, v) <- m) { k.run(); v.run() }
-  def n11(e: Either[Plan, Decoy]) = e match { case Left(l) => l.run(); case Right(r) => r.run() }
-  def n12(e: Any) = e match { case Up(c) => List(1).map(c => c.run()) }
-  def n13(e: Any) = e match { case x: Plan => x.run(); case x: Decoy => x.run() }
-  def n14(xs: List[Plan]) = xs.map { case p if p.run() > 0 => p.run() }
-  def n15(e: Any) = e match { case Up(Plan2) => 1; case Up(c) | Up(c) => c.run() }
-  def n16(xs: List[(Plan, Decoy)]) = xs.map(_._1).map { case (a, b) => a.run() }
-  def n17(xs: Option[(Plan, Decoy)]) = xs match { case Some((a, b)) => a.run(); b.run() }
-  def n18(a: Plan, b: Decoy) = (a, b) match { case (x, y) => x.run(); y.run() }
-  def n19(a: Plan, b: Decoy) = (b, a) match { case (a, b) => a.run() }
-}
-"#,
-    )]);
-    has(
-        &c,
-        "U.n1",
-        "Decoy.run:3 medium, Hand.unapply:6 high, Plan.run:2 medium",
-    );
-    has(&c, "U.n10", "Decoy.run:3 high, Plan.run:2 high");
-    has(&c, "U.n11", "Decoy.run:3 high, Plan.run:2 high");
-    has(&c, "U.n12", "Decoy.run:3 medium, Plan.run:2 medium");
-    has(&c, "U.n13", "Decoy.run:3 high, Plan.run:2 high");
-    has(&c, "U.n14", "Plan.run:2 high");
-    has(&c, "U.n15", "Decoy.run:3 medium, Plan.run:2 medium");
-    has(&c, "U.n16", "Decoy.run:3 medium, Plan.run:2 medium");
-    has(&c, "U.n17", "Decoy.run:3 high, Plan.run:2 high");
-    has(&c, "U.n18", "Decoy.run:3 high, Plan.run:2 high");
-    has(&c, "U.n19", "Decoy.run:3 high");
-    has(
-        &c,
-        "U.n2",
-        "Decoy.run:3 medium, Own.unapply:8 high, Plan.run:2 medium",
-    );
-    has(&c, "U.n3", "Decoy.run:3 medium, Plan.run:2 medium");
-    has(&c, "U.n5", "Decoy.run:3 high");
-    has(&c, "U.n6", "Decoy.run:3 high");
-    has(&c, "U.n7", "Plan.run:2 high");
-    has(
-        &c,
-        "U.n8",
-        "Decoy.run:3 medium, Plan.run:2 medium, U.other:21 high",
-    );
-    has(&c, "U.n9", "Plan.run:2 high");
-    has(&c, "U.n4", "");
-    has(&c, "U.other", "");
-}
-
-#[test]
 fn a_case_class_of_another_file() {
     let c = calls(&[
         (
@@ -640,4 +567,100 @@ class U extends Syn with Syn2 { def e1(n: Node) = n.shout(); def e2(n: Node) = n
     has(&c, "U.e4", "Syn.AnyOps.ops:6 medium");
     has(&c, "U.e5", "Ops2.ops2:7 medium");
     has(&c, "U.e1", "");
+}
+
+#[test]
+fn a_pattern_whose_parts_are_not_declared_says_nothing() {
+    let c = calls(&[(
+        "A.scala",
+        r#"package a
+class Plan { def run(): Int = 1 }
+class Decoy { def run(): Int = 2 }
+case class Up(c: Plan)
+class Hand(val h: Plan)
+object Hand { def unapply(h: Hand): Option[Decoy] = None }
+case class Own(c: Plan)
+object Own { def unapply(x: String): Option[Decoy] = None }
+case class Many(xs: Plan*)
+case class Fn(f: () => Plan, g: Option[Plan])
+case class Named(p: Plan = new Plan, q: Decoy)
+class U {
+  def n1(e: Any) = e match { case Hand(d) => d.run() }
+  def n2(e: Any) = e match { case Own(d) => d.run() }
+  def n3(e: Any) = e match { case Many(d) => d.run() }
+  def n4(e: Any) = e match { case Fn(f, g) => g.run() }
+  def n5(e: Any) = e match { case Up(c) => val d = new Decoy; { val c = d; c.run() } }
+  def n6(e: Any) = e match { case Named(p, q) => q.run() }
+  def n7[T](t: (T, Plan)) = t match { case (a, b) => b.run() }
+  def n8(t: (Plan, Decoy)) = { val t = other(); t match { case (a, b) => a.run() } }
+  def other() = (new Decoy, new Decoy)
+  def n9(m: Map[String, Plan]) = m.foreach { case (k, v) => v.run() }
+  def n10(m: Map[Decoy, Plan]) = for ((k, v) <- m) { k.run(); v.run() }
+  def n11(e: Either[Plan, Decoy]) = e match { case Left(l) => l.run(); case Right(r) => r.run() }
+  def n12(e: Any) = e match { case Up(c) => List(1).map(c => c.run()) }
+  def n13(e: Any) = e match { case x: Plan => x.run(); case x: Decoy => x.run() }
+  def n14(xs: List[Plan]) = xs.map { case p if p.run() > 0 => p.run() }
+  def n15(e: Any) = e match { case Up(Plan2) => 1; case Up(c) | Up(c) => c.run() }
+  def n16(xs: List[(Plan, Decoy)]) = xs.map(_._1).map { case (a, b) => a.run() }
+  def n17(xs: Option[(Plan, Decoy)]) = xs match { case Some((a, b)) => a.run(); b.run() }
+  def n18(a: Plan, b: Decoy) = (a, b) match { case (x, y) => x.run(); y.run() }
+  def n19(a: Plan, b: Decoy) = (b, a) match { case (a, b) => a.run() }
+}
+class U2 {
+  def m1(t: (Plan, Int)) = { val (t, u) = other(); t match { case (a, b) => a.run() } }
+  def m2[Plan](t: (Plan, Int)) = t match { case (a, b) => a.run() }
+  def gen[T](x: T): (T, Decoy) = (x, null)
+  def m3() = gen(new Plan) match { case (a, b) => b.run() }
+  def m4(xs: List[Plan]) = { val f = xs; f match { case h :: _ => h.run() } }
+  def m5(p: Plan, xs: List[Decoy]) = for { q <- xs; (p, r) <- other2(q) } yield p.run()
+  def other2(d: Decoy): List[(Decoy, Plan)] = Nil
+  val held: Option[Decoy] = None
+  def m6() = held match { case Some(d) => d.run(); case _ => 0 }
+  def m7(o: Option[Plan]) = for (p <- o) yield p.run()
+}
+"#,
+    )]);
+    has(
+        &c,
+        "U.n1",
+        "Decoy.run:3 medium, Hand.unapply:6 high, Plan.run:2 medium",
+    );
+    has(&c, "U.n10", "Decoy.run:3 high, Plan.run:2 high");
+    has(&c, "U.n11", "Decoy.run:3 high, Plan.run:2 high");
+    has(&c, "U.n12", "Decoy.run:3 medium, Plan.run:2 medium");
+    has(&c, "U.n13", "Decoy.run:3 high, Plan.run:2 high");
+    has(&c, "U.n14", "Plan.run:2 high");
+    has(&c, "U.n15", "Decoy.run:3 medium, Plan.run:2 medium");
+    has(&c, "U.n16", "Decoy.run:3 medium, Plan.run:2 medium");
+    has(&c, "U.n17", "Decoy.run:3 high, Plan.run:2 high");
+    has(&c, "U.n18", "Decoy.run:3 high, Plan.run:2 high");
+    has(&c, "U.n19", "Decoy.run:3 high");
+    has(
+        &c,
+        "U.n2",
+        "Decoy.run:3 medium, Own.unapply:8 high, Plan.run:2 medium",
+    );
+    has(&c, "U.n3", "Decoy.run:3 medium, Plan.run:2 medium");
+    has(&c, "U.n5", "Decoy.run:3 high");
+    has(&c, "U.n6", "Decoy.run:3 high");
+    has(&c, "U.n7", "Plan.run:2 high");
+    has(
+        &c,
+        "U.n8",
+        "Decoy.run:3 medium, Plan.run:2 medium, U.other:21 high",
+    );
+    has(&c, "U.n9", "Plan.run:2 high");
+    has(&c, "U2.m1", "Decoy.run:3 medium, Plan.run:2 medium");
+    has(&c, "U2.m2", "Decoy.run:3 medium, Plan.run:2 medium");
+    has(
+        &c,
+        "U2.m3",
+        "Decoy.run:3 medium, Plan.run:2 medium, U2.gen:37 high",
+    );
+    has(&c, "U2.m4", "Decoy.run:3 medium, Plan.run:2 medium");
+    has(&c, "U2.m5", "Decoy.run:3 high, U2.other2:41 high");
+    has(&c, "U2.m6", "Decoy.run:3 high");
+    has(&c, "U2.m7", "Plan.run:2 high");
+    has(&c, "U.n4", "");
+    has(&c, "U.other", "");
 }

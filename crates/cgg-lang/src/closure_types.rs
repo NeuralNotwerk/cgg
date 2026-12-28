@@ -12,8 +12,7 @@
 //! * Dart `function_expression` — `(Foo x) => …`, `(Foo x) { … }`
 //! * C# `lambda_expression` — `(Foo x) => …`, `(Foo? x) => { … }`
 //! * Scala `lambda_expression` — `(x: Foo) => …`; `case_clause` —
-//!   and the other patterns:
-//!   [`crate::scala_patterns`]
+//!   and the other patterns: [`crate::scala_patterns`], which the walker calls
 
 use cgg_core::{FileFacts, ScopedType};
 use tree_sitter::Node;
@@ -66,9 +65,6 @@ pub fn record(lang: &str, node: Node, src: &[u8], facts: &mut FileFacts) {
                     .collect()
             })
             .unwrap_or_default(),
-        ("scala", "case_clause" | "val_definition" | "var_definition" | "enumerator") => {
-            return crate::scala_patterns::record(node, src, facts);
-        }
         _ => return,
     };
     if params.is_empty() {
@@ -95,7 +91,7 @@ pub fn record(lang: &str, node: Node, src: &[u8], facts: &mut FileFacts) {
 }
 
 /// Written after the type of a Scala `x @ Foo(…)` pattern's variable;
-/// `cgg_resolve::member_types::settle_scala_patterns` removes it, or the
+/// `cgg_resolve::scala_values::settle_patterns` removes it, or the
 /// entry where `Foo` is an extractor.
 pub const CONSTRUCTOR_PATTERN: &str = "(…)";
 
@@ -309,7 +305,7 @@ mod tests {
         let names: Vec<(&str, &str)> =
             v.iter().map(|(n, t, _)| (n.as_str(), t.as_str())).collect();
         // Near misses: an untyped parameter and a primitive one.
-        assert_eq!(names, vec![("x", "Foo"), ("y", "Bar")]);
+        assert_eq!(names, vec![("x", "Foo")]);
         assert!(v[0].2.starts_with("(Foo x)") && v[0].2.ends_with('}'));
     }
 
@@ -393,14 +389,14 @@ mod tests {
     }
 
     #[test]
-    fn scala_typed_lambdas_and_patterns_are_scoped() {
+    fn scala_typed_lambdas_are_scoped() {
         let v = scoped(
             "scala",
             tree_sitter_scala::LANGUAGE.into(),
-            "object M {\n  def f(xs: List[Foo]): Unit = {\n    xs.foreach((x: Foo) => x.run())\n    xs.foreach { case y: Bar => y.run() }\n    xs.foreach(z => z.run())\n    xs.foreach { case Some(w) => w }\n  }\n}\n",
+            "object M {\n  def f(xs: List[Foo]): Unit = {\n    xs.foreach((x: Foo) => x.run())\n    xs.foreach(z => z.run())\n  }\n}\n",
         );
         let names: Vec<(&str, &str)> =
             v.iter().map(|(n, t, _)| (n.as_str(), t.as_str())).collect();
-        assert_eq!(names, vec![("x", "Foo"), ("y", "Bar")]);
+        assert_eq!(names, vec![("x", "Foo")]);
     }
 }
