@@ -3499,6 +3499,38 @@ pub struct JsFacts {
     /// name it does not declare, `declare global { … }`. `*` when it copies
     /// names it does not write out (`Object.assign(global, helpers)`).
     pub global_names: Vec<String>,
+    /// The constructor parameters its classes keep in a field.
+    pub stored_params: Vec<JsStoredParam>,
+    /// The functions it may hand to constructors.
+    pub handed: Vec<JsHanded>,
+}
+
+/// `this.check = check` in a constructor taking `check`, or a TypeScript
+/// parameter property.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JsStoredParam {
+    /// The constructor's [`DefRecord::start_byte`].
+    pub method: u32,
+    pub field: String,
+    pub index: u32,
+    /// The key it is read from, for `constructor({ check })`.
+    pub key: String,
+}
+
+/// One argument of `new Runner(doCheck, { done: this.onDone })`, or of
+/// `super(…)`, that may name a function.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JsHanded {
+    /// The class as written; `super` for a base's constructor.
+    pub class: String,
+    pub index: u32,
+    /// The key it is written under, in an object literal.
+    pub key: String,
+    /// `doCheck`, `this.onDone`.
+    pub value: String,
+    pub value_byte: u32,
+    /// The method the call is written in, for `this` and `super`.
+    pub method: Option<u32>,
 }
 
 /// Python: how the file reads the dicts it or another file builds, the

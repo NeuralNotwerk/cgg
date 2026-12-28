@@ -80,7 +80,7 @@ impl LanguagePlugin for TypeScriptPlugin {
         );
         w.walk(tree.root_node());
         let assigned = std::mem::take(&mut w.assigned_requires);
-        let built = std::mem::take(&mut w.built_fields);
+        let mut built = std::mem::take(&mut w.built_fields);
         let js = std::mem::take(&mut w.names).finish(tree.root_node(), source, w.facts);
         let mut out = facts;
         super::javascript::scope_assigned_requires(&mut out, &assigned, tree, source);
@@ -92,7 +92,12 @@ impl LanguagePlugin for TypeScriptPlugin {
         super::ts_namespaces::hiding(tree.root_node(), source, &mut out);
         super::ts_namespaces::keep_own_value_reads(&mut out);
         super::vuex::collect(tree.root_node(), source, &mut out);
+        built.extend(super::js_fields::built_by_functions(
+            tree.root_node(),
+            source,
+        ));
         super::javascript::settle_built_fields(&mut out, built);
+        super::javascript::note_stored(&mut out, tree.root_node(), source);
         // Angular: injector-constructed classes, and the members their
         // templates call.
         super::angular::collect(tree, source, path, ctx.tree_files(), &mut out);

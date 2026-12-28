@@ -45,6 +45,7 @@ pub use java_lombok::{
 };
 pub(crate) mod angular;
 pub mod javascript;
+mod js_fields;
 mod js_objects;
 mod js_properties;
 mod js_scope;

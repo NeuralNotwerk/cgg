@@ -30,10 +30,7 @@ fn family(lang: &str) -> &str {
 pub(crate) fn used_accessors(graph: &Graph, facts: &[FileFacts]) -> Vec<u32> {
     let mut read: HashSet<(&str, &str)> = HashSet::new();
     let mut written: HashSet<(&str, &str)> = HashSet::new();
-    for f in facts
-        .iter()
-        .filter(|f| reads_properties(&f.language))
-    {
+    for f in facts.iter().filter(|f| reads_properties(&f.language)) {
         let l = family(&f.language);
         read.extend(f.property_uses.read.iter().map(|n| (l, n.as_str())));
         written.extend(f.property_uses.written.iter().map(|n| (l, n.as_str())));

@@ -45,9 +45,9 @@ pub(super) fn collect(tree: &Tree, source: &[u8]) -> PropertyUses {
     'walk: loop {
         let n = cursor.node();
         let used = match n.kind() {
-            "member_expression" => {
-                n.child_by_field_name("property").map(|p| (text(p), usage(n, &around)))
-            }
+            "member_expression" => n
+                .child_by_field_name("property")
+                .map(|p| (text(p), usage(n, &around))),
             // `box["size"]`
             "subscript_expression" => n
                 .child_by_field_name("index")
@@ -158,6 +158,8 @@ fn named_to_a_reader<'s>(
             .and_then(|c| c.child_by_field_name("function"))
             .is_some_and(|f| {
                 let f = text(f);
-                f.starts_with("Reflect.") || f.ends_with("spyOn") || f.ends_with("spyOnProperty")
+                f.starts_with("Reflect.")
+                    || f.ends_with("spyOn")
+                    || f.ends_with("spyOnProperty")
             })
 }

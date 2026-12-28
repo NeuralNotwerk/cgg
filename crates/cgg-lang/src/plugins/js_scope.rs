@@ -60,7 +60,10 @@ fn pattern<'a>(n: Node, source: &'a [u8], out: &mut BTreeSet<&'a str>) {
                 pattern(p, source, out);
             }
         }
-        "array_pattern" | "object_pattern" | "rest_pattern" | "formal_parameters"
+        "array_pattern"
+        | "object_pattern"
+        | "rest_pattern"
+        | "formal_parameters"
         | "parenthesized_expression" => {
             let mut c = n.walk();
             for k in n.named_children(&mut c) {
@@ -151,7 +154,8 @@ impl<'a> Scope<'a> {
                     .strip_prefix("/*")
                     .map(str::trim_start)
                     .and_then(|t| {
-                        t.strip_prefix("globals").or_else(|| t.strip_prefix("global"))
+                        t.strip_prefix("globals")
+                            .or_else(|| t.strip_prefix("global"))
                     })
                     .filter(|t| t.starts_with(char::is_whitespace))
                 {
@@ -205,10 +209,11 @@ impl<'a> Scope<'a> {
             }
             "subscript_expression" if on_global => {
                 let key = left.child_by_field_name("index");
-                self.globals.insert(match key.filter(|k| k.kind() == "string") {
-                    Some(k) => text(k, source).trim_matches(['"', '\'']),
-                    None => "*",
-                });
+                self.globals
+                    .insert(match key.filter(|k| k.kind() == "string") {
+                        Some(k) => text(k, source).trim_matches(['"', '\'']),
+                        None => "*",
+                    });
             }
             _ => pattern(left, source, &mut self.assigned),
         }
@@ -228,17 +233,15 @@ impl<'a> Scope<'a> {
         let Some(args) = call.child_by_field_name("arguments") else {
             return;
         };
-        if !args
-            .named_child(0)
-            .is_some_and(|a| is_global(a, source))
-        {
+        if !args.named_child(0).is_some_and(|a| is_global(a, source)) {
             return;
         }
         let mut c = args.walk();
         for a in args.named_children(&mut c).skip(1) {
             match a.kind() {
                 "string" if !assign => {
-                    self.globals.insert(text(a, source).trim_matches(['"', '\'']));
+                    self.globals
+                        .insert(text(a, source).trim_matches(['"', '\'']));
                     return;
                 }
                 "object" if assign => {
@@ -306,6 +309,7 @@ impl<'a> Scope<'a> {
             unbound: unbound.into_iter().map(str::to_string).collect(),
             script,
             global_names: self.globals.into_iter().map(str::to_string).collect(),
+            ..JsFacts::default()
         };
         (js != JsFacts::default()).then(|| Box::new(js))
     }

@@ -2066,7 +2066,8 @@ impl Read {
                             .lines()
                             .map(str::trim)
                             .filter(|b| {
-                                !b.is_empty() && !b.trim_start_matches(MIXED).contains('(')
+                                !b.is_empty()
+                                    && !b.trim_start_matches(MIXED).contains('(')
                             })
                             .map(str::to_string)
                             .collect(),

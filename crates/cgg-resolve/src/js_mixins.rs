@@ -39,15 +39,17 @@ impl Mixins {
         if out.of.is_empty() {
             return out;
         }
-        let named: HashSet<&str> = out.of.values().flatten().map(String::as_str).collect();
+        let named: HashSet<&str> =
+            out.of.values().flatten().map(String::as_str).collect();
         for c in graph.callables.values() {
             if matches!(c.language.as_str(), "javascript" | "typescript")
                 && named.contains(c.simple_name.as_str())
             {
-                out.spans
-                    .entry(c.simple_name.clone())
-                    .or_default()
-                    .push((c.file, c.start_byte, c.end_byte));
+                out.spans.entry(c.simple_name.clone()).or_default().push((
+                    c.file,
+                    c.start_byte,
+                    c.end_byte,
+                ));
             }
         }
         out

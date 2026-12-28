@@ -68,7 +68,7 @@ impl LanguagePlugin for JavaScriptPlugin {
         let mut w = JsWalker::new(value_position_ctx(ctx, source), source, &mut facts);
         w.walk(tree.root_node());
         let assigned = std::mem::take(&mut w.assigned_requires);
-        let built = std::mem::take(&mut w.built_fields);
+        let mut built = std::mem::take(&mut w.built_fields);
         let js = std::mem::take(&mut w.names).finish(tree.root_node(), source, w.facts);
         let mut out = facts;
         scope_assigned_requires(&mut out, &assigned, tree, source);
@@ -80,7 +80,12 @@ impl LanguagePlugin for JavaScriptPlugin {
         if crate::longest_line_bytes(source) <= crate::MINIFIED_LINE_BYTES {
             super::ts_namespaces::hiding(tree.root_node(), source, &mut out);
             super::vuex::collect(tree.root_node(), source, &mut out);
+            built.extend(super::js_fields::built_by_functions(
+                tree.root_node(),
+                source,
+            ));
             settle_built_fields(&mut out, built);
+            note_stored(&mut out, tree.root_node(), source);
         }
         if ctx.deadcode_signals {
             out.unreachable =
@@ -667,8 +672,10 @@ impl<'a> JsWalker<'a> {
         let written = heritage.named_children(&mut hc).next();
         // TypeScript wraps the base in an `extends_clause`.
         let base = written.and_then(|b| b.child_by_field_name("value").or(Some(b)));
-        let mut calls: Vec<Node> =
-            base.filter(|b| b.kind() == "call_expression").into_iter().collect();
+        let mut calls: Vec<Node> = base
+            .filter(|b| b.kind() == "call_expression")
+            .into_iter()
+            .collect();
         let mut out = Vec::new();
         while let Some(call) = calls.pop() {
             if let Some(f) = call.child_by_field_name("function") {
@@ -757,7 +764,7 @@ impl<'a> JsWalker<'a> {
         let mut fields: Vec<(String, String)> = Vec::new();
         // Types read only where they come from outside the tree
         // (`cgg_core::FIELD_VALUE_SUFFIX`).
-        let mut built = constructed_fields(body, self.source);
+        let mut built = constructed_fields(vec![body], self.source);
         let mut values: std::collections::BTreeMap<String, String> = built
             .iter()
             .map(|(f, (t, _))| (f.clone(), t.clone()))
@@ -3554,17 +3561,17 @@ fn qualified_type(raw: &str) -> Option<&str> {
     (ident(ns) && ident(ty)).then_some(raw)
 }
 
-/// The fields the methods of the class `body` assign a `new X()` and
+/// The fields `bodies` (a class's, or its methods') assign a `new X()` and
 /// nothing else but `null` or `undefined`, with the class as written and
 /// where each assignment is.
-fn constructed_fields(
-    body: Node,
+pub(super) fn constructed_fields(
+    bodies: Vec<Node>,
     source: &[u8],
 ) -> std::collections::BTreeMap<String, (String, Vec<u32>)> {
     let text = |n: Node| n.utf8_text(source).unwrap_or("");
     let mut fields: std::collections::BTreeMap<String, Option<(String, Vec<u32>)>> =
         std::collections::BTreeMap::new();
-    let mut stack = vec![body];
+    let mut stack = bodies;
     while let Some(n) = stack.pop() {
         let mut c = n.walk();
         for k in n.named_children(&mut c) {
@@ -3629,6 +3636,15 @@ fn constructed_fields(
         .into_iter()
         .filter_map(|(f, t)| t.map(|t| (f, t)))
         .collect()
+}
+
+/// Fills [`cgg_core::JsFacts::stored_params`] and its kin.
+pub(crate) fn note_stored(facts: &mut FileFacts, root: Node, source: &[u8]) {
+    let (stored, handed) = super::js_fields::stored(root, source);
+    if !stored.is_empty() || !handed.is_empty() {
+        let js = facts.js.get_or_insert_default();
+        (js.stored_params, js.handed) = (stored, handed);
+    }
 }
 
 /// Keeps in [`FileFacts::built_fields`] the fields whose class is not the

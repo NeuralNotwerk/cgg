@@ -774,17 +774,33 @@ impl<'a> ModuleIndex<'a> {
         }
     }
 
+    /// The function the name `name` stands for at the level of `m`: its
+    /// own, or one it imports.
+    pub(crate) fn js_function_named(&self, m: FileId, name: &str) -> Vec<CallableId> {
+        let own = self.js_module_level(m, name);
+        if !own.is_empty() {
+            return own;
+        }
+        self.js_follow_import(m, name, &[], true, "", 0, &mut HashSet::new())
+    }
+
     /// Whether a bare call of `name` in `from` may reach a function of
     /// `target` though nothing the file declares or imports is behind it:
     /// `from` binds the name after all, or the function is global.
-    pub(crate) fn js_bare_reaches(&self, from: FileId, name: &str, target: FileId) -> bool {
+    pub(crate) fn js_bare_reaches(
+        &self,
+        from: FileId,
+        name: &str,
+        target: FileId,
+    ) -> bool {
         let Some(f) = self.facts.get(&from) else {
             return true;
         };
-        let unbound = f
-            .js
-            .as_ref()
-            .is_some_and(|js| js.unbound.binary_search_by(|n| n.as_str().cmp(name)).is_ok());
+        let unbound = f.js.as_ref().is_some_and(|js| {
+            js.unbound
+                .binary_search_by(|n| n.as_str().cmp(name))
+                .is_ok()
+        });
         !unbound
             || from == target
             || self.js_globals.contains(name)

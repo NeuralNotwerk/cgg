@@ -3210,6 +3210,15 @@ pub fn resolve(
     // Import → file, for calls written through a workspace module
     // (FINDINGS A4/A5; see `modules`).
     let modix = crate::modules::ModuleIndex::build(graph, facts, &vocab);
+    let js_callbacks = base_links.as_ref().map(|links| {
+        crate::js_callbacks::Callbacks::build(
+            graph,
+            facts,
+            links,
+            &by_owner_method,
+            &modix,
+        )
+    });
     let swift = crate::swift_modules::SwiftModules::build(graph, facts);
     // Library scope (Dart imports, exports, parts; WS14; see `libscope`).
     let libix = crate::libscope::LibIndex::build(graph, facts);
@@ -5235,7 +5244,10 @@ pub fn resolve(
                 // no other module's function.
                 let resolved = resolved.and_then(|mut cids| {
                     if matches!(lang.as_str(), "javascript" | "typescript")
-                        && matches!(r.receiver_hint.as_str(), "" | cgg_core::VALUE_REF_HINT)
+                        && matches!(
+                            r.receiver_hint.as_str(),
+                            "" | cgg_core::VALUE_REF_HINT
+                        )
                         && !r.dot_call
                     {
                         cids.retain(|c| {
@@ -5403,6 +5415,25 @@ pub fn resolve(
                     }
                 } else {
                     resolved
+                };
+                // `this.check()`: the functions the constructor was handed.
+                let resolved = match (enclosing, &js_callbacks, &base_links) {
+                    (Some(caller), Some(held), Some(links))
+                        if resolved.is_none()
+                            && !r.value_ref
+                            && matches!(lang.as_str(), "javascript" | "typescript")
+                            && (r.receiver_hint == "this"
+                                || r.typed_receiver && !r.receiver_hint.is_empty()) =>
+                    {
+                        let on = r.receiver_hint.as_str();
+                        held.reached(graph, links, caller, on, &r.name, fanout_cap)
+                            .inspect(|_| {
+                                (external, refused_module, fanout_rec) =
+                                    (None, None, None);
+                                (module_certain, by_name, capped) = (false, true, 0);
+                            })
+                    }
+                    _ => resolved,
                 };
                 // A TypeScript namespace member, settled by scope
                 // (`ts_namespaces::settle`): the definitions it names, or
