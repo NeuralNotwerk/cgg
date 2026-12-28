@@ -104,6 +104,8 @@ struct Program<'a> {
     paths: HashMap<FileId, Vec<String>>,
     /// Classes Swift declares: some of what they answer is not known.
     swift: HashSet<&'a str>,
+    /// Declarations of what Swift writes the body of.
+    bodiless: Vec<CallableId>,
 }
 
 /// The entries nearest `from` by directory.
@@ -174,6 +176,7 @@ impl<'a> Program<'a> {
             foreign: HashSet::new(),
             paths: HashMap::new(),
             swift: HashSet::new(),
+            bodiless: Vec::new(),
         };
         for (name, file, above) in &bridge.classes {
             let c = p.classes.entry(name).or_default();
@@ -283,11 +286,13 @@ impl<'a> Program<'a> {
             };
             for m in &o.methods {
                 let slot = (m.class_side, m.selector.as_str());
-                let id = at.get(&(f.file, m.start_byte)).copied().filter(|_| {
-                    m.protocol
-                        || !in_swift.contains(&(m.owner.as_str(), slot))
-                        || bodies.contains(&m.start_byte)
-                });
+                let mut id = at.get(&(f.file, m.start_byte)).copied();
+                if !m.protocol
+                    && in_swift.contains(&(m.owner.as_str(), slot))
+                    && !bodies.contains(&m.start_byte)
+                {
+                    p.bodiless.extend(id.take());
+                }
                 if m.protocol {
                     let q = p.protocols.entry(&m.owner).or_default();
                     let e = q.requires.entry(slot).or_insert((id, &m.returns));
@@ -730,8 +735,9 @@ pub fn settle(
         return Vec::new();
     }
     let bridge = Bridge::build(graph, facts);
-    let program = Program::build(graph, facts, &bridge);
+    let mut program = Program::build(graph, facts, &bridge);
     let from_swift = swift_calls(&program, facts);
+    let bodiless = std::mem::take(&mut program.bodiless);
     // The whole selector of each method, by callable.
     let mut selector_of: HashMap<CallableId, Slot> = HashMap::new();
     let mut by_span: HashMap<(FileId, u32, u32), CallableId> = HashMap::new();
@@ -934,6 +940,11 @@ pub fn settle(
         }
     }
     graph.edges = edges;
+    for id in bodiless {
+        if let Some(c) = graph.callables.get_mut(&id) {
+            c.attributes.push(cgg_core::AMBIENT_DECLARATION.to_string());
+        }
+    }
     add_swift_calls(graph, facts, from_swift);
     lost
 }

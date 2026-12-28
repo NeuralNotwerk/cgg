@@ -138,7 +138,7 @@ fn a_swift_type_of_the_name_comes_first() {
 /// (`@interface NSAlert (Compat)`) is no second method.
 #[test]
 fn a_message_reaches_the_body_and_not_a_declaration_of_it() {
-    let es = edges(&[
+    let files = [
         (
             "one/a.m",
             "@interface NSAlert (Compat)\n\
@@ -157,9 +157,19 @@ fn a_message_reaches_the_body_and_not_a_declaration_of_it() {
              @objc(warnWithTitle:message:)\n\
              static func warn(title: String, message: String) {}\n}\n",
         ),
-    ]);
+    ];
+    let es = edges(&files);
     only(&es, "Doc::go", &["NSAlert.warn high"]);
     only(&es, "Far::go", &["NSAlert.warn high"]);
+    // No code of its own, so none that could be dead.
+    let g = graph(&files);
+    let declared = g["callables"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|c| c["qualified_name"] == "NSAlert::warnWithTitle")
+        .unwrap();
+    assert_eq!(declared["attributes"][0], cgg_core::AMBIENT_DECLARATION);
 }
 
 /// A `String` of a Swift class is an `NSString` where Objective-C reads it.
