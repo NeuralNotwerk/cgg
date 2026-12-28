@@ -260,8 +260,9 @@ struct World<'a> {
     packages: HashSet<Vec<String>>,
     /// Attributes some file assigns on an object that is not its own.
     assigned: HashSet<&'a str>,
-    /// Names some file assigns on what it imports: `module.name = …`.
-    patched: HashSet<&'a str>,
+    /// Names some file assigns on what it imports (`module.name = …`), and
+    /// whether only tests do.
+    patched: HashMap<&'a str, bool>,
     /// The classes that declare a function, by its name.
     declaring: HashMap<&'a str, Vec<Class>>,
     /// Names of functions outside every class.
@@ -381,6 +382,11 @@ pub fn settle(facts: &mut [FileFacts], fanout_cap: usize) {
     }
 }
 
+/// Classes looked at for one `Protocol`, and those that may fit it: more
+/// have its methods by chance (`def run(self)`).
+const MAX_DECLARING: usize = 2000;
+const MAX_FITTING: usize = 64;
+
 /// `Via::Dynamic` edges from the methods of a `Protocol` to those of the
 /// classes that have its every method and do not name it: any of them may
 /// be passed for it. Those that name it are the inheritance pass's.
@@ -431,6 +437,10 @@ pub fn protocol_fanout(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
             }
             classes.sort_unstable();
             classes.dedup();
+            if classes.len() > MAX_DECLARING {
+                continue;
+            }
+            let mut fitting = Vec::new();
             for class in classes {
                 let test = world.modules[class.0 as usize].test && !module.test;
                 let line = world.lines.get(&class).map_or(&[][..], |l| l);
@@ -441,12 +451,22 @@ pub fn protocol_fanout(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                 {
                     continue;
                 }
-                for n in &names {
-                    if let (Some((from, _)), Some((to, false))) =
-                        (method(shape, n), has(class, n))
-                    {
-                        pairs.push((from, to));
-                    }
+                fitting.push(class);
+                if fitting.len() > MAX_FITTING {
+                    break;
+                }
+            }
+            if fitting.len() > MAX_FITTING {
+                continue;
+            }
+            for (class, n) in fitting
+                .iter()
+                .flat_map(|c| names.iter().map(move |n| (c, n)))
+            {
+                if let (Some((from, _)), Some((to, false))) =
+                    (method(shape, n), has(*class, n))
+                {
+                    pairs.push((from, to));
                 }
             }
         }
@@ -486,7 +506,7 @@ impl<'a> World<'a> {
             names: HashSet::new(),
             packages: HashSet::new(),
             assigned: HashSet::new(),
-            patched: HashSet::new(),
+            patched: HashMap::new(),
             declaring: HashMap::new(),
             functions: HashSet::new(),
             lines: HashMap::new(),
@@ -505,6 +525,8 @@ impl<'a> World<'a> {
             } else {
                 path.push(stem.to_string());
             }
+            let test =
+                classify_test_file(Path::new(&*f.path_below_root()), "python").is_some();
             let values = f.py_values.as_deref();
             let at = out.modules.len() as u32;
             let mut methods = Vec::new();
@@ -527,7 +549,9 @@ impl<'a> World<'a> {
                     bound.entry(name).or_default().push(b);
                 }
                 out.assigned.extend(v.assigned.iter().map(String::as_str));
-                out.patched.extend(v.patched.iter().map(String::as_str));
+                for name in &v.patched {
+                    *out.patched.entry(name).or_insert(true) &= test;
+                }
             }
             if let Some(l) = path.last() {
                 out.by_last.entry(l.clone()).or_default().push(at);
@@ -539,8 +563,7 @@ impl<'a> World<'a> {
                 dir,
                 bound,
                 methods,
-                test: classify_test_file(Path::new(&*f.path_below_root()), "python")
-                    .is_some(),
+                test,
                 by_start: OnceLock::new(),
             });
         }
@@ -1182,8 +1205,11 @@ impl<'w, 'a> Eval<'w, 'a> {
             let declared = bound.iter().find(|b| matches!(b, PyBound::Written(_)));
             let bound = declared.map_or(bound.as_slice(), std::slice::from_ref);
             // Some file gives it another value: `module.name = …`.
-            if declared.is_none()
-                && world.patched.contains(name)
+            let patched = match declared {
+                None => world.patched.get(name),
+                Some(_) => None,
+            };
+            if patched == Some(&false)
                 && bound.iter().any(|b| matches!(b, PyBound::Value(_)))
             {
                 return Some(UNKNOWN);
@@ -1198,6 +1224,7 @@ impl<'w, 'a> Eval<'w, 'a> {
                     PyBound::Value(v) => {
                         let display = values.values.get(*v as usize);
                         let mut v = self.value(m, *v);
+                        v.sure &= patched.is_none();
                         // Any function may add to a module's own list or
                         // dict; `py_objects` reads what is written in one.
                         if matches!(display, Some(PyValue::Dict(..) | PyValue::Many(..)))

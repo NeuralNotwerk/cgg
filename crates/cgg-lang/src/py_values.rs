@@ -581,6 +581,15 @@ impl<'t> Walker<'t> {
         }
     }
 
+    /// What the `match` around a `case` looks at, where that is one value.
+    fn subject(&self, case: Node<'t>) -> Option<Node<'t>> {
+        let mut of = std::iter::successors(case.parent(), |n| n.parent());
+        let of = of.find(|n| n.kind() == "match_statement")?;
+        let mut c = of.walk();
+        let mut all = of.children_by_field_name("subject", &mut c);
+        all.next().filter(|_| all.next().is_none())
+    }
+
     /// Binds the names a pattern takes parts of the value under.
     fn capture(&mut self, p: Node<'t>, scope: u32, block: u32) {
         match p.kind() {
@@ -810,7 +819,25 @@ impl<'t> Walker<'t> {
                 let mut c = n.walk();
                 for child in n.named_children(&mut c) {
                     match child.kind() {
-                        "case_pattern" => self.capture(child, scope, inner),
+                        "case_pattern" => {
+                            let whole = child.named_child(0).filter(|p| {
+                                p.kind() == "dotted_name" && p.named_child_count() == 1
+                            });
+                            match whole.zip(self.subject(n)) {
+                                // `case other:` takes what is matched.
+                                Some((name, of)) => {
+                                    let binding = Binding {
+                                        at: name.start_byte() as u32,
+                                        block: inner,
+                                        scope,
+                                        to: To::From(of, How::Assigned, Vec::new()),
+                                    };
+                                    let holder = self.holder(scope);
+                                    self.bind(self.text(name), holder, binding);
+                                }
+                                None => self.capture(child, scope, inner),
+                            }
+                        }
                         _ => self.visit(child, scope, inner),
                     }
                 }

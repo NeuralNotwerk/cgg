@@ -61,7 +61,8 @@ struct PyModule {
     functions: HashMap<String, Vec<Function>>,
     /// Class path and bases as written, by bare name.
     classes: HashMap<String, Vec<(String, Vec<String>)>>,
-    param_fields: Vec<ParamField>,
+    /// By the class that stores them.
+    param_fields: HashMap<String, Vec<ParamField>>,
 }
 
 /// `from spec import orig as local`, or `import spec as local` (`orig`
@@ -302,7 +303,10 @@ impl KeyedIndex {
                         .push((c.class_qn.clone(), c.base_types.clone()));
                 }
                 if let Some(p) = &f.py {
-                    m.param_fields.clone_from(&p.param_fields);
+                    for s in &p.param_fields {
+                        let of = m.param_fields.entry(s.class_qn.clone());
+                        of.or_default().push(s.clone());
+                    }
                 }
             }
             let at = ix.modules.len();
@@ -324,7 +328,12 @@ impl KeyedIndex {
         let mut stored: HashMap<(usize, String, String), Vec<(usize, u32)>> =
             HashMap::new();
         for (at, m) in self.modules.iter().enumerate() {
-            for p in m.param_fields.iter().filter(|p| !p.default.is_empty()) {
+            for p in m
+                .param_fields
+                .values()
+                .flatten()
+                .filter(|p| !p.default.is_empty())
+            {
                 if let Some(f) = self.function(at, &p.default, 0) {
                     stored
                         .entry((at, p.class_qn.clone(), p.field.clone()))
@@ -354,8 +363,10 @@ impl KeyedIndex {
                 };
                 let slots: Vec<&ParamField> = self.modules[home]
                     .param_fields
-                    .iter()
-                    .filter(|s| s.class_qn == class && s.method == method)
+                    .get(&class)
+                    .into_iter()
+                    .flatten()
+                    .filter(|s| s.method == method)
                     .filter(|s| {
                         if h.keyword.is_empty() {
                             s.index == Some(h.index)
@@ -566,8 +577,8 @@ impl KeyedIndex {
         self.in_bases(at, class, hops, &|m, c| {
             self.modules[m]
                 .param_fields
-                .iter()
-                .any(|p| p.class_qn == c && p.method == method)
+                .get(c)
+                .is_some_and(|of| of.iter().any(|p| p.method == method))
                 .then(|| (m, c.to_string()))
         })
     }
