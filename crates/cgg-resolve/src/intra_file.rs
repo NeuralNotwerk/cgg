@@ -1374,6 +1374,11 @@ struct FileClasses {
     /// A(make_base())`): which class that is is known only at run time,
     /// so a chain through one is open.
     computed: std::collections::HashSet<String>,
+    /// JS/TS classes whose base is a mixin call (`extends Boot(Rest)`):
+    /// what they inherit is read across files (`js_mixins`).
+    mixed: std::collections::HashSet<String>,
+    /// JS/TS: the fields a class's constructor keeps a parameter in.
+    stored: std::collections::HashSet<(String, String)>,
     /// Some class has a base [`BasesElsewhere`] finds in no class of the
     /// file.
     leaves_file: bool,
@@ -1452,12 +1457,56 @@ impl FileClasses {
                 }
             }
         }
+        if matches!(facts.language.as_str(), "javascript" | "typescript") {
+            out.read_js(facts);
+        }
         out.leaves_file = out
             .bases
             .values()
             .flatten()
             .any(|b| b.starts_with(ELSEWHERE));
         out
+    }
+
+    fn read_js(&mut self, facts: &FileFacts) {
+        for v in &facts.view_refs {
+            if v.kind == cgg_lang::plugins::CLASS_BASES_KIND
+                && v.detail
+                    .lines()
+                    .any(|l| l.starts_with(cgg_lang::plugins::MIXIN_CALL))
+            {
+                self.mixed.insert(class_simple_name(&v.name).to_string());
+            }
+        }
+        let params = facts.js.iter().flat_map(|j| &j.stored_params);
+        let mut fields: std::collections::HashMap<u32, Vec<&str>> =
+            std::collections::HashMap::new();
+        for p in params {
+            fields.entry(p.method).or_default().push(&p.field);
+        }
+        if fields.is_empty() {
+            return;
+        }
+        for d in &facts.definitions {
+            if let (Some(kept), Some(owner)) =
+                (fields.get(&d.start_byte), owner_from_qn(&d.qualified_name))
+            {
+                let owner = class_simple_name(owner);
+                self.stored
+                    .extend(kept.iter().map(|f| (owner.to_string(), f.to_string())));
+            }
+        }
+    }
+
+    /// JS/TS: whether `this.name()` in the class `c` is read across files
+    /// unless a class of its chain in this file declares it: a mixin may
+    /// add it, or the constructor was handed it.
+    fn js_open(&self, c: &str, name: &str) -> bool {
+        (!self.mixed.is_empty() || !self.stored.is_empty())
+            && self.with_ancestors(c).iter().any(|c| {
+                self.mixed.contains(c)
+                    || self.stored.contains(&(c.clone(), name.to_string()))
+            })
     }
 
     fn is_class(&self, name: &str) -> bool {
@@ -3225,6 +3274,24 @@ pub fn link_file_in(
                                 chain.contains(o)
                                     || !chain.contains(&format!("{ELSEWHERE}{o}"))
                             })
+                });
+            }
+        }
+
+        // JS/TS: what a mixin adds, or a function the constructor keeps, is
+        // no member of another class of the file.
+        if is_self
+            && !candidates.is_empty()
+            && matches!(facts.language.as_str(), "javascript" | "typescript")
+        {
+            let classes = file_classes.get_or_init(|| FileClasses::build(facts));
+            if let Some((c, _)) = calling_class(facts, &nesting, classes, enclosing)
+                && classes.js_open(c, &rref.name)
+            {
+                let chain = classes.with_ancestors(c);
+                candidates.retain(|(_, d)| {
+                    owner_from_qn(&d.qualified_name)
+                        .is_some_and(|o| chain.contains(class_simple_name(o)))
                 });
             }
         }

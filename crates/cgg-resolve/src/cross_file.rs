@@ -5419,20 +5419,47 @@ pub fn resolve(
                 // `this.check()`: the functions the constructor was handed.
                 let resolved = match (enclosing, &js_callbacks, &base_links) {
                     (Some(caller), Some(held), Some(links))
-                        if resolved.is_none()
-                            && !r.value_ref
+                        if !r.value_ref
                             && matches!(lang.as_str(), "javascript" | "typescript")
                             && (r.receiver_hint == "this"
                                 || r.typed_receiver && !r.receiver_hint.is_empty()
                                 || cgg_core::looks_like_type_name(&r.receiver_hint)) =>
                     {
                         let on = r.receiver_hint.as_str();
-                        held.reached(graph, links, caller, on, &r.name, fanout_cap)
-                            .inspect(|_| {
-                                (external, refused_module, fanout_rec) =
-                                    (None, None, None);
-                                (module_certain, by_name, capped) = (false, true, 0);
+                        // A same-named method of a class that has nothing to
+                        // do with the caller's is a guess they win over.
+                        let related = |c: &CallableId| {
+                            let (Some(c), Some(own)) =
+                                (graph.callables.get(c), graph.callables.get(&caller))
+                            else {
+                                return true;
+                            };
+                            let kin = |a, b| {
+                                class_kinship(links, &cs_types, a, b)
+                                    .is_some_and(|k| k != Kinship::Unrelated)
+                            };
+                            kin(own, c) || kin(c, own)
+                        };
+                        let guess = !module_certain
+                            && resolved.as_ref().is_none_or(|v| {
+                                if on == "this" {
+                                    !v.iter().any(related)
+                                } else {
+                                    by_name
+                                }
+                            });
+                        let kept = guess
+                            .then(|| {
+                                held.reached(
+                                    graph, links, caller, on, &r.name, fanout_cap,
+                                )
                             })
+                            .flatten();
+                        if kept.is_some() {
+                            (external, refused_module, fanout_rec) = (None, None, None);
+                            (module_certain, by_name, capped) = (false, true, 0);
+                        }
+                        kept.or(resolved)
                     }
                     _ => resolved,
                 };
@@ -7688,17 +7715,17 @@ fn self_call_doubts<'e>(
         if lang != "php" && !dispatched_member(graph, dst, &overrides) {
             continue;
         }
+        let kin = || links.and_then(|l| class_kinship(l, cs, src, dst));
         let ambiguous = inherited
             && match lang {
                 "php" => false,
+
                 "scala" => !libix.scala_one_inherited(src.file, e.site_byte, name),
+                // An ancestor declares the member, but the edge goes to a
+                // class that is none.
+                _ if kin() == Some(Kinship::Unrelated) => true,
                 // A mixin may declare what the class it is handed does.
-                "javascript" | "typescript"
-                    if links.and_then(|l| class_kinship(l, cs, src, dst))
-                        == Some(Kinship::Perhaps) =>
-                {
-                    true
-                }
+                "javascript" | "typescript" if kin() == Some(Kinship::Perhaps) => true,
                 _ => !one_declaring_ancestor(
                     lang,
                     own,

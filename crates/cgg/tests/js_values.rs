@@ -116,6 +116,94 @@ fn a_mixin_call_brings_its_arguments_members_and_its_own() {
     assert_eq!(got, want);
 }
 
+/// `App` in one file with a class that has nothing to do with it.
+const BESIDE: &str = "class Unrelated { stop() {} boot() {} }\n";
+
+#[test]
+fn a_mixin_class_never_reaches_an_unrelated_class_beside_it() {
+    let boot = "function Boot(B) { return class Booted extends B { boot() {} }; }\n";
+    let app = "class App extends Boot(Rest) { run() { this.stop(); this.boot(); } }\n";
+    let want = set(&[
+        "App.run -> Rest.stop medium",
+        "App.run -> Booted.boot medium",
+    ]);
+    let esm = [
+        ("b.ts", format!("{REST}export {boot}")),
+        (
+            "a.ts",
+            format!("import {{ Rest, Boot }} from './b';\n{app}{BESIDE}"),
+        ),
+    ];
+    let cjs = [
+        (
+            "b.js",
+            format!(
+                "class Rest {{ stop() {{}} }}\n{boot}module.exports = {{ Rest, Boot }};\n"
+            ),
+        ),
+        (
+            "a.js",
+            format!("const {{ Rest, Boot }} = require('./b');\n{app}{BESIDE}"),
+        ),
+    ];
+    for files in [esm, cjs] {
+        let files: Vec<(&str, &str)> =
+            files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        assert_eq!(edges(&files), want, "{}", files[0].0);
+    }
+}
+
+#[test]
+fn a_nested_mixin_and_a_class_below_one_reach_no_unrelated_class() {
+    let a = format!(
+        "import {{ Rest, Boot }} from './b';\n\
+         function Timed(B) {{ return class extends B {{ time() {{}} }}; }}\n\
+         class Two extends Timed(Boot(Rest)) {{\n\
+         run() {{ this.time(); this.stop(); this.boot(); }} }}\n\
+         class Below extends Two {{ go() {{ this.stop(); }} }}\n{BESIDE}"
+    );
+    let b = format!(
+        "{REST}export function Boot(B) {{\n\
+         return class Booted extends B {{ boot() {{}} }}; }}\n"
+    );
+    let want = set(&[
+        "Two.run -> time medium",
+        "Two.run -> Rest.stop medium",
+        "Two.run -> Booted.boot medium",
+        "Below.go -> Rest.stop medium",
+    ]);
+    assert_eq!(edges(&[("a.js", &a), ("b.js", &b)]), want);
+}
+
+#[test]
+fn a_mixin_outside_the_tree_makes_no_unrelated_class_certain() {
+    let a = format!(
+        "import {{ Boot }} from 'pkg';\nimport {{ Rest }} from './b';\n\
+         class App extends Boot(Rest) {{ run() {{ this.stop(); }} }}\n{BESIDE}"
+    );
+    let want = set(&["App.run -> Rest.stop medium"]);
+    assert_eq!(edges(&[("a.ts", &a), ("b.ts", REST)]), want);
+}
+
+#[test]
+fn a_stored_callback_wins_over_an_unrelated_method() {
+    let runner = "export class Runner {\n\
+                  private check: () => void;\n\
+                  constructor(check: () => void) { this.check = check; }\n\
+                  run() { this.check(); } }\n";
+    let user = "function doCheck() {}\nnew Runner(doCheck).run();\n\
+                export class Unrelated { check() {} }\n";
+    let want = set(&["Runner.run -> doCheck medium"]);
+    let split = format!("import {{ Runner }} from './a';\n{user}");
+    assert_eq!(edges(&[("a.ts", runner), ("b.ts", &split)]), want);
+    assert_eq!(edges(&[("a.ts", &format!("{runner}{user}"))]), want);
+    // The class's own method keeps the call.
+    let own = "class R { constructor(check) { this.check = check; }\n\
+               check() {} run() { this.check(); } }\n\
+               function doCheck() {}\nnew R(doCheck).run();\n";
+    assert_eq!(edges(&[("a.js", own)]), set(&["R.run -> R.check high"]));
+}
+
 #[test]
 fn a_constructor_functions_field_types_its_prototype() {
     let got = edges(&[(
