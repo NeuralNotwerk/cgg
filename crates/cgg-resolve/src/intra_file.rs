@@ -436,6 +436,9 @@ struct MemberReach {
     scoped_imports: bool,
 }
 
+/// The type bodies of a file by place.
+type TypeBodies = cgg_core::nesting::NestedSpans;
+
 /// What [`MemberReach::in_scope`] reads of the place a bare call is
 /// written in, beside the calling definitions' spans.
 struct Place {
@@ -746,7 +749,7 @@ impl MemberReach {
     fn in_scope_at(
         &self,
         scope: MemberScope,
-        facts: &FileFacts,
+        (facts, bodies): (&FileFacts, &TypeBodies),
         enclosing: Option<usize>,
         callers: &[&DefRecord],
         place: &Place,
@@ -760,7 +763,7 @@ impl MemberReach {
             return true;
         }
         if scope == MemberScope::Span {
-            return self.in_scope(scope, facts, place, d, site);
+            return self.in_scope(scope, (facts, bodies), place, d, site);
         }
         // A function a macro defines (gtest `TEST_F(Fixture, Name)`, an
         // ALL-CAPS name) is a member of a class the source does not
@@ -795,14 +798,14 @@ impl MemberReach {
         *memo
             .1
             .entry(d_index)
-            .or_insert_with(|| self.in_scope(scope, facts, place, d, site))
+            .or_insert_with(|| self.in_scope(scope, (facts, bodies), place, d, site))
     }
 
     /// [`MemberReach::in_scope_at`] by the place of the call alone.
     fn in_scope(
         &self,
         scope: MemberScope,
-        facts: &FileFacts,
+        (facts, bodies): (&FileFacts, &TypeBodies),
         place: &Place,
         d: &DefRecord,
         site: u32,
@@ -832,7 +835,7 @@ impl MemberReach {
         // Scala: a class and its companion object share an owner name
         // (`Circle::unit`), but neither body sees the other's members
         // unqualified; only an import (`import Circle._`) brings them in.
-        if facts.language == "scala" && scala_companion_apart(facts, d, site) {
+        if facts.language == "scala" && scala_companion_apart(facts, bodies, d, site) {
             return false;
         }
         let d_qn = if facts.language == "cpp" {
@@ -902,21 +905,25 @@ pub(crate) fn is_judged_member(facts: &FileFacts, d: &DefRecord) -> bool {
 /// Whether `d` is a member of a Scala class, trait or object whose
 /// companion (the same name, the other kind) holds `site`, with no import
 /// of the type's members in the file.
-fn scala_companion_apart(facts: &FileFacts, d: &DefRecord, site: u32) -> bool {
+fn scala_companion_apart(
+    facts: &FileFacts,
+    bodies: &TypeBodies,
+    d: &DefRecord,
+    site: u32,
+) -> bool {
     // A case class's synthesized `apply`/`unapply` are its companion
     // object's members, though recorded at the class.
     if scala_companion_synthesized(&d.simple_name, &d.attributes) {
         return false;
     }
     let innermost = |b: u32| {
-        facts
-            .type_spans
-            .iter()
+        bodies
+            .holding(b)
+            .into_iter()
+            .map(|i| &facts.type_spans[i as usize])
             .filter(|t| {
                 !t.name.is_empty()
                     && matches!(t.kind.as_str(), "class" | "trait" | "object" | "enum")
-                    && t.start_byte <= b
-                    && b < t.end_byte
             })
             .min_by_key(|t| t.end_byte - t.start_byte)
     };
@@ -1855,7 +1862,13 @@ pub fn link_file_in(
             .iter()
             .any(|c| c.attributes.iter().any(|a| a == cgg_core::FSHARP_REC_ATTR));
     let fsharp_extensions = crate::libscope::fs_extension_spans(facts);
-    let type_bodies = crate::crowd::TypeBodies::build(facts);
+    let type_bodies = cgg_core::nesting::NestedSpans::new(
+        facts
+            .type_spans
+            .iter()
+            .map(|t| (t.start_byte, t.end_byte))
+            .collect(),
+    );
     let mut crowds = crate::crowd::Crowds::new(facts);
     let mut refs = facts
         .references
@@ -2583,7 +2596,7 @@ pub fn link_file_in(
                     })
                     || reach.in_scope_at(
                         scope,
-                        facts,
+                        (facts, &type_bodies),
                         enclosing,
                         &callers,
                         &place,
@@ -2625,7 +2638,7 @@ pub fn link_file_in(
                             facts.definitions[p].variant != DefVariant::Constructor
                         }) || reach.in_scope_at(
                             scope,
-                            facts,
+                            (facts, &type_bodies),
                             enclosing,
                             &callers,
                             &place,

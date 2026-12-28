@@ -110,6 +110,7 @@ impl LanguagePlugin for KivyPlugin {
                 line: 0,
             });
         }
+        let source = &KvSource::new(source);
         let mut w = KivyWalker {
             source,
             facts: &mut facts,
@@ -119,16 +120,41 @@ impl LanguagePlugin for KivyPlugin {
             root_widget: String::new(),
             last_event_def: None,
             names: &names,
+            sites: Default::default(),
         };
-        w.walk(tree.root_node());
+        w.walk(tree.root_node(), [None, None]);
         drop(w);
         harvest_unparsed_rule_calls(&mut facts, source, &names);
         facts
     }
 }
 
+/// The file's bytes, with where its lines end.
+struct KvSource<'a> {
+    bytes: &'a [u8],
+    newlines: Vec<usize>,
+}
+
+impl<'a> KvSource<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        let newlines = bytes.iter().enumerate();
+        let newlines = newlines.filter(|(_, b)| **b == b'\n').map(|(i, _)| i);
+        KvSource {
+            bytes,
+            newlines: newlines.collect(),
+        }
+    }
+}
+
+impl std::ops::Deref for KvSource<'_> {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        self.bytes
+    }
+}
+
 struct KivyWalker<'a> {
-    source: &'a [u8],
+    source: &'a KvSource<'a>,
     facts: &'a mut FileFacts,
     /// Enclosing `<ClassName>:` rules, innermost last; `<A, B>:` is `A,B`.
     rule_stack: Vec<String>,
@@ -142,11 +168,13 @@ struct KivyWalker<'a> {
     /// linker sees them as part of the event binding.
     last_event_def: Option<usize>,
     names: &'a KvNames,
+    /// Where the references recorded so far are.
+    sites: std::collections::HashSet<u32>,
 }
 
 impl<'a> KivyWalker<'a> {
     fn text(&self, n: Node) -> &str {
-        n.utf8_text(self.source).unwrap_or("")
+        n.utf8_text(self.source.bytes).unwrap_or("")
     }
 
     fn owner_class(&self) -> String {
@@ -159,7 +187,9 @@ impl<'a> KivyWalker<'a> {
         self.root_widget.clone()
     }
 
-    fn walk(&mut self, node: Node) {
+    /// `up`: the parent of `node`, and that one's (`Node::parent` searches
+    /// from the root).
+    fn walk(&mut self, node: Node, up: [Option<Node>; 2]) {
         match node.kind() {
             "rule" => {
                 if let Some(sel) = first_named_child_of_kind(node, "selector")
@@ -173,7 +203,7 @@ impl<'a> KivyWalker<'a> {
                     if !name.is_empty() {
                         let saved = self.last_event_def.take();
                         self.rule_stack.push(name);
-                        self.walk_children(node);
+                        self.walk_children(node, up);
                         self.rule_stack.pop();
                         self.last_event_def = saved;
                         return;
@@ -201,7 +231,7 @@ impl<'a> KivyWalker<'a> {
                         }
                         self.widget_stack.push(name);
                         let saved = self.last_event_def.take();
-                        self.walk_children(node);
+                        self.walk_children(node, up);
                         self.last_event_def = saved;
                         self.widget_stack.pop();
                         return;
@@ -209,27 +239,27 @@ impl<'a> KivyWalker<'a> {
                 }
             }
             "property" => {
-                self.record_property(node);
+                self.record_property(node, up);
                 return;
             }
             "ERROR" => {
                 // Parse recovery ejects later `<Rule>:` blocks and
                 // `if cond: call()` suites to ERROR. Walk any nested
                 // well-formed children first, then scan leftovers.
-                self.walk_children(node);
+                self.walk_children(node, up);
                 self.record_anonymous_suite(node);
                 return;
             }
             _ => {}
         }
-        self.walk_children(node);
+        self.walk_children(node, up);
     }
 
-    fn walk_children(&mut self, node: Node) {
+    fn walk_children(&mut self, node: Node, up: [Option<Node>; 2]) {
         let mut c = node.walk();
         if c.goto_first_child() {
             loop {
-                self.walk(c.node());
+                self.walk(c.node(), [Some(node), up[0]]);
                 if !c.goto_next_sibling() {
                     break;
                 }
@@ -237,7 +267,7 @@ impl<'a> KivyWalker<'a> {
         }
     }
 
-    fn record_property(&mut self, node: Node) {
+    fn record_property(&mut self, node: Node, up: [Option<Node>; 2]) {
         let Some(inner) = first_named_child(node) else {
             return;
         };
@@ -255,7 +285,7 @@ impl<'a> KivyWalker<'a> {
         // too and attach them to this binding. The def span has to cover
         // the leftover so the kv→python linker still sees the refs as
         // enclosed by this binding.
-        let (start, end) = property_scan_span(node, self.source);
+        let (start, end) = property_scan_span(node, up[0], self.source);
         for extra in scan_text_calls(self.source, start, end) {
             if !calls
                 .iter()
@@ -316,11 +346,7 @@ impl<'a> KivyWalker<'a> {
             // preceding event binding's span to enclose these refs,
             // clamped to the enclosing widget/rule so spans don't leak
             // across siblings.
-            let widget_end = node
-                .parent()
-                .and_then(|p| p.parent())
-                .map(|w| w.end_byte())
-                .unwrap_or(node.end_byte());
+            let widget_end = up[1].unwrap_or(node).end_byte();
             let max_byte = calls
                 .iter()
                 .map(|c| c.byte as usize + c.name.len() + 2)
@@ -340,6 +366,7 @@ impl<'a> KivyWalker<'a> {
         for call in calls {
             let (name, preferred) =
                 self.names.target(&call, &owner, self.widget_stack.last());
+            self.sites.insert(call.byte);
             self.facts.references.push(RefRecord {
                 name,
                 receiver_hint: call.receiver,
@@ -355,7 +382,7 @@ impl<'a> KivyWalker<'a> {
     /// Python statements the grammar could not attach to a property.
     fn record_anonymous_suite(&mut self, node: Node) {
         let mut calls = scan_text_calls(self.source, node.start_byte(), node.end_byte());
-        calls.retain(|c| !self.facts.references.iter().any(|r| r.site_byte == c.byte));
+        calls.retain(|c| !self.sites.contains(&c.byte));
         if calls.is_empty() {
             return;
         }
@@ -384,6 +411,7 @@ impl<'a> KivyWalker<'a> {
         for call in calls {
             let (name, preferred) =
                 self.names.target(&call, &owner, self.widget_stack.last());
+            self.sites.insert(call.byte);
             self.facts.references.push(RefRecord {
                 name,
                 receiver_hint: call.receiver,
@@ -617,7 +645,7 @@ fn preferred_owner(receiver: &str, rule: &str, widget: Option<&String>) -> Strin
         })
 }
 
-fn collect_property_calls(inner: Node, source: &[u8]) -> Vec<KvCall> {
+fn collect_property_calls(inner: Node, source: &KvSource) -> Vec<KvCall> {
     let ast_root = inner
         .child_by_field_name("value")
         .or_else(|| inner.child_by_field_name("body"));
@@ -745,7 +773,7 @@ fn scan_expression_parts(node: Node, source: &[u8], out: &mut Vec<KvCall>) {
 /// are Python statements (`root.apply_changes()`), which the grammar
 /// classifies as a widget/property block rather than an expression, so
 /// the AST walk above sees no `expression` nodes to harvest.
-fn scan_text_calls(source: &[u8], start: usize, end: usize) -> Vec<KvCall> {
+fn scan_text_calls(source: &KvSource, start: usize, end: usize) -> Vec<KvCall> {
     let end = end.min(source.len());
     let start = start.min(end);
     let bytes = &source[start..end];
@@ -864,17 +892,41 @@ fn top_level_kv_rules(source: &[u8]) -> Vec<(String, usize, usize)> {
 /// node when the rule contains existing references with no enclosing
 /// definition (e.g. `text: root.get_setting(...)` — a non-event property
 /// whose call was captured but has no `on_*` binding to live under).
-fn harvest_unparsed_rule_calls(facts: &mut FileFacts, source: &[u8], names: &KvNames) {
+fn harvest_unparsed_rule_calls(
+    facts: &mut FileFacts,
+    source: &KvSource,
+    names: &KvNames,
+) {
+    // The first reference at each place, by index.
+    let mut at_site: std::collections::HashMap<u32, usize> = Default::default();
+    for (i, r) in facts.references.iter().enumerate() {
+        at_site.entry(r.site_byte).or_insert(i);
+    }
+    // The references of the walk no definition of its holds, by place. What
+    // is recorded below for one rule holds nothing of another.
+    let mut spans: Vec<(u32, u32)> = facts
+        .definitions
+        .iter()
+        .map(|d| (d.start_byte, d.end_byte))
+        .collect();
+    spans.sort_unstable();
+    let mut unenclosed: Vec<u32> = at_site.keys().copied().collect();
+    unenclosed.sort_unstable();
+    let (mut next, mut covered) = (0, 0);
+    unenclosed.retain(|&site| {
+        while let Some((_, end)) = spans.get(next).filter(|(start, _)| *start <= site) {
+            covered = covered.max(*end);
+            next += 1;
+        }
+        site >= covered
+    });
     for (rule, start, end) in top_level_kv_rules(source) {
         let calls = scan_text_calls(source, start, end);
         let mut added = false;
         for call in calls {
             let (name, preferred) = names.target(&call, &rule, None);
-            if let Some(existing) = facts
-                .references
-                .iter_mut()
-                .find(|r| r.site_byte == call.byte)
-            {
+            if let Some(&i) = at_site.get(&call.byte) {
+                let existing = &mut facts.references[i];
                 if existing.context != preferred && call.receiver == "root" {
                     existing.context = preferred;
                 }
@@ -899,6 +951,7 @@ fn harvest_unparsed_rule_calls(facts: &mut FileFacts, source: &[u8], names: &KvN
                 });
                 added = true;
             }
+            at_site.insert(call.byte, facts.references.len());
             facts.references.push(RefRecord {
                 name,
                 receiver_hint: call.receiver,
@@ -916,14 +969,8 @@ fn harvest_unparsed_rule_calls(facts: &mut FileFacts, source: &[u8], names: &KvN
         if !added {
             let start32 = start as u32;
             let end32 = end as u32;
-            let has_unenclosed = facts.references.iter().any(|r| {
-                r.site_byte >= start32
-                    && r.site_byte < end32
-                    && !facts
-                        .definitions
-                        .iter()
-                        .any(|d| r.site_byte >= d.start_byte && r.site_byte < d.end_byte)
-            });
+            let first = unenclosed.partition_point(|&site| site < start32);
+            let has_unenclosed = unenclosed.get(first).is_some_and(|&s| s < end32);
             if has_unenclosed {
                 let sl = line_at(source, start);
                 let el = line_at(source, end.saturating_sub(1).max(start));
@@ -952,10 +999,10 @@ fn harvest_unparsed_rule_calls(facts: &mut FileFacts, source: &[u8], names: &KvN
 /// `:` ends the property node before `foo()`. Only ERROR / expression
 /// leftovers are included; the next real widget or property stops the
 /// span so an earlier `text:` cannot swallow later event bindings.
-fn property_scan_span(node: Node, source: &[u8]) -> (usize, usize) {
+fn property_scan_span(node: Node, parent: Option<Node>, source: &[u8]) -> (usize, usize) {
     let start = node.start_byte();
     let mut end = node.end_byte();
-    let Some(parent) = node.parent() else {
+    let Some(parent) = parent else {
         return (start, end);
     };
     let mut past = false;
@@ -1064,11 +1111,8 @@ fn matching_paren(bytes: &[u8], open: usize) -> usize {
     bytes.len()
 }
 
-fn line_at(source: &[u8], byte: usize) -> u32 {
-    1 + source[..byte.min(source.len())]
-        .iter()
-        .filter(|&&b| b == b'\n')
-        .count() as u32
+fn line_at(source: &KvSource, byte: usize) -> u32 {
+    1 + source.newlines.partition_point(|&nl| nl < byte) as u32
 }
 
 fn is_python_keyword(s: &str) -> bool {

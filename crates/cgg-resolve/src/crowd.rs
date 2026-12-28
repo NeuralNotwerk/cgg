@@ -6,82 +6,11 @@
 //! definitions the call can bind, found here by their owner, and falls back
 //! to all of them where that settles nothing, so the result is the same.
 
-use cgg_core::{DefVariant, FileFacts, TypeSpan};
+use cgg_core::{DefVariant, FileFacts};
 use std::collections::HashMap;
 
 /// Fewer same-named definitions than this are judged one by one.
 pub(crate) const CROWD: usize = 32;
-
-/// The type bodies of a file by position.
-pub(crate) struct TypeBodies<'f> {
-    spans: &'f [TypeSpan],
-    /// Indices by start byte, the longer first at equal starts, and each
-    /// one's innermost enclosing body; `None` where two bodies overlap
-    /// without one holding the other.
-    nested: Option<(Vec<u32>, Vec<Option<u32>>)>,
-}
-
-impl<'f> TypeBodies<'f> {
-    pub(crate) fn build(facts: &'f FileFacts) -> Self {
-        let spans = facts.type_spans.as_slice();
-        // An empty body holds nothing and would only break the nesting.
-        let mut order: Vec<u32> = (0..spans.len() as u32)
-            .filter(|&i| spans[i as usize].start_byte < spans[i as usize].end_byte)
-            .collect();
-        order.sort_by_key(|&i| {
-            let t = &spans[i as usize];
-            (t.start_byte, std::cmp::Reverse(t.end_byte), i)
-        });
-        let mut parent: Vec<Option<u32>> = vec![None; spans.len()];
-        let mut open: Vec<u32> = Vec::new();
-        for &i in &order {
-            let t = &spans[i as usize];
-            while open
-                .last()
-                .is_some_and(|&o| spans[o as usize].end_byte <= t.start_byte)
-            {
-                open.pop();
-            }
-            if let Some(&o) = open.last() {
-                if spans[o as usize].end_byte < t.end_byte {
-                    return TypeBodies {
-                        spans,
-                        nested: None,
-                    };
-                }
-                parent[i as usize] = Some(o);
-            }
-            open.push(i);
-        }
-        TypeBodies {
-            spans,
-            nested: Some((order, parent)),
-        }
-    }
-
-    /// The bodies holding `site`, by index, in the order they are recorded.
-    pub(crate) fn holding(&self, site: u32) -> Vec<u32> {
-        let holds = |i: u32| {
-            let t = &self.spans[i as usize];
-            t.start_byte <= site && site < t.end_byte
-        };
-        let Some((order, parent)) = &self.nested else {
-            return (0..self.spans.len() as u32).filter(|&i| holds(i)).collect();
-        };
-        let at = order.partition_point(|&i| self.spans[i as usize].start_byte <= site);
-        // The last body starting at or before the site, or one around it.
-        let mut cur = at.checked_sub(1).map(|p| order[p]);
-        let mut out = Vec::new();
-        while let Some(i) = cur {
-            if holds(i) {
-                out.push(i);
-            }
-            cur = parent[i as usize];
-        }
-        out.sort_unstable();
-        out
-    }
-}
 
 /// The definitions of one crowded name, by owner.
 struct Crowd<'f> {
@@ -296,47 +225,5 @@ impl<'f> Crowd<'f> {
             }
         }
         Some(out)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn bodies(spans: &[(u32, u32)]) -> FileFacts {
-        FileFacts {
-            type_spans: spans
-                .iter()
-                .map(|&(start_byte, end_byte)| TypeSpan {
-                    start_byte,
-                    end_byte,
-                    ..Default::default()
-                })
-                .collect(),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn the_bodies_holding_a_site_are_those_a_scan_finds() {
-        for spans in [
-            // Nested, beside each other, equal, empty.
-            &[(10, 20), (0, 100), (30, 60), (40, 50), (40, 50), (45, 45)][..],
-            // Overlapping.
-            &[(0, 50), (40, 80), (45, 60)],
-            &[],
-        ] {
-            let facts = bodies(spans);
-            let index = TypeBodies::build(&facts);
-            for site in 0..110 {
-                let scan: Vec<u32> = (0..spans.len() as u32)
-                    .filter(|&i| {
-                        let (s, e) = spans[i as usize];
-                        s <= site && site < e
-                    })
-                    .collect();
-                assert_eq!(index.holding(site), scan, "{spans:?} at {site}");
-            }
-        }
     }
 }
