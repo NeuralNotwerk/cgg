@@ -72,6 +72,24 @@ fn code_outside_every_type_names_no_member() {
     )]);
     only(&es, "K.own", &["K.dup high"]);
     only(&es, "useAll", &[]);
+    // Nor in a file with imports, or a member of another file.
+    let es = edges(&[
+        (
+            "a.swift",
+            "import Ext\nclass K { func dup() {}\n func own() { dup() } }\n\
+             func useAll() { dup() }\nfunc far() { other(); K() }\n\
+             extension Out { func ext() { dup() } }\n",
+        ),
+        (
+            "b.swift",
+            "import Ext\nclass M { func other() {} }\nfunc sure() { free() }\n\
+             func free() {}\n",
+        ),
+    ]);
+    only(&es, "K.own", &["K.dup high"]);
+    only(&es, "useAll", &[]);
+    only(&es, "far", &[]);
+    only(&es, "sure", &["free high"]);
 }
 
 #[test]

@@ -279,6 +279,10 @@ pub(crate) struct SwiftModules {
     /// The methods of each `extension [Item]` and `extension [Key: Item]`, by
     /// `Array` or `Dictionary` and name.
     sugared: HashMap<(&'static str, String), Vec<CallableId>>,
+    /// The names of methods, and the files the parser gave up on, where a
+    /// method may read as a function.
+    methods: HashSet<String>,
+    misread: HashSet<FileId>,
 }
 
 impl SwiftModules {
@@ -309,7 +313,13 @@ impl SwiftModules {
             }
         }
         for f in facts.iter().filter(is_swift) {
+            if f.parse_errors {
+                out.misread.insert(f.file);
+            }
             for d in &f.definitions {
+                if d.qualified_name != d.simple_name && !d.is_nested_fn() {
+                    out.methods.insert(d.simple_name.clone());
+                }
                 if d.qualified_name != d.simple_name || d.is_nested_fn() {
                     continue;
                 }
@@ -619,6 +629,22 @@ impl SwiftModules {
             }),
             settled: false,
         })
+    }
+
+    /// Whether the bare call `name(…)` in the function `caller` can mean
+    /// nothing of the tree: only methods have the name, and code outside
+    /// every type names no member.
+    pub(crate) fn names_only_members(
+        &self,
+        file: FileId,
+        caller: &str,
+        name: &str,
+    ) -> bool {
+        !caller.contains('.')
+            && !self.misread.contains(&file)
+            && self.methods.contains(name)
+            && !self.functions.contains_key(name)
+            && !self.types.contains_key(name)
     }
 
     /// Whether every type `owner` inherits from is known to lend no member

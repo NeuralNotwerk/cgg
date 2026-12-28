@@ -15971,6 +15971,11 @@ fn try_resolve_ref(
                 *by_name = !found.settled;
                 return Some(ids);
             }
+            if caller_qn
+                .is_some_and(|c| swift.names_only_members(caller_file, c, &r.name))
+            {
+                return None;
+            }
         }
         // Kotlin: a member the calling class inherits, or an extension's
         // receiver has, comes before every import and the package.
