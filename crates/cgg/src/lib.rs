@@ -1773,7 +1773,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     }
     {
         let _s = cgg_core::profile::span("resolve::py-values");
-        cgg_resolve::py_values::settle(&mut all_facts);
+        cgg_resolve::py_values::settle(&mut all_facts, opts.fanout_cap as usize);
     }
     cgg_resolve::kotlin_operators::withdraw(&mut all_facts);
     // The names a call can be "known" by — defined somewhere in the tree,

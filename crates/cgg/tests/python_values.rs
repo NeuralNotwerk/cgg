@@ -161,3 +161,23 @@ fn a_type_is_the_one_its_module_imports() {
     ]);
     only(&es, "pkg.use.f", &["pkg.two.A.run high"]);
 }
+
+/// An object declared to be of a protocol or an abstract class runs an
+/// implementation; one only declared by name is not among them.
+#[test]
+fn a_declaration_without_a_body_gives_way_to_its_implementations() {
+    let es = edges(&[(
+        "a.py",
+        "from abc import ABC, abstractmethod\nfrom typing import Protocol\n\
+         class Store(Protocol):\n    def save(self): ...\n    def load(self): ...\n\
+         class Mem:\n    def save(self): pass\n    def load(self): pass\n\
+         class Unrelated:\n    def save(self): pass\n\
+         class Base(ABC):\n    @abstractmethod\n    def go(self): ...\n\
+         class One(Base):\n    def go(self): pass\n\
+         class Other:\n    def go(self): pass\n\
+         def get() -> Store: ...\ndef mk() -> Base: ...\n\
+         def f():\n    get().save()\ndef g():\n    mk().go()\n",
+    )]);
+    only(&es, "a.f", &["a.Mem.save medium", "a.get high"]);
+    only(&es, "a.g", &["a.One.go medium", "a.mk high"]);
+}
