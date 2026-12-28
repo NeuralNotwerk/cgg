@@ -1,4 +1,4 @@
-//! What a Java file declares and calls, with the types written in it
+//! What a Java or Groovy file declares and calls, with the types written in it
 //! ([`crate::FileFacts::java`]). `cgg_resolve::java_types` reads the files
 //! of a tree together and settles the calls on a value whose type only
 //! other declarations tell: a chain, an element, a lambda's parameter.
@@ -58,6 +58,18 @@ pub enum JavaExpr {
     Lambda(u32),
     /// `on::name`; `T::new` with the empty name.
     MethodRef(u32, u32),
+    /// Groovy `xs*`: each element of a collection.
+    Each(u32),
+    /// Groovy `[a, b]`: a list of `count` entries of [`JavaFacts::args`].
+    List {
+        args: u32,
+        count: u16,
+    },
+    /// Groovy `[a: b]`: keys and values in turn, as [`Self::List`] has them.
+    Map {
+        args: u32,
+        count: u16,
+    },
     Null,
     Unknown,
 }
@@ -72,7 +84,7 @@ pub enum JavaClassKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JavaClass {
-    /// Empty for an anonymous class.
+    /// Empty for an anonymous class and for a Groovy script's own.
     pub name: u32,
     /// The class around it, else [`NONE`].
     pub outer: u32,
@@ -132,6 +144,9 @@ pub enum JavaBinding {
     Element(u32),
     /// A lambda's untyped parameter, by the lambda and its place.
     Param(u32, u16),
+    /// Groovy, a variable that may hold any of these values where it is
+    /// read: as many entries of [`JavaFacts::args`] from the first on.
+    AnyOf(u32, u16),
     Unknown,
 }
 
@@ -157,6 +172,10 @@ pub enum JavaTarget {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JavaLambda {
     pub start_byte: u32,
+    pub end_byte: u32,
+    /// Groovy `x.with { … }`: `x`, whose methods a bare call in the
+    /// closure names first; else [`NONE`].
+    pub delegate: u32,
     /// How many parameters it has.
     pub count: u16,
     pub target: JavaTarget,
@@ -178,6 +197,8 @@ pub struct JavaImport {
     /// `import path.*`.
     pub star: bool,
     pub is_static: bool,
+    /// Groovy `import a.B as C`.
+    pub alias: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,6 +206,8 @@ pub struct JavaFacts {
     /// Part of the file did not parse: a name it does not declare may have
     /// been declared there.
     pub broken: bool,
+    /// A Groovy file.
+    pub groovy: bool,
     pub package: String,
     pub imports: Vec<JavaImport>,
     pub names: Vec<String>,
@@ -202,7 +225,13 @@ pub struct JavaFacts {
     /// place: `Collectors.toList()` in `collect(…)`. By the first.
     pub nested: Vec<(u32, u32, u16)>,
     pub sites: Vec<JavaSite>,
+    /// The Groovy classes whose methods the file lends to values of other
+    /// types: `use(C) { … }`, `T.mixin(C)`, `@Category(T) class C`.
+    pub lent: Vec<u32>,
 }
+
+/// The argument count of a call that spreads a list into its arguments.
+pub const ANY_COUNT: u16 = u16::MAX;
 
 impl JavaFacts {
     pub fn name(&self, i: u32) -> &str {

@@ -79,14 +79,14 @@ pub fn collect(
         by_name.entry(b.name.as_str()).or_default().push(b);
     }
     let text = |n: Node| n.utf8_text(src).unwrap_or("").trim();
-    // TypeScript: where a name is assigned. A `let` that is given another
+    // TypeScript, Groovy: where a name is assigned. One that is given another
     // value (`let e = this.e; e = new B()`) is no copy, as a constructed
     // `let` that is assigned again has no type.
     let mut assigned: Vec<(&str, u32)> = Vec::new();
     let mut cursor = tree.walk();
     loop {
         let n = cursor.node();
-        if lang == "typescript"
+        if matches!(lang, "typescript" | "groovy")
             && n.kind() == "assignment_expression"
             && let Some(left) = n.child_by_field_name("left")
             && left.kind() == "identifier"
@@ -99,7 +99,8 @@ pub fn collect(
             for (name_node, value) in pairs {
                 let name = text(name_node);
                 let Some(source) = (match value {
-                    Value::Expr(v) => source_of(lang, l.this, v, src),
+                    Value::Expr(v) => source_of(lang, l.this, v, src)
+                        .or_else(|| scala_chain(lang, n, text(v))),
                     Value::Member(m) => Some(format!("{}{}", l.this, text(m))),
                 }) else {
                     continue;
@@ -160,6 +161,17 @@ pub fn collect(
             }
         }
     }
+}
+
+/// Scala `val x = a.store.log`: the chain of members read, for a `val` or a
+/// pattern that is only a name.
+fn scala_chain(lang: &str, decl: Node, written: &str) -> Option<String> {
+    let chain = lang == "scala"
+        && decl.kind() != "var_definition"
+        && written.len() < 200
+        && written.starts_with(|c: char| c.is_lowercase() || c == '_')
+        && crate::receiver::member_chain(written).is_some_and(|c| c.contains('.'));
+    chain.then(|| written.to_string())
 }
 
 /// What a declared name is given: an expression, or (`const { d } = this`)

@@ -1966,7 +1966,12 @@ fn read_through_copies(facts: &mut FileFacts) -> Vec<CopiedReceiver> {
     let locals = crate::scope::FileLocals::build(facts);
     let spans = SpanIndex::build(&facts.definitions);
     let mut by_name: HashMap<&str, Vec<&cgg_core::ValueCopy>> = HashMap::new();
-    for c in &facts.value_copies {
+    // A chain of members is followed by `member_types::open_value_chains`.
+    let chain = |c: &cgg_core::ValueCopy| {
+        let source = c.source.strip_prefix("this.").unwrap_or(&c.source);
+        facts.language == "scala" && source.contains('.')
+    };
+    for c in facts.value_copies.iter().filter(|c| !chain(c)) {
         by_name.entry(c.name.as_str()).or_default().push(c);
     }
     let kotlin = facts.language == "kotlin";
@@ -3138,9 +3143,26 @@ fn propagate_file_types(
         // only over its own span, and shadows every outer binding of the
         // name there.
         if let Some(ty) = scoped.get(rh).and_then(|spans| {
+            // Scala: a name bound again inside the pattern's span is that
+            // binding's.
+            let bound_again = |s: u32, e: u32| {
+                facts.language == "scala"
+                    && local_index_of()
+                        .binds(rh)
+                        .iter()
+                        .filter(|b| {
+                            s <= b.start_byte
+                                && b.end_byte <= e
+                                && b.start_byte <= rref.site_byte
+                                && rref.site_byte < b.end_byte
+                        })
+                        .nth(1)
+                        .is_some()
+            };
             spans
                 .iter()
                 .filter(|(s, e, _)| *s <= rref.site_byte && rref.site_byte < *e)
+                .filter(|(s, e, _)| !bound_again(*s, *e))
                 .min_by_key(|(s, e, _)| (e - s, std::cmp::Reverse(*s)))
                 .map(|(_, _, ty)| *ty)
         }) {
@@ -8396,6 +8418,7 @@ fn lookup_call_local_decl<'a>(
                     d.start_byte <= lt.scope_byte
                         && lt.scope_byte < d.end_byte
                         && !d.is_object_initializer()
+                        && !runs_groovy_fields(facts, d)
                 })
         })
         .collect();
@@ -8417,6 +8440,16 @@ fn lookup_call_local_decl<'a>(
         }
     })?;
     call_result_callee(&facts.language, &lt.type_name).map(|_| lt)
+}
+
+/// Whether `d` stands for the values of a Groovy class's fields: what is
+/// declared directly in it is a field, which the class's methods see.
+fn runs_groovy_fields(facts: &FileFacts, d: &DefRecord) -> bool {
+    facts.language == "groovy"
+        && matches!(
+            d.simple_name.as_str(),
+            cgg_core::STATIC_INITIALIZER_NAME | cgg_core::INSTANCE_INITIALIZER_NAME
+        )
 }
 
 /// Whether a Groovy declaration no binding of the file's locals records
@@ -8540,6 +8573,7 @@ fn lookup_local_type_where<'a>(
                 && lt.scope_byte < d.end_byte
                 && d.simple_name != cgg_core::TOP_LEVEL_STATEMENTS_NAME
                 && !d.is_object_initializer()
+                && !runs_groovy_fields(facts, d)
         });
         if !inside_other && best_file.is_none_or(|(b, _)| lt.scope_byte >= b) {
             best_file = Some((lt.scope_byte, lt.type_name.as_str()));

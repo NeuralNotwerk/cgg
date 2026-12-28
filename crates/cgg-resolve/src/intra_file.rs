@@ -2503,6 +2503,14 @@ pub fn link_file_in(
                 candidates.clear();
                 doubt = false;
             }
+            // Outside every closure of a Groovy file no delegate answers: a
+            // class nested in the calling one, or any other of the file,
+            // gives the name nothing, and what the calling class inherits
+            // from another file is read across files.
+            if doubt && facts.language == "groovy" && !rref.loose_self {
+                candidates.clear();
+                doubt = false;
+            }
             member_doubt = doubt;
             methods_out_of_scope += (before - candidates.len()) as u32;
         }
@@ -5389,9 +5397,9 @@ mod tests {
     /// A bare call in a member reaches the members of its own type, the
     /// types enclosing it, its bases and imports — never those of an
     /// unrelated type of the same file, which bound `high` before 0.18.2.
-    /// Groovy keeps it (a closure delegate may supply the receiver; Kotlin
-    /// only in a lambda), and C++ (namespace functions
-    /// recorded like members, argument-dependent lookup), at medium.
+    /// Groovy and Kotlin keep it in a closure (whose delegate may supply the
+    /// receiver), and C++ (namespace functions recorded like members,
+    /// argument-dependent lookup) anywhere, at medium.
     #[test]
     fn a_bare_call_reaches_only_members_in_scope() {
         for (lang, sep, want) in [
@@ -5406,7 +5414,7 @@ mod tests {
             ("fsharp", ".", None),
             ("powershell", ".", None),
             ("kotlin", ".", None),
-            ("groovy", ".", Some(Confidence::Medium)),
+            ("groovy", ".", None),
         ] {
             let q = |o: &str, n: &str| format!("{o}{sep}{n}");
             let defs = vec![

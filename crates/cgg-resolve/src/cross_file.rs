@@ -4935,6 +4935,7 @@ pub fn resolve(
                     lang.as_str(),
                     "apex"
                         | "fortran"
+                        | "groovy"
                         | "julia"
                         | "lua"
                         | "nix"
@@ -5593,7 +5594,8 @@ pub fn resolve(
                             // The methods of one Julia function: the callee
                             // is known, as in `one_method`; the
                             // overloads of one Java method.
-                            && (!matches!(lang.as_str(), "julia" | "java") || fanout_cap == 0)
+                            && (!matches!(lang.as_str(), "julia" | "java" | "groovy")
+                                || fanout_cap == 0)
                         {
                             capped = cids.len() as u32;
                             None
@@ -6190,7 +6192,7 @@ pub fn resolve(
                     // JS/TS method told from the static one of its name.
                     let selected = matches!(
                         lang.as_str(),
-                        "apex" | "java" | "javascript" | "typescript"
+                        "apex" | "java" | "groovy" | "javascript" | "typescript"
                     ) && facts.ns_calls.contains_key(&ri);
                     let cids = if !selected
                         && (r.arity.is_some()
@@ -10390,6 +10392,17 @@ fn groovy_import_reaches(path: &str, qn: &str) -> bool {
     }
 }
 
+/// Whether a static import brings `node` into scope: a static method, a
+/// script's function, or a member the source does not write.
+fn groovy_import_brings(node: &cgg_core::CallableNode) -> bool {
+    let sig = node.signature_hint.as_str();
+    let name = format!("{}(", node.simple_name);
+    let head = &sig[..sig.find(&name).or(sig.find('(')).unwrap_or(sig.len())];
+    node.synthetic
+        || !matches!(node.kind, CallableKind::Method)
+        || head.split_whitespace().any(|w| w == "static")
+}
+
 /// The bare names of the classes around `caller_qn`, innermost first.
 fn enclosing_owners(caller_qn: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -12575,6 +12588,9 @@ fn bare_call_reaches(
         CallableKind::Method | CallableKind::Destructor | CallableKind::Property
     ) || (lang == "rust" && rust_type_owned(&c.qualified_name));
     let statically_imported = || {
+        if lang == "groovy" && !groovy_import_brings(c) {
+            return false;
+        }
         direct_imports.get(&r.name).is_some_and(|v| {
             v.contains(&c.qualified_name)
                 || lang == "groovy"
@@ -14801,10 +14817,15 @@ fn try_resolve_ref(
     // never fanned out by name), so it is not looked up at all.
     if r.paren_less {
         let rh = r.receiver_hint.trim();
+        // Scala: a type by its full path (`a.b.Lit`).
+        let by_path = lang == "scala"
+            && r.retyped_receiver
+            && crate::member_types::last_segment(rh).starts_with(char::is_uppercase);
         if !rh.is_empty()
             && !matches!(rh, "this" | "super" | "self")
             && !rh.starts_with(char::is_uppercase)
             && !r.typed_receiver
+            && !by_path
         {
             return None;
         }
@@ -16247,15 +16268,22 @@ fn try_resolve_ref(
             if lang == "rust" {
                 return rust_cfg_twins(graph, cid, by_full_owner_method);
             }
-            if !matches!(lang, "java" | "csharp") {
+            if !matches!(lang, "java" | "csharp" | "groovy") {
                 return vec![cid];
             }
-            graph
+            let mut all = graph
                 .callables
                 .get(&cid)
                 .and_then(|c| overloads.get(&(c.file, c.qualified_name.as_str())))
                 .cloned()
-                .unwrap_or_else(|| vec![cid])
+                .unwrap_or_else(|| vec![cid]);
+            if lang == "groovy" {
+                all.retain(|c| graph.callables.get(c).is_none_or(groovy_import_brings));
+                if all.iter().any(|c| fit.any_fits(graph, &[*c])) {
+                    all.retain(|c| fit.any_fits(graph, &[*c]));
+                }
+            }
+            all
         };
         // Solidity: a bare call inside a contract or library that declares
         // the name is one of its own functions (overloads resolve among
@@ -16760,7 +16788,10 @@ fn try_resolve_ref(
         for prefix in unqualified_prefixes {
             for &joiner in joiners {
                 let qn = format!("{prefix}{joiner}{}", r.name);
-                if let Some(cid) = lookup_with_reexports(lang, &qn, by_qn, reexports) {
+                if let Some(cid) = lookup_with_reexports(lang, &qn, by_qn, reexports)
+                    && let named = with_overloads(cid)
+                    && !named.is_empty()
+                {
                     // Certain when no other opened module or namespace
                     // declares the name too: the first one listed is not
                     // a reason to prefer it.
@@ -16773,13 +16804,14 @@ fn try_resolve_ref(
                                 by_qn,
                                 reexports,
                             ) && !hits.contains(&c)
+                                && !with_overloads(c).is_empty()
                             {
                                 hits.push(c);
                             }
                         }
                     }
                     *module_certain = hits.len() == 1 && cert.path(&hits);
-                    return Some(with_overloads(cid));
+                    return Some(named);
                 }
             }
         }

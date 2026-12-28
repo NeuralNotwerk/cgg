@@ -33,6 +33,7 @@ pub mod glsl;
 pub mod go;
 pub mod graphql;
 pub mod groovy;
+mod groovy_facts;
 #[cfg(test)]
 mod groovy_next;
 pub mod haskell;

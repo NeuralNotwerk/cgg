@@ -78,6 +78,7 @@ pub use scope::local_receiver_heads;
 mod js_statics;
 pub mod renames;
 pub mod scala_chains;
+pub mod scala_values;
 pub mod solidity_types;
 mod spans;
 mod sql_names;

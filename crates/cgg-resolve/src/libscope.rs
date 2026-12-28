@@ -1638,11 +1638,26 @@ impl<'a> LibIndex<'a> {
         let types = self.scala_types.len();
         self.scala_bases.resize_with(types, OnceLock::new);
         self.scala_lines.resize_with(types, OnceLock::new);
+        // An extension of a `type` alias is one of what it stands for.
+        let aliases = crate::scala_values::Aliases::build(facts);
+        let file_of: HashMap<FileId, &FileFacts> =
+            facts.iter().map(|f| (f.file, f)).collect();
+        let extension_of = |file: FileId, header: &str| match extension_of(header) {
+            ExtensionOf::Type(t) if !aliases.is_empty() => {
+                let head = t.split('[').next().unwrap_or(&t).trim();
+                let class = file_of
+                    .get(&file)
+                    .and_then(|f| aliases.target(f, None, head))
+                    .map(|(t, _)| t);
+                ExtensionOf::Type(class.map_or(t.clone(), str::to_string))
+            }
+            of => of,
+        };
         // Implicit classes, by type, with the type their value has.
         let mut implicit: Vec<(usize, FileId, ExtensionOf, bool)> = Vec::new();
         for c in ids {
             if let Some(header) = clauses.get(&(c.file, c.start_byte)) {
-                let of = extension_of(header);
+                let of = extension_of(c.file, header);
                 let ext = ScalaExtension::new(c, of);
                 let name = c.simple_name.as_str();
                 self.scala_extensions.entry(name).or_default().push(ext);
@@ -1667,7 +1682,12 @@ impl<'a> LibIndex<'a> {
                     && mods.split_whitespace().any(|w| w == "implicit")
                     && let Some(at) = header.find(['[', '('])
                 {
-                    implicit.push((i, c.file, extension_of(&header[at..]), false));
+                    implicit.push((
+                        i,
+                        c.file,
+                        extension_of(c.file, &header[at..]),
+                        false,
+                    ));
                 }
                 self.scala_members
                     .entry(i)
@@ -1683,7 +1703,7 @@ impl<'a> LibIndex<'a> {
             converts.map(move |(d, made)| (f, d, made))
         }) {
             let params = d.signature_hint.split_once(d.simple_name.as_str());
-            let of = extension_of(params.map_or("", |(_, p)| p));
+            let of = extension_of(f.file, params.map_or("", |(_, p)| p));
             for t in self
                 .scala_class_seen_from(f.file, made)
                 .into_iter()
@@ -1859,6 +1879,111 @@ impl<'a> LibIndex<'a> {
             .and_then(|v| v.first())
             .map_or("", |&i| self.scala_types[i].package);
         self.scala_class(file, package, written)
+    }
+
+    /// The Scala type `ty`, as `file` writes it, by a name that says which it
+    /// is in every file: its full path where the tree declares several of its
+    /// name, `None` where what `file` sees does not tell them apart. `within`:
+    /// the path in the file of the type that writes it.
+    pub(crate) fn scala_type_path(
+        &self,
+        file: FileId,
+        within: &str,
+        ty: &str,
+    ) -> Option<String> {
+        let named = self
+            .scala_by_name
+            .get(crate::member_types::last_segment(ty));
+        let fqn = |&i: &usize| (self.scala_types[i].package, self.scala_types[i].path);
+        let mut classes = named
+            .into_iter()
+            .flatten()
+            .filter(|&&i| !matches!(self.scala_types[i].kind, "object" | "anon"))
+            .map(fqn);
+        let first = classes.next();
+        if classes.all(|c| Some(c) == first) {
+            return Some(ty.to_string());
+        }
+        // One a type around the place declares, the innermost first.
+        let within = within.replace("::", ".");
+        let here = self.scala_file_types.get(&file);
+        let around = here
+            .into_iter()
+            .flatten()
+            .filter(|&&i| !matches!(self.scala_types[i].kind, "object" | "anon"))
+            .filter_map(|&i| {
+                let path = self.scala_types[i].path;
+                let owner = path.strip_suffix(ty)?.strip_suffix('.')?;
+                let rest = within.strip_prefix(owner)?;
+                (rest.is_empty() || rest.starts_with('.')).then_some((owner.len(), i))
+            })
+            .max();
+        let (types, by_name) = match around {
+            Some((_, i)) => (vec![i], false),
+            None => self.scala_class_seen_from(file, ty)?,
+        };
+        let (package, path) = types.first().map(fqn)?;
+        (!by_name && types.iter().all(|t| fqn(t) == (package, path))).then(|| {
+            let dot = if package.is_empty() { "" } else { "." };
+            format!("{package}{dot}{path}")
+        })
+    }
+
+    /// The type of the full path `fqn` ([`Self::scala_type_path`]) by its simple
+    /// name, where that says the same class in `file`.
+    pub(crate) fn scala_name_in(&self, file: FileId, fqn: String) -> String {
+        if !fqn.contains('.') {
+            return fqn;
+        }
+        let name = crate::member_types::last_segment(&fqn);
+        let same =
+            self.scala_class_seen_from(file, name)
+                .is_some_and(|(types, by_name)| {
+                    let mut all = types.iter().map(|&i| &self.scala_types[i]);
+                    !by_name
+                        && all.all(|t| {
+                            fqn.strip_suffix(t.path)
+                                .is_some_and(|p| p.trim_end_matches('.') == t.package)
+                        })
+                });
+        if same { name.to_string() } else { fqn }
+    }
+
+    /// Whether the Scala class of the full path `fqn`, or one it derives from,
+    /// declares `member`.
+    pub(crate) fn scala_class_has(&self, fqn: &str, member: &str) -> bool {
+        let mut todo = self.scala_by_fqn.get(fqn).cloned().unwrap_or_default();
+        todo.retain(|&i| self.scala_types[i].kind != "object");
+        let mut seen = HashSet::new();
+        while let Some(i) = todo.pop() {
+            if seen.len() > 64 || !seen.insert(i) {
+                continue;
+            }
+            if self
+                .scala_members
+                .get(&i)
+                .is_some_and(|m| m.contains_key(member))
+            {
+                return true;
+            }
+            let bases = self
+                .scala_bases(i)
+                .iter()
+                .take(self.scala_types[i].bases.len());
+            todo.extend(bases.flatten().flat_map(|(types, _)| types));
+        }
+        false
+    }
+
+    /// Where the Scala classes that `ty` names in `file` are written.
+    pub(crate) fn scala_class_places(
+        &self,
+        file: FileId,
+        ty: &str,
+    ) -> Option<Vec<(FileId, (u32, u32))>> {
+        let (types, _) = self.scala_class_seen_from(file, ty)?;
+        let at = |i: usize| (self.scala_types[i].file, self.scala_types[i].span);
+        Some(types.into_iter().map(at).collect())
     }
 
     /// The class / trait a base name written in type `of` denotes:

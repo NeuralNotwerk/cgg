@@ -22,14 +22,15 @@ use cgg_core::FileFacts;
 use cgg_core::facts::NsCall;
 use cgg_core::ids::FileId;
 use cgg_core::java::{
-    JavaBinding, JavaClassKind, JavaExpr, JavaFacts, JavaFunction, JavaTarget, JavaType,
-    NONE,
+    ANY_COUNT, JavaBinding, JavaClassKind, JavaExpr, JavaFacts, JavaFunction, JavaTarget,
+    JavaType, NONE,
 };
 use rayon::prelude::*;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
+mod groovy;
 mod library;
 mod overload;
 
@@ -47,7 +48,7 @@ enum Answer {
     Outside(String),
 }
 
-/// Settles the calls of every Java file. A no-op without one.
+/// Settles the calls of every Java and Groovy file. A no-op without one.
 pub fn settle(facts: &mut [FileFacts]) {
     if !facts.iter().any(|f| f.java.is_some()) {
         return;
@@ -163,15 +164,19 @@ impl Nest {
     }
 
     fn at(&self, byte: u32) -> Option<u32> {
-        let mut i = self.spans.partition_point(|s| s.0 <= byte).checked_sub(1)? as u32;
-        while i != NONE {
-            let (_, end, id, around) = self.spans[i as usize];
-            if byte < end {
-                return Some(id);
-            }
-            i = around;
-        }
-        None
+        self.around(byte).next()
+    }
+
+    /// The spans around `byte`, innermost first.
+    fn around(&self, byte: u32) -> impl Iterator<Item = u32> {
+        let from = self.spans.partition_point(|s| s.0 <= byte);
+        let from = from.checked_sub(1).map(|i| i as u32);
+        std::iter::successors(from, |i| {
+            Some(self.spans[*i as usize].3).filter(|i| *i != NONE)
+        })
+        .map(|i| self.spans[i as usize])
+        .filter(move |s| byte < s.1)
+        .map(|s| s.2)
     }
 }
 
@@ -232,6 +237,8 @@ struct World<'a> {
     lost: HashSet<&'a str>,
     /// The first parts of the paths the tree's own packages have.
     roots: HashSet<String>,
+    /// What only Groovy files read.
+    groovy: groovy::Tree<'a>,
     /// Outside type (none of the JDK's) → the methods classes of the tree
     /// that extend or implement it have.
     implemented: HashMap<String, HashSet<&'a str>>,
@@ -253,6 +260,7 @@ impl<'a> World<'a> {
             foreign: HashMap::new(),
             lost: HashSet::new(),
             roots: roots(facts),
+            groovy: groovy::Tree::default(),
             implemented: HashMap::new(),
         };
         for (at, f) in facts.iter().enumerate() {
@@ -338,13 +346,22 @@ impl<'a> World<'a> {
         let path = f.path.to_str().unwrap_or("");
         let mut dir: Vec<&str> =
             path.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
-        let stem = dir.pop().and_then(|n| n.strip_suffix(".java"));
+        let stem = dir.pop().and_then(|n| {
+            n.strip_suffix(".java")
+                .or_else(|| n.strip_suffix(".groovy"))
+        });
         if let Some(stem) = stem
             && java.broken
             && !java.classes.iter().any(|c| java.name(c.name) == stem)
         {
-            self.lost.insert(stem);
+            match java.groovy {
+                true => self.groovy.lost.insert(stem),
+                false => self.lost.insert(stem),
+            };
         }
+        self.groovy
+            .lent
+            .extend(java.lent.iter().map(|n| java.name(*n)));
         let mut singles = HashMap::new();
         let mut stars = Vec::new();
         let mut members = HashMap::new();
@@ -357,6 +374,12 @@ impl<'a> World<'a> {
                 }
             } else {
                 let (of, name) = i.path.rsplit_once('.').unwrap_or(("", &i.path));
+                if let Some(alias) = &i.alias {
+                    if !i.is_static {
+                        singles.insert(alias.as_str(), i.path.as_str());
+                    }
+                    continue;
+                }
                 if i.is_static {
                     members.entry(name).or_insert_with(Vec::new).push(of);
                 }
@@ -398,12 +421,17 @@ impl<'a> World<'a> {
 
     /// Reads every class's bases, then what each inherits from.
     fn inherit(&mut self) {
-        let copies: Vec<usize> = self
+        let world = &*self;
+        let copies: Vec<usize> = world
             .packages
             .values()
             .flat_map(HashMap::values)
             .filter(|c| c.len() > 1)
-            .flatten()
+            .flat_map(|all| {
+                // Java does not see Groovy's.
+                let java = all.iter().filter(|c| !world.is_groovy(**c)).count();
+                all.iter().filter(move |c| world.is_groovy(**c) || java > 1)
+            })
             .copied()
             .collect();
         for c in copies {
@@ -448,7 +476,14 @@ impl<'a> World<'a> {
             c.beyond = beyond;
             c.open |= open;
         }
-        for c in &self.classes {
+        if self.files.iter().any(|f| f.java.groovy) {
+            self.groovy.implement(&self.classes);
+            self.find_extensions();
+        }
+        for (i, c) in self.classes.iter().enumerate() {
+            if self.is_groovy(i) {
+                continue;
+            }
             for b in &c.beyond {
                 let Ty::Outside(p, _) = b else { continue };
                 if p.starts_with("java.") || p.starts_with("javax.") {
@@ -550,6 +585,10 @@ impl<'a> World<'a> {
         self.files[f.0].first_class + self.function(f).owner as usize
     }
 
+    fn is_groovy(&self, class: usize) -> bool {
+        self.files[self.classes[class].file].java.groovy
+    }
+
     /// The innermost class around `byte`.
     fn class_at(&self, file: usize, byte: u32) -> Option<usize> {
         let f = &self.files[file];
@@ -572,7 +611,16 @@ impl<'a> World<'a> {
     /// The top-level class `name` of a package, seen from `file`: of
     /// several copies, the one nearest the file.
     fn top_level(&self, file: usize, package: &str, name: &str) -> Option<Named<'a>> {
+        let visible: Vec<usize>;
         let found = match self.packages.get(package).and_then(|p| p.get(name)) {
+            // A Groovy class is not known to Java's reading.
+            Some(f) if !self.files[file].java.groovy => {
+                visible = f.iter().copied().filter(|c| !self.is_groovy(*c)).collect();
+                if visible.is_empty() {
+                    return Some(Named::Unknown);
+                }
+                &visible
+            }
             Some(f) => f,
             None => {
                 let of = self.foreign.get(package);
@@ -631,7 +679,7 @@ impl<'a> World<'a> {
             }
         }
         let last = path.rsplit('.').next().unwrap_or(path);
-        if self.lost.contains(last) || self.is_own(path) {
+        if self.is_lost(file, last) || self.is_own(path) {
             return Named::Unknown;
         }
         Named::Outside(Cow::Borrowed(path))
@@ -647,6 +695,12 @@ impl<'a> World<'a> {
             }
         }
         Named::Class(at)
+    }
+
+    /// Whether a file named after the class `name` did not parse.
+    fn is_lost(&self, file: usize, name: &str) -> bool {
+        self.lost.contains(name)
+            || self.files[file].java.groovy && self.groovy.lost.contains(name)
     }
 
     /// Whether a class the tree does not hold is one its build generates,
@@ -738,8 +792,13 @@ impl<'a> World<'a> {
         if found.is_some() {
             return found;
         }
-        if self.lost.contains(name) {
+        if self.is_lost(file, name) {
             return Some(Named::Unknown);
+        }
+        if f.java.groovy
+            && let Some(path) = groovy::default_import(name)
+        {
+            return Some(Named::Outside(path));
         }
         let declares =
             |p: &str| cgg_core::stdlib::java_package_declares(p, name).unwrap_or(false);
@@ -964,9 +1023,13 @@ struct Eval<'w, 'a> {
     locals: HashMap<u32, Nest>,
     types: Vec<Slot<'a>>,
     bound: Vec<Slot<'a>>,
+    /// The closures of the file, where one has a delegate.
+    closures: Nest,
     /// What each call expression calls.
     calls: HashMap<u32, Called>,
     depth: u32,
+    /// What was read since a type was assumed (`groovy.rs`).
+    assumed: groovy::Assumed,
 }
 
 impl<'w, 'a> Eval<'w, 'a> {
@@ -988,8 +1051,10 @@ impl<'w, 'a> Eval<'w, 'a> {
                 .collect(),
             types: open(java.exprs.len()),
             bound: open(java.locals.len()),
+            closures: groovy::closures(java),
             calls: HashMap::new(),
             depth: 0,
+            assumed: Default::default(),
         }
     }
 
@@ -1006,7 +1071,12 @@ impl<'w, 'a> Eval<'w, 'a> {
             }
         }
         for s in &self.java.sites {
-            let JavaExpr::Call { on, name, .. } = self.java.exprs[s.expr as usize].1
+            let JavaExpr::Call {
+                on,
+                name,
+                args,
+                count,
+            } = self.java.exprs[s.expr as usize].1
             else {
                 continue;
             };
@@ -1016,7 +1086,21 @@ impl<'w, 'a> Eval<'w, 'a> {
             else {
                 continue;
             };
-            if on == NONE || !self.needs(on) {
+            if on == NONE {
+                if self.java.groovy
+                    && let Some(defs) = self.lent_bare(s.expr)
+                {
+                    out.push((ri, Answer::To(self.call(&defs, false))));
+                }
+                continue;
+            }
+            if self.java.groovy
+                && let Some(defs) = self.called(on, name, self.java.args_of(args, count))
+            {
+                out.push((ri, Answer::To(self.call(&defs, false))));
+                continue;
+            }
+            if !self.needs(on) {
                 continue;
             }
             self.eval(s.expr);
@@ -1024,6 +1108,9 @@ impl<'w, 'a> Eval<'w, 'a> {
                 Some(Called::To(defs, doubt)) => {
                     out.push((ri, Answer::To(self.call(&defs, doubt))));
                 }
+                Some(Called::Outside(ty))
+                    if self.java.groovy
+                        && self.may_be_lent(&ty, self.java.name(name), s.expr) => {}
                 // The value may be of the class of the tree that implements
                 // the type: left to the search by name.
                 Some(Called::Outside(ty))
@@ -1033,6 +1120,16 @@ impl<'w, 'a> Eval<'w, 'a> {
                         .get(&ty)
                         .is_some_and(|m| m.contains(self.java.name(name))) => {}
                 Some(Called::Outside(ty)) => out.push((ri, Answer::Outside(ty))),
+                None if self.java.groovy
+                    && count != ANY_COUNT
+                    && matches!(self.eval(on), Ty::Unknown) =>
+                {
+                    let args = self.java.args_of(args, count);
+                    let name = self.java.name(name);
+                    if let Some(defs) = self.each_held(on, name, args) {
+                        out.push((ri, Answer::To(self.call(&defs, true))));
+                    }
+                }
                 None => {}
             }
         }
@@ -1093,10 +1190,15 @@ impl<'w, 'a> Eval<'w, 'a> {
             self.types[at as usize] = Slot::Busy;
             let t = self.read(at);
             self.types[at as usize] = Slot::Done(t);
+            self.assumed.read(at, false);
             self.depth -= 1;
         }
-        match &self.types[i as usize] {
-            Slot::Done(t) => t.clone(),
+        match (&self.types[i as usize], self.java.exprs[i as usize]) {
+            (Slot::Done(t), _) => t.clone(),
+            // `n = n.next()`, read for `n`, whose type is assumed.
+            (Slot::Busy, (byte, JavaExpr::Name(n))) if self.java.groovy => {
+                self.name(n, byte, self.w.class_at(self.file, byte))
+            }
             _ => Ty::Unknown,
         }
     }
@@ -1119,10 +1221,13 @@ impl<'w, 'a> Eval<'w, 'a> {
                 args,
                 count,
             } => {
-                let args = self.java.args_of(args, count);
                 let name = self.java.name(name);
+                if count == ANY_COUNT {
+                    return self.invoke_spread(i, on, name);
+                }
+                let args = self.java.args_of(args, count);
                 if on == NONE {
-                    return self.invoke_bare(name, args, here);
+                    return self.invoke_bare(name, args, byte, here);
                 }
                 let t = self.eval(on);
                 let (called, ty) = self.invoke(&t, name, args);
@@ -1132,6 +1237,9 @@ impl<'w, 'a> Eval<'w, 'a> {
                 ty
             }
             JavaExpr::New { ty, args, count } => {
+                if count == ANY_COUNT {
+                    return written(ty);
+                }
                 let args = self.java.args_of(args, count);
                 self.construct(written(ty), args)
             }
@@ -1140,6 +1248,7 @@ impl<'w, 'a> Eval<'w, 'a> {
             }
             JavaExpr::Index(on) => match self.eval(on) {
                 Ty::Array(of) => (*of).clone(),
+                t if self.java.groovy => self.indexed(&t),
                 _ => Ty::Unknown,
             },
             JavaExpr::Value(t) => written(t),
@@ -1159,6 +1268,22 @@ impl<'w, 'a> Eval<'w, 'a> {
             JavaExpr::Sum(a, b) => {
                 let (a, b) = (self.eval(a), self.eval(b));
                 overload::sum(&a, &b)
+            }
+            JavaExpr::Each(on) => {
+                let t = self.eval(on);
+                self.element(&t)
+            }
+            JavaExpr::List { args, count } => {
+                let of = self.common(args, count, 1);
+                groovy::list(of)
+            }
+            JavaExpr::Map { args, count } => {
+                let k = self.common(args, count, 2);
+                let v = match count {
+                    0 => Ty::Unknown,
+                    _ => self.common(args + 1, count - 1, 2),
+                };
+                groovy::map(k, v)
             }
             JavaExpr::Lambda(_) | JavaExpr::MethodRef(..) | JavaExpr::Unknown => {
                 Ty::Unknown
@@ -1211,6 +1336,11 @@ impl<'w, 'a> Eval<'w, 'a> {
             if let Some(t) = self.w.field(c, &self.w.own_args(c), name) {
                 return t;
             }
+            if self.java.groovy
+                && let Some(t) = self.getter(c, &self.w.own_args(c), name)
+            {
+                return t;
+            }
             if k.open {
                 return Ty::Unknown;
             }
@@ -1254,6 +1384,7 @@ impl<'w, 'a> Eval<'w, 'a> {
                 self.w.written(self.file, here, local.start_byte, t)
             }
             JavaBinding::Value(e) => match self.eval(e) {
+                Ty::Null if self.java.groovy => Ty::Null,
                 Ty::Null | Ty::Meta(_) | Ty::Super(_) | Ty::Package(_) => Ty::Unknown,
                 t => t,
             },
@@ -1262,9 +1393,11 @@ impl<'w, 'a> Eval<'w, 'a> {
                 self.element(&of)
             }
             JavaBinding::Param(lambda, at) => self.lambda_param(lambda, at),
+            JavaBinding::AnyOf(from, count) => self.any_of(l, from, count),
             JavaBinding::Unknown => Ty::Unknown,
         };
         self.bound[l as usize] = Slot::Done(t.clone());
+        self.assumed.read(l, true);
         t
     }
 
@@ -1273,6 +1406,9 @@ impl<'w, 'a> Eval<'w, 'a> {
         match of {
             Ty::Array(t) => (**t).clone(),
             Ty::Outside(p, args) if library::is_iterable(p) => argument(args, 0),
+            Ty::Outside(p, args) if self.java.groovy && library::is_map(p) => {
+                groovy::entry(args)
+            }
             Ty::Class(..) => self
                 .outside_bases(of)
                 .iter()
@@ -1301,7 +1437,12 @@ impl<'w, 'a> Eval<'w, 'a> {
     }
 
     /// The type of `on.name`.
-    fn member(&self, on: &Ty<'a>, name: &'a str) -> Ty<'a> {
+    fn member(&mut self, on: &Ty<'a>, name: &'a str) -> Ty<'a> {
+        if self.java.groovy
+            && let Some(t) = self.property(on, name)
+        {
+            return t;
+        }
         match on {
             Ty::Class(c, args) => match self.w.field(*c, args, name) {
                 Some(t) => t,
@@ -1358,7 +1499,7 @@ impl<'w, 'a> Eval<'w, 'a> {
                     return Ty::Package(path);
                 }
                 let known = p.split('.').next().is_some_and(is_domain);
-                if !known || self.w.is_own(&path) || self.w.lost.contains(name) {
+                if !known || self.w.is_own(&path) || self.w.is_lost(self.file, name) {
                     return Ty::Unknown;
                 }
                 Ty::Meta(Arc::new(Ty::Outside(Cow::Owned(path), None)))
@@ -1418,8 +1559,16 @@ impl<'w, 'a> Eval<'w, 'a> {
         &mut self,
         name: &'a str,
         args: &'a [u32],
+        byte: u32,
         here: Option<usize>,
     ) -> Ty<'a> {
+        if self.java.groovy {
+            match self.delegate(byte, name, args) {
+                Ok(Some(found)) => return self.result(&found, args),
+                Err(()) => return Ty::Unknown,
+                Ok(None) => {}
+            }
+        }
         let mut around = here;
         while let Some(c) = around {
             let own = self.w.own_args(c);
@@ -1465,6 +1614,11 @@ impl<'w, 'a> Eval<'w, 'a> {
         args: &'a [u32],
     ) -> (Option<Called>, Ty<'a>) {
         let unknown = (None, Ty::Unknown);
+        if self.java.groovy
+            && let Some(found) = self.invoke_groovy(on, name, args)
+        {
+            return found;
+        }
         match on {
             Ty::Class(c, of) => self.invoke_class(on, *c, of, name, args),
             Ty::Super(c) => {
@@ -1512,6 +1666,9 @@ impl<'w, 'a> Eval<'w, 'a> {
         let class = &self.w.classes[c];
         if !found.is_empty() {
             let found = self.choose(found, args);
+            if found.is_empty() {
+                return (None, Ty::Unknown);
+            }
             let doubt = found.iter().any(|(f, _)| {
                 let k = self.w.owner_of(*f);
                 self.w.classes[k].copied && self.w.root(f.0) != self.w.root(self.file)
@@ -1521,6 +1678,10 @@ impl<'w, 'a> Eval<'w, 'a> {
             return (Some(Called::To(defs, doubt)), ty);
         }
         let nothing = (None, Ty::Unknown);
+        if self.java.groovy {
+            // A subclass may declare it, or the program add it.
+            return (None, self.given_to_all(on, name, args));
+        }
         // Declared with other parameters: one of them is misread.
         if class.open
             || class
@@ -1848,6 +2009,11 @@ impl<'w, 'a> Eval<'w, 'a> {
         place: usize,
         at: usize,
     ) -> Ty<'a> {
+        if self.java.groovy
+            && let Some(t) = self.closure_param(on, name, args, at)
+        {
+            return t;
+        }
         match on {
             Ty::Outside(p, of) => library::lambda(p, of, name, args.len(), place, at),
             Ty::Class(c, of) => {

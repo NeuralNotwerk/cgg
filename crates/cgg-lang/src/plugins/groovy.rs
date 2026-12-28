@@ -50,6 +50,17 @@ impl LanguagePlugin for GroovyPlugin {
         // Property accessors and `groovy.transform` members: call targets
         // the source never writes.
         super::generated::groovy(tree.root_node(), source, &mut facts);
+        let (java, reassigned) =
+            super::groovy_facts::read(tree, source, &facts.definitions);
+        // `x = new B()` further on: the declaration's value says no type.
+        if !reassigned.is_empty() {
+            let reassigned: std::collections::HashSet<_> =
+                reassigned.into_iter().collect();
+            facts
+                .local_types
+                .retain(|l| !reassigned.contains(&(l.var_name.clone(), l.scope_byte)));
+        }
+        facts.java = Some(Box::new(java));
         facts
     }
 }
@@ -64,7 +75,7 @@ const STRING_NAMED: &str = "string-named";
 const BLOCK_LABELLED: &str = "block-labelled";
 
 /// Type declarations: each names a scope for the members inside it.
-const TYPE_DECLARATIONS: &[&str] = &[
+pub(super) const TYPE_DECLARATIONS: &[&str] = &[
     "class_declaration",
     "interface_declaration",
     "enum_declaration",
@@ -109,7 +120,7 @@ fn member_owner(node: Node) -> Option<Node> {
 /// static n() { … }`, `@A f(x) { … }`; dekobon-tree-sitter-groovy issue
 /// #91), and `def Foo(…) { … }`, a constructor of `Foo` since `def` is a
 /// modifier, as a `method_declaration`; the node kind decides neither.
-fn is_constructor(node: Node, src: &[u8]) -> bool {
+pub(super) fn is_constructor(node: Node, src: &[u8]) -> bool {
     if node.child_by_field_name("return_type").is_some()
         || node.child_by_field_name("body").is_none()
     {
@@ -131,7 +142,7 @@ fn is_constructor(node: Node, src: &[u8]) -> bool {
 
 /// Member accesses through which a call names its method: the receiver is
 /// `object`, the name `field` or `property`.
-const MEMBER_ACCESSES: &[&str] = &[
+pub(super) const MEMBER_ACCESSES: &[&str] = &[
     "field_access",
     "safe_navigation_expression",
     "safe_chain_dot_expression",
@@ -141,7 +152,7 @@ const MEMBER_ACCESSES: &[&str] = &[
 /// The name a method declaration or a member access writes: an identifier,
 /// or the content of a string (`def "stops when …"()`, `obj.'NAME'()`),
 /// with whether it was a string.
-fn member_name(n: Node, src: &[u8]) -> (String, bool) {
+pub(super) fn member_name(n: Node, src: &[u8]) -> (String, bool) {
     let text = n.utf8_text(src).unwrap_or("");
     if n.kind() == "quoted_identifier" {
         let inner = text
@@ -157,7 +168,7 @@ fn member_name(n: Node, src: &[u8]) -> (String, bool) {
 /// Whether `n` is a statement that continues a command chain the grammar
 /// splits (`module('a') tries('1')`, Groovy's `module('a').tries('1')`):
 /// the statement before it ends on its line, with no `;` between them.
-fn continues_a_command_chain(n: Node, src: &[u8]) -> bool {
+pub(super) fn continues_a_command_chain(n: Node, src: &[u8]) -> bool {
     let stmt = match n.parent() {
         Some(p) if p.kind() == "expression_statement" => p,
         _ if n.kind() == "command_chain" => n,
@@ -171,6 +182,25 @@ fn continues_a_command_chain(n: Node, src: &[u8]) -> bool {
     }
     let between = src.get(prev.end_byte()..stmt.start_byte()).unwrap_or(&[]);
     !between.is_empty() && between.iter().all(|b| matches!(b, b' ' | b'\t'))
+}
+
+/// Whether evaluating `value`, or a closure in it, calls something.
+fn holds_call(value: Node) -> bool {
+    let mut stack = vec![value];
+    while let Some(n) = stack.pop() {
+        if matches!(
+            n.kind(),
+            "method_invocation"
+                | "object_creation_expression"
+                | "command_chain"
+                | "method_pointer_expression"
+                | "method_reference_expression"
+        ) {
+            return true;
+        }
+        stack.extend(n.named_children(&mut n.walk()));
+    }
+    false
 }
 
 struct GroovyWalker<'a> {
@@ -360,6 +390,7 @@ impl<'a> GroovyWalker<'a> {
                 self.walk_children(node);
                 self.in_closure = outer;
                 if named {
+                    self.merge_initializers(node, first_def);
                     self.record_member_fields(node, first_def);
                     self.record_lent_members(node);
                 }
@@ -385,19 +416,7 @@ impl<'a> GroovyWalker<'a> {
             }
             // `static { … }`: run when the class loads (see the Java plugin).
             "static_initializer" => {
-                let at = self.facts.definitions.len();
-                self.record_def(
-                    node,
-                    cgg_core::STATIC_INITIALIZER_NAME,
-                    DefVariant::StaticMethod,
-                );
-                if let Some(d) = self.facts.definitions.get_mut(at) {
-                    d.signature_hint = format!(
-                        "{} at line {}",
-                        cgg_core::STATIC_INITIALIZER_NAME,
-                        d.start_line
-                    );
-                }
+                self.record_initializer(node, true);
             }
             // `new Box(…)`: a call of `Box`'s constructor, looked up on the
             // type as a construction receiver is.
@@ -411,6 +430,9 @@ impl<'a> GroovyWalker<'a> {
             // a field, visible where no local or parameter of its name is.
             "local_variable_declaration" | "field_declaration" => {
                 self.record_call_result_locals(node);
+                if node.kind() == "field_declaration" {
+                    self.record_field_initializer(node);
+                }
             }
             // `this.&m`, `obj.&m`, `Util.&m`: a method pointer.
             "method_pointer_expression" if self.reference_sites => {
@@ -477,6 +499,74 @@ impl<'a> GroovyWalker<'a> {
             _ => {}
         }
         self.walk_children(node);
+    }
+
+    /// Code that runs when the class loads, or with every constructor.
+    fn record_initializer(&mut self, node: Node, with_class: bool) {
+        let (name, variant) = if with_class {
+            (cgg_core::STATIC_INITIALIZER_NAME, DefVariant::StaticMethod)
+        } else {
+            (
+                cgg_core::INSTANCE_INITIALIZER_NAME,
+                DefVariant::InherentMethod,
+            )
+        };
+        let at = self.facts.definitions.len();
+        self.record_def(node, name, variant);
+        if let Some(d) = self.facts.definitions.get_mut(at) {
+            d.signature_hint = format!("{name} at line {}", d.start_line);
+        }
+    }
+
+    /// `Svc s = Svc.make()`, `def list = { … }` in a type's body: the calls
+    /// of a field's value run in the class's `<clinit>` or
+    /// `<instance-init>`, a closure's included, as the Java plugin has it.
+    /// An anonymous class's field is read inside the method creating it.
+    fn record_field_initializer(&mut self, node: Node) {
+        let Some(owner) = member_owner(node) else {
+            return;
+        };
+        let mut c = node.walk();
+        let calls = node
+            .named_children(&mut c)
+            .filter(|n| n.kind() == "variable_declarator")
+            .filter_map(|v| v.child_by_field_name("value"))
+            .any(holds_call);
+        if calls {
+            let with_class = super::java::has_modifier(node, "static")
+                || node
+                    .children(&mut node.walk())
+                    .any(|c| c.kind() == "static")
+                || matches!(
+                    owner.kind(),
+                    "interface_declaration" | "annotation_type_declaration"
+                );
+            self.record_initializer(node, with_class);
+        }
+    }
+
+    fn merge_initializers(&mut self, node: Node, first_def: usize) {
+        let Some(body) = node.child_by_field_name("body") else {
+            return;
+        };
+        let breakers = super::initializer_breakers(
+            body,
+            &[
+                "field_declaration",
+                "method_declaration",
+                "constructor_declaration",
+                "compact_constructor_declaration",
+                "static_initializer",
+                "enum_constant",
+            ],
+            &[],
+            |_| false,
+        );
+        let (s, i) = (
+            self.qn(cgg_core::STATIC_INITIALIZER_NAME),
+            self.qn(cgg_core::INSTANCE_INITIALIZER_NAME),
+        );
+        super::merge_class_initializers(self.facts, first_def, [&s, &i], &breakers);
     }
 
     /// The written types of the parameters of the closure or lambda
@@ -595,7 +685,11 @@ impl<'a> GroovyWalker<'a> {
             visibility: String::new(),
             // Annotations are `@FunctionName("X")` here exactly as in
             // Java, and the shared collector reads them the same way.
-            attributes: super::attrs::collect_with_preceding(node, self.source),
+            // A field's (`@Shared`) are not its initializer's.
+            attributes: match node.kind() {
+                "field_declaration" => Vec::new(),
+                _ => super::attrs::collect_with_preceding(node, self.source),
+            },
             ..Default::default()
         });
     }
@@ -1477,7 +1571,8 @@ mod tests {
     /// result; a call through a receiver does not, and a local's written
     /// type is its type. The
     /// typed field is recorded as the declared type of `this.c` in each
-    /// method of the class instead (issue #18).
+    /// method of the class instead (issue #18), the `<instance-init>` of
+    /// `a`, `b` and `c` included.
     #[test]
     fn call_results_type_their_locals() {
         let f = extract(
@@ -1490,7 +1585,7 @@ mod tests {
             .filter(|l| l.var_name.starts_with("this."))
             .map(|l| (l.var_name.as_str(), l.type_name.as_str()))
             .collect();
-        assert_eq!(fields, vec![("this.c", "Foo")]);
+        assert_eq!(fields, vec![("this.c", "Foo"), ("this.c", "Foo")]);
         let got: Vec<(&str, &str)> = f
             .local_types
             .iter()

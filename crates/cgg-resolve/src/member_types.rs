@@ -41,14 +41,15 @@ pub(crate) struct Members<'a> {
     /// (language, type, member) → its declared type.
     of: HashMap<(&'a str, &'a str, &'a str), Member>,
     /// (language, type) the tree declares.
-    types: HashSet<(&'a str, &'a str)>,
+    pub(crate) types: HashSet<(&'a str, &'a str)>,
     /// (language, name) of every function that is no constructor.
     functions: HashSet<(&'a str, &'a str)>,
-    bases: ClassBases,
+    pub(crate) bases: ClassBases,
     aliases: &'a HashMap<String, String>,
     pub(crate) lib: crate::libscope::LibIndex<'a>,
     /// Dart's top-level names.
     globals: dart::Globals<'a>,
+    scala_aliases: crate::scala_values::Aliases<'a>,
     /// (class, constructor) of Dart's named constructors, which may share
     /// their name with a field.
     constructors: HashSet<(&'a str, &'a str)>,
@@ -127,6 +128,7 @@ impl<'a> Members<'a> {
             aliases,
             lib: crate::libscope::LibIndex::of_types(graph, facts),
             globals: dart::Globals::build(facts),
+            scala_aliases: crate::scala_values::Aliases::build(facts),
             constructors: HashSet::new(),
             type_params: HashSet::new(),
             based_on: HashSet::new(),
@@ -180,7 +182,7 @@ impl<'a> Members<'a> {
                     }
                     let owner = Some(last_segment(&ft.owner));
                     let ty = match m.declared(f, owner, &ft.type_name) {
-                        Settled::Type(ty) => m.read(f, &ty),
+                        Settled::Type(ty) => m.read(f, &ft.owner, &ty),
                         Settled::Outside(_) => MemberType::Outside,
                         Settled::Unknown if last => MemberType::Unknown,
                         Settled::Unknown => continue,
@@ -208,12 +210,12 @@ impl<'a> Members<'a> {
             if own(ty) {
                 return MemberType::Unknown;
             }
-            return self.read(f, ty);
+            return self.read(f, &d.qualified_name, ty);
         }
         if lang == "dart"
             && let Some(ty) = dart::future_return(d).filter(|ty| !own(ty))
         {
-            return match self.read(f, ty) {
+            return match self.read(f, "", ty) {
                 MemberType::Of(ty) => MemberType::Of(format!("Future<{ty}>")),
                 other => other,
             };
@@ -241,13 +243,20 @@ impl<'a> Members<'a> {
             && self.lib.type_outside(f.file, &f.language, ty)
     }
 
-    /// `ty`, as a declaration in `f` writes it.
-    fn read(&self, f: &FileFacts, ty: &str) -> MemberType {
+    /// `ty`, as a declaration of the type `within` in `f` writes it.
+    fn read(&self, f: &FileFacts, within: &str, ty: &str) -> MemberType {
         if self.outside(f, ty) {
-            MemberType::Outside
-        } else {
-            MemberType::Of(ty.to_string())
+            return MemberType::Outside;
         }
+        if f.language != "scala" {
+            return MemberType::Of(ty.to_string());
+        }
+        let (ty, file) = self
+            .scala_aliases
+            .target(f, None, ty)
+            .unwrap_or((ty, f.file));
+        let path = self.lib.scala_type_path(file, within, ty);
+        MemberType::Of(path.unwrap_or_else(|| ty.to_string()))
     }
 
     fn add(&mut self, key: (&'a str, &'a str, &'a str), ty: MemberType, function: bool) {
@@ -256,7 +265,16 @@ impl<'a> Members<'a> {
             function,
         });
         if m.ty != ty {
-            m.ty = MemberType::Unknown;
+            // Two classes of one name, each with its own `Op`: an `Op`.
+            let bare = match (&m.ty, &ty) {
+                (MemberType::Of(a), MemberType::Of(b))
+                    if key.0 == "scala" && last_segment(a) == last_segment(b) =>
+                {
+                    Some(last_segment(a).to_string())
+                }
+                _ => None,
+            };
+            m.ty = bare.map_or(MemberType::Unknown, MemberType::Of);
         }
         m.function &= function;
     }
@@ -686,6 +704,9 @@ struct ValueChain {
     head: ChainHead,
     /// `store.log`.
     members: String,
+    /// Scala: the receiver as the source has it, or the value of the local
+    /// it is.
+    written: String,
 }
 
 #[derive(Debug)]
@@ -715,9 +736,20 @@ fn open_chains(f: &mut FileFacts) -> ValueChains {
         return out;
     }
     let spans = crate::spans::SpanIndex::build(&f.definitions);
+    let copies = scala
+        .then(|| crate::scala_values::Copies::build(f))
+        .flatten();
     let mut probes: Vec<RefRecord> = Vec::new();
     for (call, r) in f.references.iter().enumerate() {
-        let hint = r.receiver_hint.as_str();
+        let mut site = r.site_byte;
+        let mut hint = std::borrow::Cow::Borrowed(r.receiver_hint.as_str());
+        if !r.typed_receiver
+            && let Some(copies) = &copies
+            && let Some((chain, at)) = copies.through(f, &spans, &hint, site)
+        {
+            (hint, site) = (chain.into(), at);
+        }
+        let hint = &*hint;
         if r.typed_receiver
             || !hint.contains('.')
             || !hint.starts_with(|c: char| c.is_lowercase() || c == '_')
@@ -751,7 +783,7 @@ fn open_chains(f: &mut FileFacts) -> ValueChains {
                 name: PROBE.to_string(),
                 receiver_hint: head.to_string(),
                 site_line: r.site_line,
-                site_byte: r.site_byte,
+                site_byte: site,
                 ..RefRecord::default()
             });
             ChainHead::Probe(probes.len() - 1)
@@ -761,6 +793,11 @@ fn open_chains(f: &mut FileFacts) -> ValueChains {
             call,
             head,
             members,
+            written: if scala {
+                hint.to_string()
+            } else {
+                String::new()
+            },
         });
     }
     f.references.extend(probes);
@@ -775,7 +812,9 @@ pub fn settle_value_chains(
     aliases: &HashMap<String, String>,
     chains: Vec<ValueChains>,
 ) {
-    let mut typed: Vec<(usize, Vec<(usize, String)>)> = Vec::new();
+    /// The calls of a file with their chains, and what Scala ones wrote.
+    type Typed = (usize, Vec<(usize, String)>, HashMap<usize, String>);
+    let mut typed: Vec<Typed> = Vec::new();
     for (i, (f, chains)) in facts.iter_mut().zip(chains).enumerate() {
         if chains.calls.is_empty() {
             continue;
@@ -787,6 +826,7 @@ pub fn settle_value_chains(
         }
         let scala = f.language == "scala";
         let mut calls = Vec::new();
+        let mut written = HashMap::new();
         for c in chains.calls {
             let ty = match &c.head {
                 ChainHead::Within(ty) => ty.as_str(),
@@ -802,12 +842,13 @@ pub fn settle_value_chains(
             if scala {
                 // One left as written may be a package.
                 calls.push((c.call, format!("{ty}.{}", c.members)));
+                written.insert(c.call, c.written);
             } else if ty.starts_with(char::is_uppercase) && ty.chars().all(path) {
                 calls.push((c.call, format!("{ty}().{}", c.members)));
             }
         }
         if !calls.is_empty() {
-            typed.push((i, calls));
+            typed.push((i, calls, written));
         }
     }
     if typed.is_empty() {
@@ -820,10 +861,10 @@ pub fn settle_value_chains(
         let scala = crate::scala_chains::Reader::new(&members, facts);
         typed
             .into_par_iter()
-            .map(|(i, calls)| {
+            .map(|(i, calls, written)| {
                 let f = &facts[i];
                 if f.language == "scala" {
-                    return (i, scala.receivers(f, calls));
+                    return (i, scala.receivers(f, calls, &written, &extensions));
                 }
                 let read = |(j, chain): (usize, String)| {
                     Some((j, members.receiver(f, j, &chain, &extensions)?))
@@ -877,39 +918,6 @@ fn written_types(f: &FileFacts) -> Vec<String> {
     out.sort_unstable();
     out.dedup();
     out
-}
-
-/// Scala `case x @ Foo(…)`: `x` is a `Foo` where `Foo` names a case class.
-/// Where an object of the name declares an `unapply`, or no case class of
-/// the tree has it, `x` has the type of the value matched, not known here.
-pub fn settle_scala_patterns(facts: &mut [FileFacts]) {
-    use cgg_lang::closure_types::CONSTRUCTOR_PATTERN;
-    let (mut classes, mut extractors) = (HashSet::new(), HashSet::new());
-    for f in facts.iter().filter(|f| f.language == "scala") {
-        for d in f.definitions.iter() {
-            if !matches!(d.simple_name.as_str(), "unapply" | "unapplySeq") {
-                continue;
-            }
-            let generated = d.attributes.iter().any(|a| a.starts_with("derive:"));
-            let into = if generated {
-                &mut classes
-            } else {
-                &mut extractors
-            };
-            into.extend(owner_of(d).map(str::to_string));
-        }
-    }
-    for f in facts.iter_mut().filter(|f| f.language == "scala") {
-        f.scoped_types.retain_mut(|t| {
-            let Some(ty) = t.type_name.strip_suffix(CONSTRUCTOR_PATTERN) else {
-                return true;
-            };
-            let name = last_segment(ty);
-            let class = classes.contains(name) && !extractors.contains(name);
-            t.type_name = ty.to_string();
-            class
-        });
-    }
 }
 
 /// One Scala `object` declaring its own `apply`.
@@ -1143,7 +1151,7 @@ impl Extensions {
                 || crate::libscope::scala_final(ty))
     }
 
-    fn declare(&self, language: &str, member: &str) -> bool {
+    pub(crate) fn declare(&self, language: &str, member: &str) -> bool {
         self.members
             .contains(&(language.to_string(), member.to_string()))
     }

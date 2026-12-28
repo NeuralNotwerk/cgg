@@ -597,7 +597,7 @@ class C { D d
  x.m() } }
 "##,
             &["C.b", "C.c"][..],
-            "D.m medium",
+            "D.m high",
         ),
     ] {
         let es = edges(&graph(&[(file, body)], &[]));
@@ -854,7 +854,7 @@ fn a_copy_named_like_its_member() {
             "m.groovy",
             "class A { void run() {} }\nclass B { void run() {} }\nclass C { A e\n void m1() { def e = this.e; e.run() }\n void m2(B e) { e.run() }\n void m3() { def e = this.e; e = new B(); e.run() } }\n",
             "C",
-            "A.run medium",
+            "A.run high",
             &[],
         ),
         (

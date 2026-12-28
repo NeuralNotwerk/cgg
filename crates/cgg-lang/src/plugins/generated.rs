@@ -51,6 +51,11 @@ pub(crate) fn emit(
         .definitions
         .iter()
         .filter(|d| d.end_byte > d.start_byte)
+        // One covers the fields between the first value and the last.
+        .filter(|d| {
+            d.simple_name != cgg_core::INSTANCE_INITIALIZER_NAME
+                && d.simple_name != cgg_core::STATIC_INITIALIZER_NAME
+        })
         .map(|d| (d.start_byte, d.end_byte))
         .collect();
     let newlines: Vec<u32> = source
