@@ -188,3 +188,21 @@ fn a_type_with_an_extension_in_another_file_is_one_type() {
     let es = edges(&two);
     only(&es, "g", &["Exec.execute medium"]);
 }
+
+/// `Task.resume` calls `Request.resume`: that says nothing of which of them
+/// a value of no known type is.
+#[test]
+fn a_type_that_holds_another_does_not_stand_for_it() {
+    let es = edges(&[
+        ("a.swift", "class Request {\n func resume() {}\n}\n"),
+        ("a+b.swift", "extension Request {\n func more() {}\n}\n"),
+        (
+            "c.swift",
+            "struct Task {\n let request: Request\n\
+             \x20func resume() { request.resume() }\n}\n",
+        ),
+        ("d.swift", "func t() {\n let r = make()\n r.resume()\n}\n"),
+    ]);
+    only(&es, "Task.resume", &["Request.resume high"]);
+    only(&es, "t", &["Request.resume medium", "Task.resume medium"]);
+}

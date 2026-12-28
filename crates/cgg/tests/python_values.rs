@@ -319,3 +319,25 @@ fn a_checked_name_is_of_the_class_it_was_checked_for() {
     only(&es, "m.two", &["m.A.run medium", "m.B.run medium"]);
     only(&es, "m.text", &[]);
 }
+
+/// `Blueprint.add_rule` calls `App.add_rule` on an `App` it holds: that says nothing
+/// of which of them a value of no known type is.
+#[test]
+fn a_class_that_holds_another_does_not_stand_for_it() {
+    let es = edges(&[
+        (
+            "a.py",
+            "class App:\n    def add_rule(self): pass\n\
+             class Blueprint:\n    def __init__(self, apps: list[App]):\n\
+             \x20       self.apps = apps\n    def add_rule(self):\n\
+             \x20       for app in self.apps: app.add_rule()\n",
+        ),
+        ("b.py", "def t(app):\n    app.add_rule()\n"),
+    ]);
+    only(&es, "a.Blueprint.add_rule", &["a.App.add_rule high"]);
+    only(
+        &es,
+        "b.t",
+        &["a.App.add_rule medium", "a.Blueprint.add_rule medium"],
+    );
+}

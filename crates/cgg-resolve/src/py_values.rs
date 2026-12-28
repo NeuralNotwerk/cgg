@@ -236,6 +236,55 @@ enum Settled {
     Outside(String),
 }
 
+/// The calls only what a file does with its values makes certain: not those
+/// of a field of `self` whose class is written where it is set, by a call of
+/// a name (`self.store = Store()`) or an annotation.
+pub(crate) fn newly_certain(facts: &[FileFacts]) -> HashSet<(FileId, u32)> {
+    let mut out = HashSet::new();
+    for f in facts {
+        let Some(values) = f.py_values.as_ref() else {
+            continue;
+        };
+        let value = |v: u32| values.values.get(v as usize);
+        let written = |on: u32| -> bool {
+            let Some(PyValue::Member(of, name)) = value(on) else {
+                return false;
+            };
+            let Some(PyValue::This(c)) = value(*of) else {
+                return false;
+            };
+            let class = values.classes.get(*c as usize);
+            let mut held = class
+                .into_iter()
+                .flat_map(|c| &c.fields)
+                .filter(|f| f.name == *name)
+                .peekable();
+            held.peek().is_some()
+                && held.all(|f| match &f.is {
+                    PyHeld::Written(_) => true,
+                    PyHeld::Value(v) => matches!(
+                        value(*v),
+                        Some(PyValue::Call(of, _))
+                            if matches!(value(*of), Some(PyValue::Name(_)))
+                    ),
+                })
+        };
+        let known: HashSet<u32> = values
+            .sites
+            .iter()
+            .filter(|s| written(s.on))
+            .map(|s| s.site_byte)
+            .collect();
+        let sites = f.ns_calls.keys().filter_map(|i| f.references.get(*i));
+        out.extend(
+            sites
+                .filter(|r| !known.contains(&r.site_byte))
+                .map(|r| (f.file, r.site_byte)),
+        );
+    }
+    out
+}
+
 /// Settles the calls of [`PyValues::sites`].
 ///
 /// `fanout_cap`: how many methods a call may be given where a derived class

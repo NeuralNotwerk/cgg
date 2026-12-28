@@ -7080,7 +7080,28 @@ pub fn resolve(
         // method kept, its RDD twin dropped, or the reverse).
         let mut targets: HashMap<CallableId, std::collections::HashSet<CallableId>> =
             HashMap::new();
-        for e in graph.edges.iter().chain(out.edges.iter()) {
+        // Nor is a call certain only by the values its file writes
+        // (`py_values`), or of a Swift type several files extend: a class
+        // that holds the receiver's (`Blueprint.add_url_rule` calling
+        // `app.add_url_rule`) is no nearer to what an unknown one is.
+        let read = crate::py_values::newly_certain(facts);
+        let extended: std::collections::HashSet<&str> =
+            crate::swift_modules::extension_files(facts)
+                .into_iter()
+                .map(|(_, of)| of)
+                .collect();
+        let new = |e: &CallEdge| {
+            let site = || Some((graph.callables.get(&e.src)?.file, e.site_byte));
+            let owner = || {
+                let n = graph.callables.get(&e.dst)?;
+                (n.language == "swift").then_some(())?;
+                crate::names::split_last_segment(&n.qualified_name).map(|(o, _)| o)
+            };
+            !read.is_empty() && site().is_some_and(|s| read.contains(&s))
+                || !extended.is_empty() && owner().is_some_and(|o| extended.contains(o))
+        };
+        let across = out.edges.iter().filter(|e| !new(e));
+        for e in graph.edges.iter().chain(across) {
             if e.confidence == Confidence::High {
                 targets.entry(e.src).or_default().insert(e.dst);
             }
