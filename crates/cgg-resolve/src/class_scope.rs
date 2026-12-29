@@ -618,6 +618,11 @@ impl ModuleIndex {
             .entry((language.to_string(), stem.clone()))
             .or_default()
             .push(idx);
+        // Jest's stand-in for the package `p`, `__mocks__/p.ts`, is no module
+        // `p`.
+        if parent_dir(&stem).ends_with("__mocks__") {
+            return;
+        }
         self.by_last
             .entry((language.to_string(), last))
             .or_default()

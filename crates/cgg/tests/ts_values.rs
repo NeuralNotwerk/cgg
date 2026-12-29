@@ -526,3 +526,33 @@ fn a_bare_name_is_read_in_its_own_scope() {
     let want = BTreeSet::from(["Ghost.constructor medium".to_string()]);
     assert_eq!(of(&files, "t"), want);
 }
+
+/// Jest's stand-in for a package is not that package.
+#[test]
+fn a_mock_of_a_package_is_not_its_module() {
+    let td = TempDir::new().unwrap();
+    let class = "export class P { static get(): P { return new P(); } go() {} }\n";
+    let user = "import { P } from 'pkg';\n\
+        export function t() { const p = P.get(); p.go(); }\n";
+    for (name, body) in [
+        ("__mocks__/pkg.ts", class),
+        ("modules/pkg/src/index.ts", class),
+        ("modules/pkg/package.json", "{\"name\": \"pkg\"}"),
+        ("src/a.ts", user),
+    ] {
+        let path = td.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+    let g = analyze(&RunOptions::new(vec![td.path().to_path_buf()]))
+        .expect("analyze")
+        .graph;
+    let mock = |id: &cgg_core::CallableId| {
+        let file = &g.files[&g.callables[id].file];
+        file.path.to_string_lossy().contains("__mocks__")
+    };
+    let sure = cgg_core::Confidence::High;
+    assert!(!g.edges.iter().any(|e| {
+        e.confidence == sure && g.callables[&e.src].qualified_name == "t" && mock(&e.dst)
+    }));
+}
