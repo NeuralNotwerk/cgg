@@ -736,6 +736,9 @@ struct Eval<'w, 'a> {
     at: u32,
     /// Values of any module, by module and place.
     memo: HashMap<(u32, u32), Val>,
+    /// The values made from their own field that are being read:
+    /// `self.up = self.up.up` asks for `up` again.
+    making: HashSet<(u32, u32)>,
     /// Those that may be one that is not known, or one that is.
     partly: HashMap<(u32, u32), bool>,
     /// Those of the file its sites are on that are constructed.
@@ -756,6 +759,7 @@ impl<'w, 'a> Eval<'w, 'a> {
             world,
             at,
             memo: HashMap::new(),
+            making: HashSet::new(),
             partly: HashMap::new(),
             built: HashMap::new(),
             reads: HashMap::new(),
@@ -1930,6 +1934,9 @@ impl<'w, 'a> Eval<'w, 'a> {
                         } else if !made.is_empty() && !all.is_empty() {
                             let first = agreed(all.iter().cloned());
                             for (v, read) in made {
+                                if !self.making.insert((m, v)) {
+                                    continue;
+                                }
                                 let had = self.memo.insert((m, read), first.clone());
                                 let value = module.values.map(|p| &p.values[v as usize]);
                                 all.push(value.map_or(UNKNOWN, |v| self.evaluate(m, v)));
@@ -1937,6 +1944,7 @@ impl<'w, 'a> Eval<'w, 'a> {
                                     Some(had) => self.memo.insert((m, read), had),
                                     None => self.memo.remove(&(m, read)),
                                 };
+                                self.making.remove(&(m, v));
                             }
                         }
                         let v = match all.is_empty() {

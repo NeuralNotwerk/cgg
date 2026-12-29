@@ -813,3 +813,20 @@ fn a_field_given_just_before_the_call_is_certain() {
     only(&es, "a.K.set", &["a.B.run high"]);
     only(&es, "a.K.go", &["a.B.run medium"]);
 }
+
+/// `self.up = self.up.up` asks for `up` while `up` is being read.
+#[test]
+fn a_field_made_through_the_same_field_of_another_is_read_once() {
+    let es = edges(&[(
+        "a.py",
+        "class N:\n    def __init__(self): self.up = N()\n    \
+         def climb(self):\n        self.up = self.up.up\n        self.up.run()\n    \
+         def run(self): pass\n\
+         class P:\n    def __init__(self): self.q = Q()\n    \
+         def go(self):\n        self.q = self.q.p.q\n        self.q.run()\n\
+         class Q:\n    def __init__(self): self.p = P()\n    \
+         def go(self): self.p = self.p.q.p\n    def run(self): pass\n",
+    )]);
+    only(&es, "a.N.climb", &["a.N.run high"]);
+    only(&es, "a.P.go", &["a.Q.run high"]);
+}
