@@ -252,18 +252,8 @@ impl Constructions<'_> {
             && ctors
                 .iter()
                 .any(|(id, sig)| *id == taken[0] && fits(sig) == Some(true));
-        // A copy or move constructor without a body calls nothing: it is no
-        // answer beside one that converts.
-        let empty_copy = |id: CallableId| {
-            sig_of(id).is_some_and(|sig| takes_a_reference_to(sig, name))
-                && self.is_prototype(id)
-        };
-        let converts = taken
-            .iter()
-            .any(|id| sig_of(*id).is_some_and(|sig| !takes_a_reference_to(sig, name)));
         let taken = taken
             .into_iter()
-            .filter(|c| !converts || !empty_copy(*c))
             .map(|c| self.body_of(c, &ctors, name).unwrap_or(c))
             .collect();
         Some((

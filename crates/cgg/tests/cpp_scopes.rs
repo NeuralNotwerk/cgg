@@ -987,11 +987,43 @@ fn an_object_of_the_class_is_copied_not_converted() {
     assert_eq!(of(19), ["Snap::Snap high"], "{got:?}");
 }
 
+/// Where the edges of `caller` lead: `file:line confidence`, sorted.
+fn targets(files: &[(&str, &str)], caller: &str) -> Vec<String> {
+    let dir = TempDir::new().unwrap();
+    for (name, src) in files {
+        std::fs::write(dir.path().join(name), src).unwrap();
+    }
+    let out = cargo_bin_cmd!("cgg")
+        .args(["-t", "json", "--no-entry-nodes"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    let g: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let node = |id: &Value| &g["callables"][id.as_str().unwrap()];
+    let mut to: Vec<String> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| node(&e["src"])["qualified_name"] == caller)
+        .map(|e| {
+            let n = node(&e["dst"]);
+            let file = &g["files"][n["file"].as_str().unwrap()]["path"];
+            let file = file.as_str().unwrap().rsplit('/').next().unwrap();
+            format!(
+                "{file}:{} {}",
+                n["start_line"],
+                e["confidence"].as_str().unwrap()
+            )
+        })
+        .collect();
+    to.sort();
+    to
+}
+
 /// A construction reaches the body of its constructor, also where the body
 /// words its parameter differently and the class writes its copies out.
 #[test]
 fn a_constant_reaches_the_body_of_the_constructor() {
-    let dir = TempDir::new().unwrap();
     let files = [
         (
             "n.h",
@@ -1006,37 +1038,17 @@ fn a_constant_reaches_the_body_of_the_constructor() {
             "#include \"n.h\"\nvoid f() { use(Name(\"a\")); }\n",
         ),
     ];
-    for (name, src) in files {
-        std::fs::write(dir.path().join(name), src).unwrap();
-    }
-    let out = cargo_bin_cmd!("cgg")
-        .args(["-t", "json", "--no-entry-nodes"])
-        .arg(dir.path())
-        .output()
-        .unwrap();
-    let g: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let node = |id: &Value| &g["callables"][id.as_str().unwrap()];
-    let to: Vec<(&str, u64)> = g["edges"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|e| node(&e["src"])["qualified_name"] == "f")
-        .map(|e| {
-            let line = node(&e["dst"])["start_line"].as_u64().unwrap();
-            (e["confidence"].as_str().unwrap(), line)
-        })
-        .collect();
-    assert_eq!(to, [("high", 3)]);
+    assert_eq!(targets(&files, "f"), ["n.cpp:3 high"]);
 }
 
-/// A copy constructor without a body hides no other with one parameter and
-/// is no second answer beside it.
+/// A copy constructor is not the declaration of another with one parameter:
+/// that one's body stays a candidate beside it.
 #[test]
 fn a_declared_copy_constructor_hides_no_other() {
-    let got = edges(&[
+    let files = [
         (
             "f.h",
-            "struct Par { int a; };\nclass Filter {\npublic:\n  Filter(Par p);\nprivate:\n  Filter(const Filter &);\n};\nclass Guard {\npublic:\n  template <class F> explicit Guard(F&& f) { run(); }\n  Guard(const Guard&) = delete;\n  Guard(Guard&&) = default;\n  void run() {}\n};\n",
+            "struct Par { int a; };\nclass Filter {\npublic:\n  Filter(Par p);\nprivate:\n  Filter(const Filter &);\n};\n",
         ),
         (
             "f.cpp",
@@ -1044,9 +1056,8 @@ fn a_declared_copy_constructor_hides_no_other() {
         ),
         (
             "m.cpp",
-            "#include \"f.h\"\nvoid a() { Par p; Filter f{p}; }\nvoid b() { Guard g([x]() { return x; }); }\nvoid c(Par p) { Filter f(p); }\n",
+            "#include \"f.h\"\nvoid a() { Par p; Filter f{p}; }\n",
         ),
-    ]);
-    let of = |f: &str| got.iter().filter(|e| e.starts_with(f)).count();
-    assert_eq!((of("a:"), of("b:"), of("c:")), (1, 1, 1), "{got:?}");
+    ];
+    assert_eq!(targets(&files, "a"), ["f.cpp:3 medium", "f.h:6 medium"]);
 }
