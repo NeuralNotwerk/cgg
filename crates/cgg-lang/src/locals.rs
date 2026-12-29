@@ -598,11 +598,7 @@ fn spec(lang: &str) -> Option<&'static Spec> {
 /// level is read here because that table records only bindings inside
 /// functions.
 pub fn js_harness_globals(tree: &Tree, source: &[u8]) -> Vec<String> {
-    let used: Vec<&str> = cgg_core::stdlib::JS_HARNESS_GLOBALS
-        .iter()
-        .map(|(n, _)| *n)
-        .filter(|n| writes_receiver(source, n))
-        .collect();
+    let used = receivers_written(source, cgg_core::stdlib::JS_HARNESS_GLOBALS);
     if used.is_empty() {
         return Vec::new();
     }
@@ -648,25 +644,22 @@ pub fn js_harness_globals(tree: &Tree, source: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// Whether `source` writes `name.` with no identifier character (or `.`,
-/// `$`) before `name`: `cy.get(…)`, never `this.cy.` or `fancy.`.
-fn writes_receiver(source: &[u8], name: &str) -> bool {
-    let n = name.as_bytes();
-    let mut from = 0;
-    while let Some(i) = source[from..]
-        .windows(n.len() + 1)
-        .position(|w| &w[..n.len()] == n && w[n.len()] == b'.')
-    {
-        let at = from + i;
-        let before = at.checked_sub(1).map(|j| source[j]);
-        if !before
-            .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'.'))
-        {
-            return true;
+/// Those of `names` that `source` writes as `name.` with no identifier
+/// character (or `.`, `$`) before the name: `cy.get(…)`, never `this.cy.` or
+/// `fancy.`.
+fn receivers_written<'n, T>(source: &[u8], names: &[(&'n str, T)]) -> Vec<&'n str> {
+    let mut written = vec![false; names.len()];
+    for at in (0..source.len()).filter(|at| source[*at] == b'.') {
+        for ((name, _), written) in names.iter().zip(&mut written) {
+            if let Some(before) = source[..at].strip_suffix(name.as_bytes()) {
+                *written |= !before.last().is_some_and(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'.')
+                });
+            }
         }
-        from = at + 1;
     }
-    false
+    let all = names.iter().zip(written);
+    all.filter(|(_, w)| *w).map(|((n, _), _)| *n).collect()
 }
 
 /// Every identifier a declarator's name pattern binds (a default value's

@@ -1352,7 +1352,9 @@ pub struct MemberValue {
 /// through struct fields, names ([`FileFacts::ns_calls`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NsCall {
-    /// The callable's qualified name (`A.B.f`, `A.B.C.constructor`).
+    /// The callable's qualified name (`A.B.f`, `A.B.C.constructor`). Of a
+    /// value that is one of several TypeScript types (`x: A | B`), the names
+    /// of each one's, a line each.
     pub qn: String,
     /// The definitions of it the call can reach, as `(file, start byte)`.
     /// Empty when the name is no callable the call can reach: a member the
@@ -1371,6 +1373,11 @@ impl NsCall {
             defs,
             doubtful: false,
         }
+    }
+
+    /// The callables' qualified names.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.qn.split('\n')
     }
 }
 
@@ -3610,6 +3617,12 @@ pub struct JsFacts {
     /// parameter or `/* global f */` comment. Empty in a file that may bind
     /// names cgg does not see (`with`, a syntax error).
     pub unbound: Vec<String>,
+    /// The sites of the bare calls of names it binds in other functions than
+    /// those around the call, in order. Empty where [`Self::unbound`] is.
+    pub unbound_sites: Vec<u32>,
+    /// The classes it declares in a function, by first and last byte, in order
+    /// and without those within another.
+    pub inner_classes: Vec<(u32, u32)>,
     /// The file is no module: what it declares at top level is global.
     pub script: bool,
     /// Global names the file sets or declares: `window.f = …`, `f = …` to a
@@ -3623,6 +3636,15 @@ pub struct JsFacts {
     /// Calls of a name the file gives more than one value: the site, its line and
     /// the values that are names.
     pub values: Vec<(u32, u32, Vec<String>)>,
+}
+
+impl JsFacts {
+    /// Whether one of `spans`, in order and apart from each other, holds
+    /// `at`.
+    pub fn holds(spans: &[(u32, u32)], at: u32) -> bool {
+        let next = spans.partition_point(|(from, _)| *from <= at);
+        next > 0 && at < spans[next - 1].1
+    }
 }
 
 /// `this.check = check` in a constructor taking `check`, or a TypeScript

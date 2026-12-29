@@ -7,11 +7,13 @@ pub const TS_NONE: u32 = u32::MAX;
 /// A type as the source writes it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum TsType {
-    /// One that is not followed: a union of two types, `any`, `keyof T`.
+    /// One that is not followed: `any`, `keyof T`.
     #[default]
     Unknown,
-    /// `string`, `number`, `boolean`, a literal.
+    /// `string`, `number`, `boolean`.
     Primitive,
+    /// `'a'`, `1`, `true`: as written, a string in single quotes.
+    Literal(String),
     /// `A`, `ns.A`, `Map<string, A>`.
     Named(String, Vec<TsType>),
     /// `A[]`.
@@ -20,8 +22,15 @@ pub enum TsType {
     Tuple(Vec<TsType>),
     /// `{ items: A[] }`.
     Object(Vec<(String, TsType)>),
-    /// `(x: number) => A`, by what it returns.
-    Function(Box<TsType>),
+    /// `(x: number) => A`, by what it returns and is given; the parameters
+    /// after the last one of a known type are left out.
+    Function(Box<TsType>, Vec<TsType>),
+    /// `(x: unknown) => x is A`.
+    Guard(Box<TsType>),
+    /// `A | B`, without `null` and `undefined`.
+    Union(Vec<TsType>),
+    /// `A & B`.
+    Both(Vec<TsType>),
     /// The type parameter at this place of the class, interface or alias
     /// around, with its bound.
     Param(u32, Box<TsType>),
@@ -58,15 +67,33 @@ pub enum TsValue {
     Function(u32),
     /// What an `async` function without a written type returns.
     Promised(u32),
-    /// A function that says what its argument is (`x is A`).
-    Guard,
     /// Parameter `.2` of the function that is argument `.1` of a call of
-    /// `.0`.
+    /// `.0`, or of the function `.0` itself with [`TS_NONE`].
     Param(u32, u32, u32),
+    /// The value where a test of it holds, or does not.
+    Tested(u32, Box<TsTest>, bool),
     /// `a ?? b`, `c ? a : b`.
     Either(u32, u32),
     /// `[a, b]`.
     List(Vec<u32>),
+}
+
+/// What a condition says of a value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TsTest {
+    /// `x instanceof A`.
+    Is(TsType),
+    /// `isA(x)`, by the function.
+    Passes(u32),
+    /// `x.kind === 'a'`: the member and the literal, as
+    /// [`TsType::Literal`], or the path of an enum's member.
+    Member(String, String),
+    /// `if (x.ok)`.
+    Truthy(String),
+    /// `Array.isArray(x)`.
+    Array,
+    /// `typeof x === 'string'`.
+    Typeof(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -84,6 +111,27 @@ pub struct TsClass {
     /// Declared at the file's level, where other code can name it.
     pub top: bool,
     pub members: Vec<TsMember>,
+    /// The bases written with type arguments, or that may leave out some.
+    pub bases: Vec<TsType>,
+    /// What each type parameter is when it is not given.
+    pub defaults: Vec<TsType>,
+    /// The types of its constructor's parameters, as
+    /// [`TsType::Function`]'s.
+    pub given: Vec<TsType>,
+}
+
+/// An object literal with functions of its own, handed to a call.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TsObject {
+    /// The function called, or the class constructed.
+    pub callee: u32,
+    pub constructed: bool,
+    /// The argument it is or is in.
+    pub arg: u32,
+    /// The keys that lead to it there, an empty one for an element.
+    pub path: Vec<String>,
+    /// The start bytes of its members' definitions, ascending.
+    pub members: Vec<u32>,
 }
 
 /// `v.name()`, `v` being the value `on`.
@@ -99,6 +147,7 @@ pub struct TsFacts {
     /// Each value stands after those it is read off.
     pub values: Vec<TsValue>,
     pub sites: Vec<TsSite>,
+    pub objects: Vec<TsObject>,
     pub classes: Vec<TsClass>,
     /// `type As = A[]`, at the file's level.
     pub aliases: Vec<(String, TsType)>,

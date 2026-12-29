@@ -785,30 +785,41 @@ impl<'a> ModuleIndex<'a> {
         self.js_follow_import(m, name, &[], true, "", 0, &mut HashSet::new())
     }
 
-    /// Whether a bare call of `name` in `from` may reach a function of
-    /// `target` though nothing the file declares or imports is behind it:
-    /// `from` binds the name after all, or the function is global.
+    /// Whether the bare call `r` of `from` may reach `target` though nothing
+    /// the file declares or imports is behind it: the call's name is bound
+    /// where it stands after all, or the function is global. Another file's
+    /// class in a function is reached by a name the file imports alone.
     pub(crate) fn js_bare_reaches(
         &self,
         from: FileId,
-        name: &str,
-        target: FileId,
+        r: &cgg_core::RefRecord,
+        target: &cgg_core::CallableNode,
     ) -> bool {
         let Some(f) = self.facts.get(&from) else {
             return true;
         };
+        if from == target.file {
+            return true;
+        }
+        let name = r.name.as_str();
+        let of = self.facts.get(&target.file).and_then(|t| t.js.as_deref());
+        let at = target.start_byte;
+        if target.kind == cgg_core::CallableKind::Constructor
+            && of.is_some_and(|js| cgg_core::JsFacts::holds(&js.inner_classes, at))
+            && !f.imports.iter().any(|i| import_binds(&i.alias, name))
+        {
+            return false;
+        }
         let unbound = f.js.as_ref().is_some_and(|js| {
             js.unbound
                 .binary_search_by(|n| n.as_str().cmp(name))
                 .is_ok()
+                || js.unbound_sites.binary_search(&r.site_byte).is_ok()
         });
         !unbound
-            || from == target
             || self.js_globals.contains(name)
-            || self
-                .facts
-                .get(&target)
-                .is_none_or(|t| t.js.as_ref().is_some_and(|js| js.script))
+            || !self.facts.contains_key(&target.file)
+            || of.is_some_and(|js| js.script)
             || self.js_open_globals.contains(&js_package_name(f))
     }
 
@@ -1229,7 +1240,7 @@ impl<'a> ModuleIndex<'a> {
         true
     }
 
-    /// The callables named `qn` that start at one of `defs`.
+    /// The callables named `qn` ([`NsCall::qn`]) that start at one of `defs`.
     pub(crate) fn definitions_at(
         &self,
         qn: &str,
@@ -1242,7 +1253,8 @@ impl<'a> ModuleIndex<'a> {
                     out.push(*id);
                 }
             }
-            for id in self.by_file_qn.get(&(*file, qn)).into_iter().flatten() {
+            let named = |n| self.by_file_qn.get(&(*file, n)).into_iter().flatten();
+            for id in qn.split('\n').flat_map(named) {
                 if self.start_of.get(id).is_some_and(|(s, _)| s == start)
                     && !out.contains(id)
                 {
@@ -3434,6 +3446,11 @@ fn split_as(item: &str) -> (&str, &str) {
         Some((o, a)) => (o.trim(), a.trim()),
         None => (item.trim(), item.trim()),
     }
+}
+
+/// Whether an import record's `alias` (`f`, `a, b as c`) binds `name`.
+fn import_binds(alias: &str, name: &str) -> bool {
+    alias.split(',').any(|item| split_as(item.trim()).1 == name)
 }
 
 /// The leading identifier of a receiver expression.

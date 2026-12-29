@@ -6,7 +6,7 @@
 //! script (a file with no `import`, `export` or CommonJS export) declares at
 //! top level, or what some file writes there (`window.f = …`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use cgg_core::{FileFacts, JsFacts};
 use tree_sitter::Node;
@@ -18,6 +18,15 @@ const GLOBAL_OBJECTS: &[&str] = &["window", "global", "globalThis", "self", "roo
 #[derive(Debug, Default)]
 pub(super) struct Scope<'a> {
     bound: BTreeSet<&'a str>,
+    /// Those bound outside every function.
+    outer: BTreeSet<&'a str>,
+    /// Where the others are: the innermost function around each binding. A
+    /// name of a block counts for the whole function.
+    inner: HashMap<&'a str, Vec<Span>>,
+    /// The functions around the node read last, innermost last.
+    around: Vec<Span>,
+    /// The classes declared in a function.
+    inner_classes: Vec<Span>,
     /// Plain names some assignment writes.
     assigned: BTreeSet<&'a str>,
     globals: BTreeSet<&'a str>,
@@ -28,6 +37,8 @@ pub(super) struct Scope<'a> {
     /// A `with` statement: any name may be a member of its object.
     open: bool,
 }
+
+type Span = (u32, u32);
 
 fn text<'a>(n: Node, source: &'a [u8]) -> &'a str {
     std::str::from_utf8(&source[n.byte_range()]).unwrap_or("")
@@ -40,10 +51,10 @@ fn is_global(n: Node, source: &[u8]) -> bool {
 
 /// The names a binding pattern binds; its default values and types bind
 /// nothing.
-fn pattern<'a>(n: Node, source: &'a [u8], out: &mut BTreeSet<&'a str>) {
+fn pattern<'a>(n: Node, source: &'a [u8], out: &mut dyn FnMut(&'a str)) {
     match n.kind() {
         "identifier" | "shorthand_property_identifier_pattern" | "type_identifier" => {
-            out.insert(text(n, source));
+            out(text(n, source));
         }
         "assignment_pattern" | "object_assignment_pattern" => {
             if let Some(l) = n.child_by_field_name("left") {
@@ -75,7 +86,7 @@ fn pattern<'a>(n: Node, source: &'a [u8], out: &mut BTreeSet<&'a str>) {
 }
 
 /// The names a declaration statement declares.
-fn declared<'a>(decl: Node, source: &'a [u8], out: &mut BTreeSet<&'a str>) {
+fn declared<'a>(decl: Node, source: &'a [u8], out: &mut dyn FnMut(&'a str)) {
     match decl.kind() {
         "lexical_declaration" | "variable_declaration" => {
             let mut c = decl.walk();
@@ -93,14 +104,64 @@ fn declared<'a>(decl: Node, source: &'a [u8], out: &mut BTreeSet<&'a str>) {
     }
 }
 
+/// Orders `spans` and leaves out those within another.
+fn apart(spans: &mut Vec<Span>) {
+    spans.sort_unstable_by_key(|(from, to)| (*from, std::cmp::Reverse(*to)));
+    let mut end = 0;
+    spans.retain(|(_, to)| {
+        let more = *to > end;
+        end = end.max(*to);
+        more
+    });
+}
+
 impl<'a> Scope<'a> {
-    pub(super) fn note(&mut self, n: Node, source: &'a [u8]) {
-        match n.kind() {
+    /// The names `n` binds, in the innermost function around it.
+    fn bind(&mut self, n: Node, source: &'a [u8]) {
+        let at = self.around.last().copied();
+        pattern(n, source, &mut |name| {
+            self.bound.insert(name);
+            match at {
+                None => {
+                    self.outer.insert(name);
+                }
+                Some(at) => {
+                    let of = self.inner.entry(name).or_default();
+                    if of.last() != Some(&at) {
+                        of.push(at);
+                    }
+                }
+            }
+        });
+    }
+
+    fn assign(&mut self, n: Node, source: &'a [u8]) {
+        pattern(n, source, &mut |name| {
+            self.assigned.insert(name);
+        });
+    }
+
+    /// Takes the nodes of the file one by one, each before those in it.
+    pub(super) fn note(&mut self, n: Node, kind: &str, source: &'a [u8]) {
+        let span = (n.start_byte() as u32, n.end_byte() as u32);
+        while self.around.last().is_some_and(|(_, end)| *end <= span.0) {
+            self.around.pop();
+        }
+        match kind {
+            "function_declaration" | "generator_function_declaration" => {
+                if let Some(name) = n.child_by_field_name("name") {
+                    self.bind(name, source);
+                }
+                self.around.push(span);
+            }
+            "function_expression" | "generator_function" => {
+                self.around.push(span);
+                if let Some(name) = n.child_by_field_name("name") {
+                    self.bind(name, source);
+                }
+            }
+            "method_definition" | "class_static_block" => self.around.push(span),
             "variable_declarator"
-            | "function_declaration"
-            | "generator_function_declaration"
-            | "function_expression"
-            | "generator_function"
             | "function_signature"
             | "class_declaration"
             | "abstract_class_declaration"
@@ -108,23 +169,33 @@ impl<'a> Scope<'a> {
             | "enum_declaration"
             | "internal_module"
             | "module" => {
+                let class = matches!(
+                    kind,
+                    "class" | "class_declaration" | "abstract_class_declaration"
+                );
+                if class && !self.around.is_empty() {
+                    self.inner_classes.push(span);
+                }
                 if let Some(name) = n.child_by_field_name("name") {
-                    pattern(name, source, &mut self.bound);
+                    self.bind(name, source);
                 }
             }
-            "formal_parameters" => pattern(n, source, &mut self.bound),
+            "formal_parameters" => self.bind(n, source),
             "arrow_function" | "catch_clause" => {
+                if kind == "arrow_function" {
+                    self.around.push(span);
+                }
                 if let Some(p) = n.child_by_field_name("parameter") {
-                    pattern(p, source, &mut self.bound);
+                    self.bind(p, source);
                 }
             }
             // `for (const x of xs)`; without a keyword it writes `x`.
             "for_in_statement" => {
                 if let Some(l) = n.child_by_field_name("left") {
                     if n.child_by_field_name("kind").is_some() {
-                        pattern(l, source, &mut self.bound);
+                        self.bind(l, source);
                     } else {
-                        pattern(l, source, &mut self.assigned);
+                        self.assign(l, source);
                     }
                 }
             }
@@ -134,6 +205,7 @@ impl<'a> Scope<'a> {
                 while let Some(k) = stack.pop() {
                     if k.kind() == "identifier" {
                         self.bound.insert(text(k, source));
+                        self.outer.insert(text(k, source));
                     }
                     let mut c = k.walk();
                     stack.extend(k.named_children(&mut c));
@@ -159,13 +231,15 @@ impl<'a> Scope<'a> {
                     })
                     .filter(|t| t.starts_with(char::is_whitespace))
                 {
-                    self.bound.extend(
-                        names
-                            .trim_end_matches("*/")
-                            .split(|c: char| c == ',' || c.is_whitespace())
-                            .map(|w| w.split(':').next().unwrap_or(w))
-                            .filter(|w| !w.is_empty()),
-                    );
+                    let names = names
+                        .trim_end_matches("*/")
+                        .split(|c: char| c == ',' || c.is_whitespace())
+                        .map(|w| w.split(':').next().unwrap_or(w))
+                        .filter(|w| !w.is_empty());
+                    for w in names {
+                        self.bound.insert(w);
+                        self.outer.insert(w);
+                    }
                 }
             }
             "with_statement" => self.open = true,
@@ -188,10 +262,14 @@ impl<'a> Scope<'a> {
                         }
                         _ => d,
                     };
-                    declared(d, source, &mut self.globals);
+                    declared(d, source, &mut |n| {
+                        self.globals.insert(n);
+                    });
                 }
             } else if k.is_named() {
-                declared(k, source, &mut self.ambient);
+                declared(k, source, &mut |n| {
+                    self.ambient.insert(n);
+                });
             }
         }
     }
@@ -215,7 +293,7 @@ impl<'a> Scope<'a> {
                         None => "*",
                     });
             }
-            _ => pattern(left, source, &mut self.assigned),
+            _ => self.assign(left, source),
         }
     }
 
@@ -289,24 +367,43 @@ impl<'a> Scope<'a> {
         if script {
             self.globals.append(&mut self.ambient);
         } else {
+            self.outer.extend(&self.ambient);
             self.bound.append(&mut self.ambient);
         }
-        let unbound: BTreeSet<&str> = if self.open || root.has_error() {
+        let bare = || {
+            facts.references.iter().filter(|r| {
+                matches!(r.receiver_hint.as_str(), "" | cgg_core::VALUE_REF_HINT)
+                    && !r.dot_call
+            })
+        };
+        let known = !self.open && !root.has_error();
+        let unbound: BTreeSet<&str> = if !known {
             BTreeSet::new()
         } else {
-            facts
-                .references
-                .iter()
-                .filter(|r| {
-                    matches!(r.receiver_hint.as_str(), "" | cgg_core::VALUE_REF_HINT)
-                        && !r.dot_call
-                })
+            bare()
                 .map(|r| r.name.as_str())
                 .filter(|n| !self.bound.contains(n))
                 .collect()
         };
+        // Bound in other functions alone, and written nowhere.
+        self.inner
+            .retain(|n, _| !self.outer.contains(n) && !self.assigned.contains(n));
+        self.inner.values_mut().for_each(apart);
+        apart(&mut self.inner_classes);
+        let elsewhere = |r: &&cgg_core::RefRecord| {
+            let of = self.inner.get(r.name.as_str());
+            of.is_some_and(|of| !cgg_core::JsFacts::holds(of, r.site_byte))
+        };
+        let mut unbound_sites: Vec<u32> = match known {
+            true => bare().filter(elsewhere).map(|r| r.site_byte).collect(),
+            false => Vec::new(),
+        };
+        unbound_sites.sort_unstable();
+        unbound_sites.dedup();
         let js = JsFacts {
             unbound: unbound.into_iter().map(str::to_string).collect(),
+            unbound_sites,
+            inner_classes: self.inner_classes,
             script,
             global_names: self.globals.into_iter().map(str::to_string).collect(),
             ..JsFacts::default()

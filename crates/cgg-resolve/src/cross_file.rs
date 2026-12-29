@@ -5283,13 +5283,43 @@ pub fn resolve(
                         && !r.dot_call
                     {
                         cids.retain(|c| {
-                            graph.callables.get(c).is_none_or(|n| {
-                                modix.js_bare_reaches(facts.file, &r.name, n.file)
-                            })
+                            graph
+                                .callables
+                                .get(c)
+                                .is_none_or(|n| modix.js_bare_reaches(facts.file, r, n))
                         });
                     }
                     (!cids.is_empty()).then_some(cids)
                 });
+                // JS/TS: `new C()` where the file has a `C` of its own that
+                // writes no constructor runs the one it inherits, if any, not
+                // that of another file's `C`.
+                let resolved = match resolved {
+                    Some(cids)
+                        if matches!(lang.as_str(), "javascript" | "typescript")
+                            && r.receiver_hint.is_empty()
+                            && !r.dot_call
+                            && !module_certain =>
+                    {
+                        let own = JsConstruction::read(
+                            graph,
+                            base_links.as_ref(),
+                            (&lang, facts.file),
+                            &r.name,
+                            caller_qn.unwrap_or(""),
+                            &cids,
+                        );
+                        match own {
+                            Some(own) => {
+                                let found = own.constructors(&by_owner_method);
+                                no_ctor = found.is_empty();
+                                (!no_ctor).then_some(found)
+                            }
+                            None => Some(cids),
+                        }
+                    }
+                    resolved => resolved,
+                };
                 // Scala: never an extension for a type the receiver's is
                 // no kind of.
                 let resolved = resolved.and_then(|mut cids| {
@@ -5575,6 +5605,7 @@ pub fn resolve(
                         // narrowed below as every overload set is.
                         module_certain = cids.len() == 1
                             || lang == "typescript"
+                                && !ns.qn.contains('\n')
                                 && cids.iter().all(|c| {
                                     graph.callables.get(c).is_some_and(|n| {
                                         n.attributes.iter().any(|a| a == "abstract")
@@ -12283,6 +12314,83 @@ enum Receiver {
     Typed,
     /// A value whose type is a guess, or another file wrote.
     Value,
+}
+
+/// `new C()`, found by the name alone in JavaScript or TypeScript, of a class
+/// `C` that is the caller's file's own.
+struct JsConstruction<'a> {
+    graph: &'a Graph,
+    links: &'a BaseLinks,
+    lang: &'a str,
+    key: String,
+}
+
+impl<'a> JsConstruction<'a> {
+    /// `None` unless each of `found` is the constructor of another class
+    /// `C`.
+    fn read(
+        graph: &'a Graph,
+        links: Option<&'a BaseLinks>,
+        (lang, file): (&'a str, FileId),
+        name: &str,
+        site: &str,
+        found: &[CallableId],
+    ) -> Option<Self> {
+        let links = links?;
+        let namesake = |c: &CallableId| {
+            let n = graph.callables.get(c)?;
+            let key = links.def_key(n.file, n.start_byte)?;
+            (n.kind == CallableKind::Constructor
+                && crate::class_scope::key_stem(key) == name)
+                .then_some(key)
+        };
+        if found.is_empty() || !found.iter().all(|c| namesake(c).is_some()) {
+            return None;
+        }
+        let Placed::Classes(mut keys) = links.place(lang, file, None, site, name) else {
+            return None;
+        };
+        let key = keys.pop().filter(|k| {
+            keys.is_empty()
+                && links.is_of(file, k)
+                && crate::class_scope::key_stem(k) == name
+        })?;
+        if found.iter().any(|c| namesake(c) == Some(&key)) {
+            return None;
+        }
+        Some(JsConstruction {
+            graph,
+            links,
+            lang,
+            key,
+        })
+    }
+
+    fn is_of(&self, c: &CallableId, key: &str) -> bool {
+        self.graph
+            .callables
+            .get(c)
+            .is_some_and(|n| self.links.def_key(n.file, n.start_byte) == Some(key))
+    }
+
+    /// Those of the nearest base that has one.
+    fn constructors(
+        &self,
+        by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    ) -> Vec<CallableId> {
+        let of = |key: &str| -> Vec<CallableId> {
+            let at = (
+                self.lang.to_string(),
+                crate::class_scope::key_stem(key).to_string(),
+                "constructor".to_string(),
+            );
+            let all = by_owner_method.get(&at).into_iter().flatten();
+            all.filter(|c| self.is_of(c, key)).copied().collect()
+        };
+        let declares = |key: &str| !of(key).is_empty();
+        let base = self.links.nearest_settled(self.lang, &self.key, declares);
+        base.map_or_else(Vec::new, |b| of(&b))
+    }
 }
 
 /// A Java or Groovy construction (`new C(1)`) or a call through a type name

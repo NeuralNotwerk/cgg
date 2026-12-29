@@ -594,7 +594,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(17838 callables, 60567 edges, 14441 cross-file, 3415ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(17955 callables, 60889 edges, 14499 cross-file, 5978ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -1316,25 +1316,29 @@ flowchart LR
   N131["cgg_lang::route_constant"]
   N132["cgg_lang::KindTable::new"]
   N133["cgg_lang::KindTable::has"]
-  N134["cgg_lang::push_named_children"]
-  N135["cgg_lang::longest_line_bytes"]
-  N136["cgg_lang::LanguagePlugin::id"]
-  N137["cgg_lang::LanguagePlugin::extensions"]
-  N138["cgg_lang::LanguagePlugin::shebangs"]
-  N139["cgg_lang::LanguagePlugin::filenames"]
-  N140["cgg_lang::LanguagePlugin::signals"]
-  N141["cgg_lang::LanguagePlugin::max_line_bytes"]
-  N142["cgg_lang::LanguagePlugin::parse_source"]
-  N143["cgg_lang::LanguagePlugin::reads_tree"]
-  N144["cgg_lang::LanguagePlugin::ts_language"]
-  N145["cgg_lang::LanguagePlugin::ts_language_for"]
-  N146["cgg_lang::LanguagePlugin::extract"]
-  N147["cgg_lang::PluginRegistry::new"]
-  N148["cgg_lang::PluginRegistry::register"]
-  N149["cgg_lang::PluginRegistry::all"]
-  N150["cgg_lang::PluginRegistry::by_id"]
-  N151["cgg_lang::PluginRegistry::with_v1_plugins"]
-  N159["<framework-entry>::test::cargo-test ⟨framework entry callback⟩"]
+  N134["cgg_lang::Grammar::new"]
+  N135["cgg_lang::Grammar::slot"]
+  N136["cgg_lang::Grammar::kind"]
+  N137["cgg_lang::Grammar::field"]
+  N138["cgg_lang::push_named_children"]
+  N139["cgg_lang::longest_line_bytes"]
+  N140["cgg_lang::LanguagePlugin::id"]
+  N141["cgg_lang::LanguagePlugin::extensions"]
+  N142["cgg_lang::LanguagePlugin::shebangs"]
+  N143["cgg_lang::LanguagePlugin::filenames"]
+  N144["cgg_lang::LanguagePlugin::signals"]
+  N145["cgg_lang::LanguagePlugin::max_line_bytes"]
+  N146["cgg_lang::LanguagePlugin::parse_source"]
+  N147["cgg_lang::LanguagePlugin::reads_tree"]
+  N148["cgg_lang::LanguagePlugin::ts_language"]
+  N149["cgg_lang::LanguagePlugin::ts_language_for"]
+  N150["cgg_lang::LanguagePlugin::extract"]
+  N151["cgg_lang::PluginRegistry::new"]
+  N152["cgg_lang::PluginRegistry::register"]
+  N153["cgg_lang::PluginRegistry::all"]
+  N154["cgg_lang::PluginRegistry::by_id"]
+  N155["cgg_lang::PluginRegistry::with_v1_plugins"]
+  N164["<framework-entry>::test::cargo-test ⟨framework entry callback⟩"]
   N11 -->|4x| N12
   N112 --> N123
   N113 --> N112
@@ -1355,20 +1359,22 @@ flowchart LR
   N127 --> N128
   N127 --> N87
   N128 --> N89
+  N134 --> N135
+  N137 --> N135
   N14 --> N15
   N14 --> N7
-  N145 --> N144
-  N146 --> N136
+  N149 --> N148
   N15 --> N16
-  N151 --> N147
-  N159 -->|entry| N82
-  N159 -->|entry| N83
-  N159 -->|entry| N84
+  N150 --> N140
+  N155 --> N151
   N16 --> N17
   N16 --> N18
   N16 --> N19
   N16 --> N21
   N16 --> N28
+  N164 -->|entry| N82
+  N164 -->|entry| N83
+  N164 -->|entry| N84
   N17 --> N22
   N17 --> N23
   N17 --> N24
@@ -1379,11 +1385,11 @@ flowchart LR
   N2 --> N10
   N2 --> N11
   N2 --> N13
-  N2 -->|?2x| N136
-  N2 -->|?| N138
-  N2 -->|?| N139
   N2 -->|2x| N14
-  N2 -->|2x| N149
+  N2 -->|?2x| N140
+  N2 -->|?| N142
+  N2 -->|?| N143
+  N2 -->|2x| N153
   N2 -->|2x| N3
   N2 -->|3x| N4
   N2 --> N5
@@ -1393,19 +1399,19 @@ flowchart LR
   N21 --> N20
   N23 --> N26
   N26 -->|2x| N27
-  N3 -->|?| N136
-  N3 -->|?| N137
-  N3 --> N149
+  N3 -->|?| N140
+  N3 -->|?| N141
+  N3 --> N153
   N73 --> N74
-  N74 -->|?| N144
-  N74 -->|?| N145
-  N74 --> N150
+  N74 -->|?| N148
+  N74 -->|?| N149
+  N74 --> N154
   N74 -->|?| N73
   N74 --> N76
-  N75 --> N150
+  N75 --> N154
   N8 --> N7
   N8 --> N9
-  N81 --> N151
+  N81 --> N155
   N81 --> N72
   N81 -->|?| N73
   N82 --> N77
@@ -3019,9 +3025,10 @@ know](#adding-a-framework-cgg-does-not-know).
   Go, C#, Java, Groovy and TypeScript type arguments, substituted into the
   members of the generic type they are written on (`cache[*Item]`,
   `Box<Foo>`).
-  TypeScript does not follow the arguments of a base class
-  (`extends Repo<A>`), unions or `instanceof` checks, and types written
-  in JSDoc are not read
+  TypeScript follows the arguments of a base class (`extends Repo<A>`) and
+  reads unions, narrowed by `instanceof`, type guards, literal properties,
+  `typeof` and `Array.isArray`; a generic function's type arguments are not
+  inferred, and types written in JSDoc are not read
 - No daemon / watch mode, and **no on-disk cache**. Every run re-walks,
   re-parses and re-resolves from source, which is what makes a run
   reproducible from the tree alone. Parsing dominates the wall clock, so
