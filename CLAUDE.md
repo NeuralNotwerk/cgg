@@ -93,13 +93,19 @@ cd crates/cgg-node && node --test tests/*.test.js
 # `cgg-X.Y.Z` official, `cgg-X.Y.Z-g<commit>+d<diff>` dev; sha256 only when
 # unreadable) + repo git state, so no copy or rebuild of one build is ever
 # rerun on an unchanged repo (GRAPH_AB_NO_CACHE=1 bypasses it; nothing sets
-# it). compare-release.py caches timing the same way in
-# target/ab-cache/compare, so a release times only its new build
-# (COMPARE_NO_CACHE=1). release.sh passes --release-as X.Y.Z so the new (dev) build's
+# it). A released version is never run: pass its version or binary and only
+# its cached graphs are read. compare-release.py takes the old VERSION, reads
+# its timings from target/ab-cache/compare and times only the new build
+# (COMPARE_NO_CACHE=1 times the new one again). release.sh passes --release-as X.Y.Z so the new (dev) build's
 # records are also filed under cgg-X.Y.Z for the next release's baseline.
 python3 scripts/graph-ab.py OLD_BIN NEW_BIN OUTDIR --repos a,b
 
-# What one opt-in flag costs: the same binary with and without it, paired,
+# This build's latency against a released version's CACHED timings, as a
+# table for the CHANGELOG's Performance block. Never builds or runs the old
+# version. release.sh runs it over the corpus.
+CGG_PERF_REPOS=a,b scripts/perf-compare.sh [0.23.4]
+
+# What one opt-in flag costs: the same (current) binary with and without it,
 # per language (REPOS rows) and over the corpus. Bounded like every corpus
 # script; not a release gate (the flag is off by default).
 python3 scripts/flag-cost.py --flags="--externals=all" --repos a,b [--runs 5]
@@ -322,15 +328,15 @@ before anyone noticed, and the *released* binary hangs on it too.
 
 `--jobs 0` (the default) means **half the physical cores**, clamped (`cgg_core::cpu::default_jobs`) — not one thread per logical CPU. Extraction is allocation-heavy, so SMT siblings contend rather than add; the binary uses mimalloc for the same reason.
 
-Measure, never estimate. `scripts/perf-compare.sh` does paired A/B against a baseline ref (the CHANGELOG `### Performance` block), and `scripts/release.sh` runs the corpus comparison `scripts/compare-release.py` against its `--baseline`, whose own timings come from the cache the previous release left (never re-timed); published numbers are taken at `--jobs 1`. A cautionary example is in the tree: 0.6.x was reported as a "+4–6.8% corpus-wide regression" against 0.5.0 on the strength of a 9-repo sample. Re-measured across 29 repositories it is **not** corpus-wide — median per-repo delta +0.0%, total +2.7%, 10 of 29 faster — and the effect traces to one repository (`c-jq`) whose file-size skew defeats the work split. See the `### Performance` blocks in CHANGELOG.md for the full numbers.
+**Never build or run an old version of cgg to compare with it.** Every comparison between versions uses the old one's cached results, and only the new build is timed. There is no side-by-side or paired timing, and a busy machine is no exception: report the comparison with the cache, say the machine was busy, and re-run only the new build later if a jump is huge. `scripts/perf-compare.sh` does this for the CHANGELOG `### Performance` block, through `scripts/compare-release.py`; `scripts/release.sh` runs it over the corpus, with the version named by `--baseline` read from the cache its own release left. A repo without a cached result is named and left out. Published numbers are taken at `--jobs 1`, and none is estimated. A cautionary example is in the tree: 0.6.x was reported as a "+4–6.8% corpus-wide regression" against 0.5.0 on the strength of a 9-repo sample. Re-measured across 29 repositories it is **not** corpus-wide — median per-repo delta +0.0%, total +2.7%, 10 of 29 faster — and the effect traces to one repository (`c-jq`) whose file-size skew defeats the work split. See the `### Performance` blocks in CHANGELOG.md for the full numbers.
 
 **More work versus unintended cost.** A slowdown that pays for more output is expected; one that buys nothing is a bug. Tell them apart before judging a number against the runway, and judge over the full corpus, never a few repos. Three measurements separate them:
 
-- **A control.** Time the same run with the new behaviour off, which is the flag-off pass of `flag-cost.py` for an opt-in flag. Both binaries do the same work there, so the spread of that delta is the noise floor, and a shifted total is a default-path cost that needs its own explanation.
+- **A control.** The same run with the new behaviour off, which is the flag-off pass of `flag-cost.py` for an opt-in flag. The new build does the work there that the old one did in its saved result, so the spread of that delta is the noise floor, and a shifted total is a default-path cost that needs its own explanation.
 - **The delta.** The change in cost with the behaviour on.
 - **The output.** The size of what the behaviour produced: report bytes and sites for `--externals`, edges and entries for `graph-ab.py`.
 
-Time that grew where the output grew, in repos and languages the change targets, is the change doing its job. Accept it if the corpus total stays reasonable. Time that grew where the output did not, or in languages the change does not touch, is the kind to chase. For an opt-in flag, `python3 scripts/flag-cost-diff.py OLD.json NEW.json` makes this split from two `flag-cost.py` results: it prints the control, the overhead change, the overhead change split by whether the report grew, and the result by language. It names the repos that got slower than their noise band without producing more output.
+Time that grew where the output grew, in repos and languages the change targets, is the change doing its job. Accept it if the corpus total stays reasonable. Time that grew where the output did not, or in languages the change does not touch, is the kind to chase. For an opt-in flag, `python3 scripts/flag-cost-diff.py OLD.json NEW.json` makes this split from two saved `flag-cost.py` results (OLD.json is the one saved when that version was current; never run an old version to make it): it prints the control, the overhead change, the overhead change split by whether the report grew, and the result by language. It names the repos that got slower than their noise band without producing more output.
 
 ## Pre-commit hook behavior
 

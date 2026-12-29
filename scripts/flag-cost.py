@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""What one flag costs: the same binary, with and without it, paired.
+"""What one flag costs: the same (current) binary, with and without it.
 
-`scripts/perf-compare.sh` times two *binaries* on fixed flags. This times
-one binary on two *flag sets* — the question an opt-in feature has to
+`scripts/perf-compare.sh` compares a build with an old version's cached
+timings. This times one binary, the current one, on two *flag sets* — the question an opt-in feature has to
 answer ("what does `--externals` cost, per language?") and the default
 gates never ask, because the default never turns it on.
 

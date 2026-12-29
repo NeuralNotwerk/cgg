@@ -26,8 +26,8 @@
 #                      unless --skip-ai: it is what stops the generated
 #                      CHANGELOG being a list of diffs with no thesis.
 #   --version X.Y.Z    version to release. Default: current Cargo.toml.
-#   --baseline REF     git ref or path to a binary to measure against.
-#                      Default: the newest v* tag.
+#   --baseline VERSION released version whose CACHED results to compare with
+#                      (it is never built or run). Default: the newest v* tag.
 #   --skip-ai          run every gate and measurement, write no prose.
 #   --skip-perf        skip the corpus comparison (slow; needs a corpus).
 #   --quick            gates only. For "is it broken right now".
@@ -343,43 +343,26 @@ if [ "$QUICK" != 1 ]; then
 fi
 
 if [ "$SKIP_PERF" != 1 ] && [ -n "$BASELINE" ]; then
-    # Build the baseline in a worktree so the working tree is untouched.
-    BASE_BIN="$OUT/cgg-baseline"
-    if [ -x "$BASELINE" ]; then
-        cp "$BASELINE" "$BASE_BIN"
-        ok "baseline binary: $BASELINE"
+    # The old version is never built or run: its results are the ones its own
+    # release cached. Only this release's build is timed.
+    step "2b. corpus comparison against $BASELINE's cached results (this is the slow part)"
+    if scripts/perf-compare.sh "$BASELINE" --bin "$ROOT/target/release/cgg" \
+         --full-corpus-release-scan --release-as "$VERSION" \
+         --out "$OUT/compare.json" \
+         > "$OUT/compare.log" 2>&1; then
+        ok "corpus comparison"
+        {
+            echo "## Latency and graph output vs $BASELINE"
+            echo
+            echo "One repository at a time (perf-compare.sh); each cgg run"
+            echo "uses its default thread count, so these are not single-threaded times."
+            echo '```text'
+            tail -45 "$OUT/compare.log"
+            echo '```'
+            echo
+        } >> "$FACTS"
     else
-        WT="$(mktemp -d -t cgg-baseline-XXXXXX)"
-        if git worktree add -q "$WT" "$BASELINE" 2>/dev/null; then
-            ( cd "$WT" && cargo build --release -p cgg ) > "$OUT/baseline-build.log" 2>&1 \
-                && cp "$WT/target/release/cgg" "$BASE_BIN" \
-                || warn "baseline build failed — see $OUT/baseline-build.log"
-            git worktree remove --force "$WT" >/dev/null 2>&1 || true
-        else
-            warn "could not check out baseline $BASELINE"
-        fi
-    fi
-
-    if [ -x "$BASE_BIN" ]; then
-        step "2b. corpus comparison (this is the slow part)"
-        if python3 scripts/compare-release.py "$BASE_BIN" "$ROOT/target/release/cgg" \
-             --jobs 1 --full-corpus-release-scan --release-as "$VERSION" \
-             --out "$OUT/compare.json" \
-             > "$OUT/compare.log" 2>&1; then
-            ok "corpus comparison"
-            {
-                echo "## Latency and graph output vs $BASELINE"
-                echo
-                echo "One repository at a time (compare-release.py --jobs 1); each cgg run"
-                echo "uses its default thread count, so these are not single-threaded times."
-                echo '```text'
-                tail -25 "$OUT/compare.log"
-                echo '```'
-                echo
-            } >> "$FACTS"
-        else
-            fail "corpus comparison — see $OUT/compare.log"
-        fi
+        fail "corpus comparison — see $OUT/compare.log"
     fi
 fi
 

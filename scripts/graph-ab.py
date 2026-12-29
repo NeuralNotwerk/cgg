@@ -40,6 +40,12 @@ diff hash covering uncommitted and untracked sources), and the binary's
 sha256 only when the version cannot be read or predates the stamp
 (0.11.0). GRAPH_AB_NO_CACHE=1 bypasses the cache.
 
+**A released version is never run as OLD.** Pass its version (`0.23.4`) or
+its binary: its graphs are read from the cache, and a repo without one is
+named and excluded. A dev build as OLD (the commit a change starts from)
+runs once per repo state, then comes from the cache like any other. Nothing
+here is a timing.
+
 Null test: run with OLD_BIN == NEW_BIN; every diff must be empty.
 """
 
@@ -145,10 +151,20 @@ def version_key(version):
     return f"{base}-{m.group(4)}" if m.group(4) else base
 
 
+# The status of a repo a released version has no cached graph of.
+NO_BASELINE = "no cached graph; a released version is never run"
+
+
+def is_release(key):
+    return re.fullmatch(r"cgg-\d+\.\d+\.\d+", key) is not None
+
+
 def bin_key(bin_):
     """The cache directory name for a binary: its build identity, so every
     copy and rebuild of one source shares results; the content hash only
     when the identity cannot be read."""
+    if m := re.fullmatch(r"v?(\d+\.\d+\.\d+)", bin_):
+        return f"cgg-{m.group(1)}"
     with _cache_lock:
         if bin_ in _key_cache:
             return _key_cache[bin_]
@@ -211,6 +227,9 @@ def bin_sha_full(bin_):
 
 
 def record_identity(bin_):
+    if not os.path.exists(bin_) and is_release(bin_key(bin_)):
+        key = bin_key(bin_)
+        return {"sha256": "-", "version": key, "path": "(cache)", "cache_key": key}
     ident = bin_identity(bin_)
     ident["cache_key"] = bin_key(bin_)
     d = os.path.join(CACHE, ident["cache_key"])
@@ -289,6 +308,8 @@ def run_repo(side, bin_, name, path, out, dead):
                 with open(log, "a") as f:
                     f.write(f"cache hit {src}\n")
                 return side, name, 0, 0
+    if side == "old" and is_release(bin_key(bin_)):
+        return side, name, NO_BASELINE, NO_BASELINE
     rc = run(bin_, [path, "-t", "json", "-o", g, "--jobs", "4"], log)
     rcd = 0
     if dead:

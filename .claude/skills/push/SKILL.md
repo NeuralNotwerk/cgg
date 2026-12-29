@@ -242,52 +242,35 @@ cgg's pitch is that it is fast enough to run before every edit. A
 release that quietly regresses latency breaks that pitch silently, and
 four releases shipped before this rule with no numbers at all.
 
-Generate the numbers, never estimate them:
+**Never build or run an old version of cgg for this.** The old numbers are
+the cached ones its own release left; only the new build is timed. No
+side-by-side or paired timing, on a busy machine either.
 
 ```bash
-CGG_PERF_REPOS=a,b scripts/perf-compare.sh               # vs the last `chore: release` commit
-CGG_PERF_REPOS=a,b scripts/perf-compare.sh <ref> <runs>  # explicit baseline / sample count (default 7)
+CGG_PERF_REPOS=a,b scripts/perf-compare.sh          # vs the newest released version's cache
+CGG_PERF_REPOS=a,b scripts/perf-compare.sh 0.23.4   # vs another released version's cache
 ```
 
-It builds the baseline in a **separate git worktree**, so it works with
-a dirty tree and never touches your working copy. Output is a markdown
-table ready to paste.
+It prints a markdown table ready to paste. A repo with no cached result is
+named and left out, never run with the old version. At a release,
+`scripts/release.sh` runs it over the whole corpus and puts the table in
+`facts.md`, so there is nothing more to run. Without
+`--full-corpus-release-scan`, which only `release.sh` passes, it exits 2
+unless `CGG_PERF_REPOS=a,b` names the repos the change reaches.
 
-**`perf-compare.sh` measures the whole corpus** as of 0.7.0. It used to
-be nine hand-picked repos — `rust-ripgrep python-flask js-express go-fzf
-c-jq cpp-spdlog csharp-serilog swift-alamofire cpp-nlohmann-json` —
-totalling 1.8 seconds, or 0.7% of the corpus's 258s of work, and
-containing none of the repositories where 0.7.0's superlinear resolver
-paths lived; it would have reported *flat* for a fix that took
-`erlang-otp` from 3h40m to 24.5s. The whole corpus is a release-only
-scan now: without `--full-corpus-release-scan`, which only
-`scripts/release.sh` passes, the script exits 2 unless
-`CGG_PERF_REPOS=a,b` names the repos the change reaches. The
-cautionary history below is why. One of those nine, `c-jq`,
-is pathologically sensitive: 69 analyzed files with the largest being
-22% of the bytes, so wall time is the critical path of a single file and
-any scheduling change amplifies. It regresses in every paired trial at
-an unstable +23% to +45%.
-
-That mattered. A "+4–6.8% corpus-wide regression" was reported in two
-CHANGELOG entries on the strength of this 9-repo set — and it was wrong.
-The paired A/B over 29 repositories puts the **median per-repo delta at
-+0.0%**, total wall at +2.7%, with **10 of 29 faster**. `c-jq` carried a
-ninth of the weight of a headline number that did not generalise, and
-`cpp-nlohmann-json` looked like a second case at +9.5% in one run and
-came back +0.0% in another — noise.
-
-So: use `perf-compare.sh` to *detect* a possible move, and widen the
-sample before *describing* one. Never promote a 9-repo delta to a
-corpus-wide claim.
+A few repos *detect* a possible move; they never describe one. A "+4–6.8%
+corpus-wide regression" was once published on nine repos, and it was one
+repo's file-size skew.
 
 The block must state, alongside the table:
 
-- **Machine load at measurement time.** The script prints it
-  (`load : …` from `uptime`). A loaded box changes the answer
-  materially.
+- **Machine load at measurement time**, which the script prints, and that
+  the old times are cached ones from another day. When the box was busy,
+  say so and stop there: a uniform shift is the machine. Only for a huge
+  jump, run the **new** build again on those repos when the box is idle
+  (`COMPARE_NO_CACHE=1`).
 - **Whether the comparison is like-for-like.** If the new version
-  enables work by default that the baseline lacked, the delta is the
+  enables work by default that the old one lacked, the delta is the
   cost of new default behaviour, not overhead. Say which.
 - **An explanation for every regression over ~5%** on a repo whose
   baseline exceeds 150 ms. Below that, jitter reads as several percent
@@ -313,7 +296,7 @@ never commits, tags or pushes** — it prints the commands and stops.
 scripts/release.sh --purpose "what this release is for"
 scripts/release.sh --quick                # gates only; no perf, no prose
 scripts/release.sh --skip-ai              # gates + measurements, no prose
-scripts/release.sh --version X.Y.Z --baseline <ref>
+scripts/release.sh --version X.Y.Z --baseline 0.23.4  # old version: cache only
 scripts/release.sh --allow-unmerged       # open PRs/fork branches acknowledged; say why
 scripts/release.sh --skip-windows         # no Windows parity (warns)
 ```
@@ -323,9 +306,10 @@ docs-check, detect-prefixes, determinism, Windows parity
 (`scripts/windows-parity.sh`, §4b), markdownlint, the Python and
 Node modules with their smoke tests, `cargo package`/`npm pack`/sdist
 packaging; cargo-deny and ruff when installed) → measure
-(framework coverage, self-analysis, and the paired corpus comparison
-`scripts/compare-release.py` against `--baseline`, default the newest
-`v*` tag) → document → verify → report. Artifacts land in
+(framework coverage, self-analysis, and `scripts/perf-compare.sh` over the
+corpus against the cached results of `--baseline`, default the newest
+`v*` tag; the old version is never built or run) → document → verify →
+report. Artifacts land in
 `target/release-prep` by default.
 
 Publishing happens in CI: pushing the `v*` tag runs
@@ -500,7 +484,7 @@ bug themselves, after trusting a number cgg gave them, is not.
 ```bash
 # 1. build + regen autogen (§1) + validate claims (§2,§3)
 # 2. bump version if warranted (§4)
-CGG_PERF_REPOS=a,b scripts/perf-compare.sh  # §4a — paste into the CHANGELOG
+CGG_PERF_REPOS=a,b scripts/perf-compare.sh  # §4a — old side from cache; paste into the CHANGELOG
 cargo test --workspace                 # green (also gated by the hook)
 python3 scripts/docs-check.py          # exit 0 (also gated by the hook)
 git add -A

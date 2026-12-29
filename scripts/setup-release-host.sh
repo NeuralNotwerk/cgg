@@ -19,8 +19,8 @@
 #
 # Why a release HOST at all, rather than "run the gates anywhere":
 # `scripts/release.sh` gates on things a laptop does not have. The
-# 164-repo benchmark corpus backs both the corpus A/B in
-# `scripts/perf-compare.sh` and the framework-coverage table, and the
+# 164-repo benchmark corpus backs both the corpus timing in
+# `scripts/perf-compare.sh` (new build only; old versions from cache) and the framework-coverage table, and the
 # `cgg-py` and `cgg-node` suites need interpreters that `cargo test` does
 # not. Every one of those has caught a real bug that the Rust tests
 # missed. A machine that cannot run them can still develop cgg; it cannot
@@ -213,8 +213,8 @@ fi
 step "4. benchmark corpus"
 # ---------------------------------------------------------------------
 # The corpus backs the two gates that a laptop silently cannot run:
-# `perf-compare.sh` (the paired A/B the CHANGELOG's Performance block
-# needs) and the framework-coverage table.
+# `perf-compare.sh` (the CHANGELOG's Performance block: the new build
+# against the old version's cached timings) and the framework-coverage table.
 CORPUS="${CGG_BENCH_DIR:-/storage/cgg-test_repos}"
 if [ -d "$CORPUS" ] && [ "$(find "$CORPUS" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | wc -l)" -gt 100 ]; then
     ok "corpus at $CORPUS ($(find "$CORPUS" -maxdepth 1 -mindepth 1 -type d | wc -l) repos)"

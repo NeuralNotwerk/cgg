@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""Compare two cgg builds across the whole corpus: latency and graph output.
+"""Compare the new cgg build with a released version's CACHED results.
+
+**This never runs an old version of cgg.** OLD is a version (`0.23.4`,
+`v0.23.4`), not a binary: its latency, counts and dead-code findings are
+read from the cache that version's own release filled. A repo it has no
+record of is named as having no baseline and left out of the totals, and
+the old version is not built or run to fill the gap. A busy machine is no
+reason to either: say it was busy, and re-run only the new build later if
+a jump is huge.
 
 A note on "precision" and "recall", because the words promise more than
 any of this can deliver: **there is no ground-truth call graph** for
@@ -20,7 +28,7 @@ ripgrep. So this reports *proxies*, and names them as proxies:
 Neither is a true precision or recall figure and neither should be
 quoted as one. What IS exact and comparable: latency, node counts, edge
 counts, entry counts, dead-code finding counts, and the confidence
-histogram — all deterministic, all directly measured on both builds.
+histogram — all deterministic, each measured once on its own build.
 
 Latency method: one discarded warm-up per repo, then two timed runs, and
 the MINIMUM is taken (interference only ever adds time).
@@ -32,13 +40,13 @@ build's identity (graph-ab.py `bin_key`: `cgg-X.Y.Z` for an official
 build, `cgg-X.Y.Z-g<commit>[+d<diff>]` for a dev build, the sha256 only
 when the version is unreadable), so no copy or rebuild of one build is
 timed twice, and
-the repo's git HEAD + `git status`. The baseline release was measured by
-the previous release, so a release times only its own new build. The two
-sides' samples may come from different days; a per-repo delta is a
-signal to look at, not a paired measurement. COMPARE_NO_CACHE=1 bypasses
-the cache (it still writes it).
+the repo's git HEAD + `git status`. The two sides' samples come from
+different days, so a per-repo delta is a signal to look at and a uniform
+shift is usually the machine. COMPARE_NO_CACHE=1 times the new build again
+(the old version is read from the cache whatever it says).
 
-Usage: compare-release.py OLD_BIN NEW_BIN [--out report.json] [--limit N]
+Usage: compare-release.py OLD_VERSION NEW_BIN [--out report.json] [--limit N]
+       compare-release.py OLD_VERSION NEW_BIN --repos a,b
 """
 
 from __future__ import annotations
@@ -48,6 +56,7 @@ import importlib.util
 import json
 import os
 import re
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -74,6 +83,64 @@ def binary_ident(binary: Path) -> str:
     (`sha-…`) only when the version cannot be read."""
     key = _graph_ab.bin_key(str(binary))
     return key if key.startswith("cgg-") else f"sha-{key}"
+
+
+def old_version(arg: str) -> str:
+    """The cache key of the released version to compare with. A path is
+    refused: a binary could be run, and an old version never is."""
+    m = re.fullmatch(r"(?:cgg-|v)?(\d+\.\d+\.\d+)", arg)
+    if not m:
+        sys.exit(
+            f"error: OLD must be a released version such as 0.23.4, not {arg!r}.\n"
+            "An old version of cgg is never run: its results come from the cache."
+        )
+    key = f"cgg-{m.group(1)}"
+    if not (CACHE / key).is_dir():
+        have = sorted(
+            (
+                d.name
+                for d in CACHE.glob("cgg-*")
+                if re.fullmatch(r"cgg-[\d.]+", d.name)
+            ),
+            key=lambda n: [int(x) for x in n[4:].split(".")],
+        )
+        sys.exit(
+            f"error: no cached results for {key} in {CACHE}.\n"
+            "It is not run to make them. Cached versions: "
+            + (", ".join(have) or "none")
+        )
+    return key
+
+
+def markdown(rows: list[dict], old: str, new: str, load: str) -> str:
+    """The table for the CHANGELOG's `### Performance` block."""
+
+    def pct(a: float, b: float) -> str:
+        return f"{(b - a) * 100 / a:+.1f}%" if a else "n/a"
+
+    a, b = sum(r["old_ms"] for r in rows), sum(r["new_ms"] for r in rows)
+    mid = statistics.median(
+        (r["new_ms"] - r["old_ms"]) * 100 / r["old_ms"] for r in rows
+    )
+    out = [
+        f"{old} (cached, from its own release) against {new} (timed now, load {load}),",
+        f"{len(rows)} repositories. Different days, so a uniform shift is the machine.",
+        "",
+        f"| repo | {old} | {new} | delta |",
+        "| --- | --- | --- | --- |",
+    ]
+    # The repos that moved the total most; all of them when few were named.
+    shown = sorted(rows, key=lambda r: -abs(r["new_ms"] - r["old_ms"]))
+    for r in shown[: 12 if len(rows) > 40 else 40]:
+        small = " (under 150 ms: noise)" if r["old_ms"] < 150 else ""
+        out.append(
+            f"| {r['repo']} | {r['old_ms']:.0f} ms | {r['new_ms']:.0f} ms "
+            f"| {pct(r['old_ms'], r['new_ms'])}{small} |"
+        )
+    out.append(
+        f"| **total** | {a:.0f} ms | {b:.0f} ms | {pct(a, b)}, median {mid:+.1f}% |"
+    )
+    return "\n".join(out)
 
 
 CORPUS = Path(os.environ.get("CGG_BENCH_DIR", "/storage/cgg-test_repos"))
@@ -191,7 +258,7 @@ def ctags_count(repo: Path, lang: str, kinds: str, sub: str) -> int:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("old_bin")
+    ap.add_argument("old", help="a released version, e.g. 0.23.4: read from the cache")
     ap.add_argument("new_bin")
     ap.add_argument("--out", default="")
     ap.add_argument("--limit", type=int, default=0)
@@ -213,14 +280,12 @@ def main() -> None:
     args = ap.parse_args()
     corpus_guard.require(args, bool(args.repos), "compare-release.py", "--repos a,b,c")
 
-    old, new = Path(args.old_bin), Path(args.new_bin)
-    for b in (old, new):
-        if not b.exists():
-            sys.exit(f"missing binary {b}")
-    if old.read_bytes() == new.read_bytes():
-        sys.exit("the two binaries are byte-identical — nothing to compare")
-
-    old_ident, new_ident = binary_ident(old), binary_ident(new)
+    old_ident, new = old_version(args.old), Path(args.new_bin)
+    if not new.exists():
+        sys.exit(f"missing binary {new}")
+    new_ident = binary_ident(new)
+    if new_ident == old_ident:
+        sys.exit(f"{new} is {old_ident} itself — nothing to compare")
     # The new build is timed before its tag exists, so it is a dev build
     # keyed by sha. The next release reaches this version as an official
     # build keyed `cgg-X.Y.Z`; file the records there too, or that release
@@ -230,7 +295,12 @@ def main() -> None:
     alias = f"cgg-{args.release_as}" if args.release_as else ""
     if alias == new_ident:
         alias = ""
-    print(f"old: {old_ident}  new: {new_ident}  cache: {CACHE}", flush=True)
+    load = " ".join(f"{x:.0f}" for x in os.getloadavg())
+    print(
+        f"old: {old_ident} (cache only, never run)  new: {new_ident}  "
+        f"cache: {CACHE}  load: {load}",
+        flush=True,
+    )
     tags = ctags_langs()
     repos = sorted(d for d in CORPUS.iterdir() if d.is_dir())
     if args.repos:
@@ -254,11 +324,16 @@ def main() -> None:
                     json.dumps({k: v for k, v in rec.items() if k != "cached"})
                 )
 
-        def side(binary: Path, ident: str, skipmin: bool, alias: str = "") -> dict:
+        def baseline() -> dict | None:
+            """The old version's record. There is no other way to get one."""
+            path = CACHE / old_ident / f"{name}-{state}.json" if state else None
+            return json.loads(path.read_text()) if path and path.exists() else None
+
+        def measure_new(binary: Path, ident: str) -> dict:
             path = CACHE / ident / f"{name}-{state}.json" if state else None
             if path and not NO_CACHE and path.exists():
                 rec = json.loads(path.read_text())
-                if not skipmin or "skipmin" in rec:
+                if "skipmin" in rec:
                     promote(rec, alias)
                     rec["cached"] = True
                     return rec
@@ -272,21 +347,22 @@ def main() -> None:
                 "stats": parse(s1),
                 "dead": (int(m.group(1)) + int(m.group(2))) if m else 0,
             }
-            # `--skip-minified` on the new binary only: the flag does not
-            # exist on every baseline, and the point is to watch what it
-            # costs and saves relative to this same build's default. Untimed;
-            # counts are deterministic.
-            if skipmin:
-                _, ds = run(binary, repo, ["--skip-minified"])
-                rec["skipmin"] = parse(ds)
+            # `--skip-minified`: to watch what it costs and saves relative
+            # to this same build's default. Untimed; counts are deterministic.
+            _, ds = run(binary, repo, ["--skip-minified"])
+            rec["skipmin"] = parse(ds)
             if path and rec["ms"] == rec["ms"]:  # never cache a timeout (nan)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(json.dumps(rec))
             promote(rec, alias)
             return rec
 
-        a = side(old, old_ident, False)
-        b = side(new, new_ident, True, alias)
+        b = measure_new(new, new_ident)  # also the next release's baseline
+        a = baseline()
+        if a is None:
+            return {"repo": name, "skipped": "no baseline"}
+        if b["ms"] != b["ms"]:
+            return {"repo": name, "skipped": "timeout"}
         row = {
             "repo": name,
             "old_ms": a["ms"],
@@ -296,7 +372,6 @@ def main() -> None:
             "old_dead": a["dead"],
             "new_dead": b["dead"],
             "new_skipmin": b["skipmin"],
-            "old_cached": bool(a.get("cached")),
             "new_cached": bool(b.get("cached")),
         }
         if name in tags:
@@ -310,13 +385,13 @@ def main() -> None:
     # samples; a build measured under contention keeps that sample in the
     # cache, so keep `--jobs 1` for numbers being published.
     rows = []
-    skipped: list[str] = []
+    skipped: dict[str, list[str]] = {}
     done = 0
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
         for row in pool.map(measure, repos):
             done += 1
             if "skipped" in row:
-                skipped.append(row["repo"])
+                skipped.setdefault(row["skipped"], []).append(row["repo"])
                 print(
                     f"[{done}/{len(repos)}] {row['repo']:<28} SKIPPED ({row['skipped']})",
                     flush=True,
@@ -337,16 +412,14 @@ def main() -> None:
         Path(args.out).write_text(json.dumps(rows, indent=1))
     print(
         f"\ndone: {len(rows)} repos "
-        f"(old from cache: {sum(r['old_cached'] for r in rows)}, "
-        f"new from cache: {sum(r['new_cached'] for r in rows)})",
+        f"(old: all from cache, new from cache: {sum(r['new_cached'] for r in rows)})",
         flush=True,
     )
-    if skipped:
-        # Named, never averaged in: a repo past the budget is excluded.
-        print(
-            f"NOT MEASURED (budget {TOTAL_BUDGET:.0f}s): {len(skipped)} — {', '.join(skipped)}",
-            flush=True,
-        )
+    # Named, never averaged in.
+    for why, names in skipped.items():
+        print(f"NOT COMPARED ({why}): {len(names)} — {', '.join(names)}", flush=True)
+    if not rows:
+        sys.exit("no repository has results for both versions")
 
     # --- what `--skip-minified` did on THIS build ----------------------
     #
@@ -393,6 +466,9 @@ def main() -> None:
     )[:8]:
         d = r["new_skipmin"]["callables"] - r["new"]["callables"]
         print(f"     {r['repo']:<28} callables {d:+,}")
+
+    print("\nFor the CHANGELOG's ### Performance block:\n")
+    print(markdown(rows, old_ident[4:], new_ident[4:].split("-")[0], load), flush=True)
 
 
 if __name__ == "__main__":

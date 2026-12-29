@@ -4,7 +4,8 @@
     python3 scripts/flag-cost-diff.py OLD.json NEW.json [--top 15]
 
 OLD and NEW are two `scripts/flag-cost.py` results (target/flag-cost/*.json)
-for the same flags, taken with two binaries. Each repo carries three
+for the same flags, each saved when its build was the current one: an old
+version of cgg is never run to make OLD. Each repo carries three
 numbers per binary: `base_ms` (flag off), `flag_ms` (flag on) and the size
 of what the flag produced (`report_bytes`, `sites`, `libraries`).
 

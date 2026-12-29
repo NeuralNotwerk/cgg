@@ -52,7 +52,7 @@ linux-aarch64 archive joined at v0.8.2.
 Releases and full testing run from a dedicated host, because
 `scripts/release.sh` gates on things a laptop does not have: the ~500-repo
 benchmark corpus (`$CGG_BENCH_DIR`, default `/storage/cgg-test_repos`)
-behind the corpus A/B and the framework-coverage table, plus `uv` and
+behind the corpus comparison and the framework-coverage table, plus `uv` and
 `node` for the `cgg-py` and `cgg-node` suites that `cargo test` does not
 run at all.
 
@@ -120,7 +120,8 @@ detect-prefixes, determinism, Windows parity (`scripts/windows-parity.sh`;
 markdownlint, the Python and Node modules with their smoke tests, and
 packaging exactly as each registry receives it (`cargo package
 --workspace`, `npm pack`, sdist + `twine check`) — then measures against
-the previous release (`scripts/compare-release.py`, `--jobs 1`), then
+the previous release's cached results (`scripts/perf-compare.sh`; the old
+version is never built or run), then
 drafts the CHANGELOG from the measured numbers. **It never commits,
 tags or pushes.** It prints the commands and stops.
 
