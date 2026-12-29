@@ -77,6 +77,10 @@ pub enum PyValue {
     /// tests say something that is not read: `v` may be less than it was
     /// declared to be.
     Except(u32, Vec<u32>),
+    /// The second, or the first where that is not known: an attribute, by
+    /// what the function gave it just before and by what the class gives it;
+    /// a parameter, by its annotation and by what it was given since.
+    Given(u32, u32),
     /// What `f(x)` tells of `x` where it is true, by the `TypeIs` or
     /// `TypeGuard` that `f` is declared to return; `false` for where it is
     /// not true, of which only a `TypeIs` tells.
@@ -138,6 +142,8 @@ pub enum PyBound {
     Import(String, String),
     Written(PyType),
     Value(u32),
+    /// A value that another has replaced when the module has run.
+    Before(u32),
 }
 
 /// A method call on a value.

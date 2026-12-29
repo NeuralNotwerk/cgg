@@ -16,7 +16,7 @@
 //! is not known to be anything.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path};
 use std::sync::{Arc, OnceLock};
 
@@ -39,6 +39,10 @@ const ARG_DEPTH: usize = 4;
 const MAX_BASES: usize = 64;
 /// Types a value may be one of.
 const MAX_ANY: usize = 5;
+/// Values followed to one that is not known.
+const MAX_DEEP: usize = 8;
+/// Values of a field made from the field itself.
+const MAX_MADE: usize = 16;
 
 /// A class, by its module and its place in [`PyValues::classes`].
 type Class = (u32, u32);
@@ -154,6 +158,24 @@ fn plain(ty: &Ty) -> bool {
     match ty {
         Ty::Null | Ty::Outside(_) | Ty::OutsideName(_) => true,
         Ty::Std(_, args) | Ty::Tuple(args) | Ty::Any(args) => args.iter().all(plain),
+        _ => false,
+    }
+}
+
+/// Whether nothing, or only that a library gave it, is known of a value.
+fn is_vague(ty: &Ty) -> bool {
+    match ty {
+        Ty::Unknown | Ty::OutsideMember(_) => true,
+        Ty::Outside(o) => !o.exact,
+        _ => false,
+    }
+}
+
+/// Whether a value is of a class of the tree, or may be.
+fn is_ours(ty: &Ty) -> bool {
+    match ty {
+        Ty::Instance(..) => true,
+        Ty::Any(of) => of.iter().any(is_ours),
         _ => false,
     }
 }
@@ -290,6 +312,8 @@ fn components(p: &Path) -> Vec<String> {
 enum Settled {
     To(NsCall),
     Outside(String),
+    /// What type propagation found is only one of what it may be.
+    Doubtful,
 }
 
 /// The calls only what a file does with its values makes certain: not those
@@ -303,6 +327,10 @@ pub(crate) fn newly_certain(facts: &[FileFacts]) -> HashSet<(FileId, u32)> {
         };
         let value = |v: u32| values.values.get(v as usize);
         let written = |on: u32| -> bool {
+            let on = match value(on) {
+                Some(PyValue::Given(_, on)) => *on,
+                _ => on,
+            };
             let Some(PyValue::Member(of, name)) = value(on) else {
                 return false;
             };
@@ -377,6 +405,7 @@ pub fn settle(facts: &mut [FileFacts], fanout_cap: usize) {
                 Settled::Outside(path) => {
                     f.dep_receivers.insert(ri, path);
                 }
+                Settled::Doubtful => f.references[ri].weak_receiver_type = true,
             }
         }
     }
@@ -707,6 +736,11 @@ struct Eval<'w, 'a> {
     at: u32,
     /// Values of any module, by module and place.
     memo: HashMap<(u32, u32), Val>,
+    /// Those that may be one that is not known, or one that is.
+    partly: HashMap<(u32, u32), bool>,
+    /// Those of the file its sites are on that are constructed.
+    built: HashMap<u32, bool>,
+    reads: HashMap<(u32, &'w str), u32>,
     names: HashMap<(u32, String), Option<Val>>,
     lines: HashMap<Class, Arc<[Base]>>,
     params: HashMap<Class, Arc<[Arc<str>]>>,
@@ -722,6 +756,9 @@ impl<'w, 'a> Eval<'w, 'a> {
             world,
             at,
             memo: HashMap::new(),
+            partly: HashMap::new(),
+            built: HashMap::new(),
+            reads: HashMap::new(),
             names: HashMap::new(),
             lines: HashMap::new(),
             params: HashMap::new(),
@@ -785,6 +822,13 @@ impl<'w, 'a> Eval<'w, 'a> {
                 }
                 let written = *v;
                 let v = self.value(self.at, written);
+                let guessed = typed.contains(&key) && !r.weak_receiver_type;
+                if v.ty == Ty::Unknown {
+                    if guessed && self.is_partly_known(self.at, written, 0) {
+                        out.push((*ri, Settled::Doubtful));
+                    }
+                    continue;
+                }
                 // A check tells more than a declaration only where it names
                 // a class derived from the declared one.
                 let of = r.receiver_hint.as_str();
@@ -806,10 +850,10 @@ impl<'w, 'a> Eval<'w, 'a> {
                     if declared && *checked {
                         continue;
                     }
-                    let any = any.clone();
-                    let exact = self.constructed(self.at, written, 0);
+                    let all = any.clone();
+                    let exact = self.is_constructed(written);
                     let any =
-                        self.any_of(&any, key.1, exact, fanout_cap)
+                        self.any_of(&all, key.1, exact, fanout_cap)
                             .map(|s| match s {
                                 Settled::To(mut call) => {
                                     call.doubtful |= !v.sure;
@@ -817,6 +861,21 @@ impl<'w, 'a> Eval<'w, 'a> {
                                 }
                                 s => s,
                             });
+                    // Of one of them no such method is known.
+                    let any = any.or_else(|| {
+                        let sure_one = match values.values.get(written as usize) {
+                            // A name that is a class in one place.
+                            Some(PyValue::Call(..) | PyValue::Made(..)) => true,
+                            // Given just before the call.
+                            Some(PyValue::Given(or, _)) => {
+                                let or = self.value(self.at, *or).ty;
+                                self.is_a(&or, of)
+                            }
+                            _ => all.iter().all(|t| self.is_a(t, of)),
+                        };
+                        let doubt = guessed && !sure_one;
+                        doubt.then_some(Settled::Doubtful)
+                    });
                     out.extend(any.map(|s| (*ri, s)));
                     continue;
                 }
@@ -833,7 +892,7 @@ impl<'w, 'a> Eval<'w, 'a> {
                         // Typed as another: `x: Base = Derived()`.
                         || !world.is_named(c, of) && self.is_another(c, of)
                         || r.weak_receiver_type && world.is_protocol(c))
-                    && !self.constructed(self.at, written, 0)
+                    && !self.is_constructed(written)
                 {
                     let others = others
                         .entry((c, key.1))
@@ -881,6 +940,7 @@ impl<'w, 'a> Eval<'w, 'a> {
                     outside.get_or_insert(p);
                     continue;
                 }
+                Settled::Doubtful => return None,
             };
             if let Ty::Instance(c, _) = ty
                 && !exact
@@ -909,6 +969,113 @@ impl<'w, 'a> Eval<'w, 'a> {
         all.defs.retain(|d| seen.insert(*d));
         all.doubtful = !shared || all.defs.len() > 1;
         (all.defs.len() <= cap.max(MAX_ANY)).then_some(Settled::To(all))
+    }
+
+    /// Whether a value may be one that is not known, or one that is.
+    fn is_partly_known(&mut self, m: u32, v: u32, deep: usize) -> bool {
+        if deep > MAX_DEEP {
+            return false;
+        }
+        // Every read of a name is a value of its own.
+        let v = self.first_read(m, v);
+        if let Some(is) = self.partly.get(&(m, v)) {
+            return *is;
+        }
+        // Not through itself.
+        self.partly.insert((m, v), false);
+        let is = self.may_be_unknown(m, v, deep);
+        self.partly.insert((m, v), is);
+        is
+    }
+
+    fn may_be_unknown(&mut self, m: u32, v: u32, deep: usize) -> bool {
+        let world = self.world;
+        let values = world.modules[m as usize].values;
+        let Some(value) = values.and_then(|p| p.values.get(v as usize)) else {
+            return false;
+        };
+        match value {
+            PyValue::Either(of) => self.some_known(m, of, deep),
+            PyValue::Name(name) => {
+                let bound = world.modules[m as usize].bound.get(name.as_str());
+                let of: Option<Vec<u32>> = bound.and_then(|b| {
+                    b.iter()
+                        .filter(|b| !matches!(b, PyBound::Before(_)))
+                        .map(|b| match b {
+                            PyBound::Value(v) => Some(*v),
+                            _ => None,
+                        })
+                        .collect()
+                });
+                of.is_some_and(|of| self.some_known(m, &of, deep))
+            }
+            PyValue::Member(on, name) => {
+                if let Ty::Instance(c, _) = self.value(m, *on).ty {
+                    for b in self.line(c).iter() {
+                        let Base::Class((m, c)) = b else { continue };
+                        let class = world.modules[*m as usize].values;
+                        let class = class.and_then(|v| v.classes.get(*c as usize));
+                        let fields = class.map_or(&[][..], |c| &c.fields);
+                        let of: Vec<&PyHeld> = fields
+                            .iter()
+                            .filter(|f| f.name == *name)
+                            .map(|f| &f.is)
+                            .collect();
+                        if of.is_empty() {
+                            continue;
+                        }
+                        let of: Option<Vec<u32>> = of
+                            .into_iter()
+                            .map(|is| match is {
+                                PyHeld::Value(v) => Some(*v),
+                                PyHeld::Written(_) => None,
+                            })
+                            .collect();
+                        return of.is_some_and(|of| self.some_known(*m, &of, deep));
+                    }
+                }
+                self.is_partly_known(m, *on, deep + 1)
+            }
+            PyValue::Given(or, of) => {
+                let on = match is_ours(&self.value(m, *or).ty) {
+                    true => or,
+                    false => of,
+                };
+                self.is_partly_known(m, *on, deep + 1)
+            }
+            PyValue::Except(on, _)
+            | PyValue::Augmented(on)
+            | PyValue::Call(on, _)
+            | PyValue::Index(on, _)
+            | PyValue::Slice(on)
+            | PyValue::Element(on)
+            | PyValue::AsyncElement(on)
+            | PyValue::Await(on)
+            | PyValue::Entered(on)
+            | PyValue::AsyncEntered(on)
+            | PyValue::Part(on, _) => self.is_partly_known(m, *on, deep + 1),
+            _ => false,
+        }
+    }
+
+    /// Whether some of these values are known and some are not.
+    fn some_known(&mut self, m: u32, of: &[u32], deep: usize) -> bool {
+        let (mut known, mut unknown) = (false, false);
+        for v in of {
+            match self.value(m, *v).ty {
+                Ty::Null => {}
+                Ty::Unknown if self.is_partly_known(m, *v, deep + 1) => return true,
+                Ty::Unknown => unknown = true,
+                _ => known = true,
+            }
+        }
+        known && unknown
+    }
+
+    /// Whether an object of `ty` is one of the class named `declared`.
+    fn is_a(&mut self, ty: &Ty, declared: &str) -> bool {
+        matches!(ty, Ty::Instance(c, _) if self.world.is_named(*c, declared))
+            || self.narrows(&sure(ty.clone()), declared)
     }
 
     /// Whether `on` is of a class derived from the one named `declared`.
@@ -1106,6 +1273,26 @@ impl<'w, 'a> Eval<'w, 'a> {
         }
     }
 
+    /// The first value that reads the name `v` does; `v` for any other.
+    fn first_read(&mut self, m: u32, v: u32) -> u32 {
+        let world = self.world;
+        let values = world.modules[m as usize].values;
+        match values.and_then(|p| p.values.get(v as usize)) {
+            Some(PyValue::Name(n)) => *self.reads.entry((m, n)).or_insert(v),
+            _ => v,
+        }
+    }
+
+    fn is_constructed(&mut self, v: u32) -> bool {
+        let v = self.first_read(self.at, v);
+        if let Some(is) = self.built.get(&v) {
+            return *is;
+        }
+        let is = self.constructed(self.at, v, 0);
+        self.built.insert(v, is);
+        is
+    }
+
     /// Whether `v` is an object some code here constructs, or a class by its
     /// name, so of no class derived from the one it names.
     fn constructed(&mut self, m: u32, v: u32, depth: u8) -> bool {
@@ -1118,12 +1305,21 @@ impl<'w, 'a> Eval<'w, 'a> {
                 matches!(self.value(m, *callee).ty, Ty::Type(_))
             }
             Some(PyValue::Made(..)) => true,
+            Some(PyValue::Given(or, of)) => {
+                let of = match is_vague(&self.value(m, *of).ty) {
+                    true => or,
+                    false => of,
+                };
+                self.constructed(m, *of, depth + 1)
+            }
             Some(PyValue::Either(of)) => {
                 of.iter().all(|v| self.constructed(m, *v, depth + 1))
             }
             Some(PyValue::Name(n)) => module.bound.get(n.as_str()).is_some_and(|b| {
                 b.iter().all(|b| match b {
-                    PyBound::Value(v) => self.constructed(m, *v, depth + 1),
+                    PyBound::Value(v) | PyBound::Before(v) => {
+                        self.constructed(m, *v, depth + 1)
+                    }
                     _ => false,
                 })
             }),
@@ -1217,7 +1413,7 @@ impl<'w, 'a> Eval<'w, 'a> {
             return Some(UNKNOWN);
         };
         if let Some(bound) = module.bound.get(name) {
-            if let [PyBound::Value(v)] = bound.as_slice()
+            if let [PyBound::Value(v) | PyBound::Before(v)] = bound.as_slice()
                 && let Some(PyValue::Name(n)) = values.values.get(*v as usize)
                 && n == name
             {
@@ -1237,7 +1433,7 @@ impl<'w, 'a> Eval<'w, 'a> {
                     PyBound::Function(f) => sure(Ty::Function(m, *f, None)),
                     PyBound::Import(spec, orig) => self.import(m, spec, orig),
                     PyBound::Written(t) => sure(self.written(m, t)),
-                    PyBound::Value(v) => {
+                    PyBound::Value(v) | PyBound::Before(v) => {
                         let display = values.values.get(*v as usize);
                         let mut v = self.value(m, *v);
                         v.sure &= !patched;
@@ -1251,6 +1447,10 @@ impl<'w, 'a> Eval<'w, 'a> {
                         v
                     }
                 })
+                .zip(bound)
+                // What is gone and not known says nothing.
+                .filter(|(v, b)| v.ty != Ty::Unknown || !matches!(b, PyBound::Before(_)))
+                .map(|(v, _)| v)
                 .collect();
             // Two functions of one name: overloads, or a fallback.
             return Some(agreed(all.into_iter().chain(given)));
@@ -1637,6 +1837,31 @@ impl<'w, 'a> Eval<'w, 'a> {
         })
     }
 
+    /// Where `v` is made from the field `name` of `self`: that read of it.
+    fn through(&self, m: u32, mut v: u32, name: &str) -> Option<u32> {
+        let values = &self.world.modules[m as usize].values?.values;
+        for _ in 0..MAX_DEEP {
+            v = match values.get(v as usize)? {
+                PyValue::Member(on, n)
+                    if n == name
+                        && matches!(values.get(*on as usize), Some(PyValue::This(_))) =>
+                {
+                    return Some(v);
+                }
+                PyValue::Member(on, _)
+                | PyValue::Call(on, _)
+                | PyValue::Index(on, _)
+                | PyValue::Slice(on)
+                | PyValue::Element(on)
+                | PyValue::Await(on)
+                | PyValue::Except(on, _)
+                | PyValue::Given(_, on) => *on,
+                _ => return None,
+            };
+        }
+        None
+    }
+
     /// What `of` has under `name`, and whether something before it in line
     /// may have it too. `own`: read off the object itself, whose class is
     /// the one that is given.
@@ -1673,8 +1898,21 @@ impl<'w, 'a> Eval<'w, 'a> {
                 let v = match written {
                     Some(t) => sure(self.written(m, t)),
                     None => {
-                        let all: Vec<Val> = fields
+                        // What is made from the field itself
+                        // (`self.xs = self.xs[1:]`) comes after the others.
+                        let made: BTreeMap<u32, u32> = fields
                             .iter()
+                            .filter_map(|f| match f.is {
+                                PyHeld::Value(v) => Some((v, self.through(m, v, name)?)),
+                                PyHeld::Written(_) => None,
+                            })
+                            .collect();
+                        let mut all: Vec<Val> = fields
+                            .iter()
+                            .filter(|f| match f.is {
+                                PyHeld::Value(v) => !made.contains_key(&v),
+                                PyHeld::Written(_) => true,
+                            })
                             .map(|f| match f.is {
                                 PyHeld::Value(PY_NONE) => UNKNOWN,
                                 PyHeld::Value(v) => {
@@ -1687,7 +1925,24 @@ impl<'w, 'a> Eval<'w, 'a> {
                                 PyHeld::Written(_) => UNKNOWN,
                             })
                             .collect();
-                        let v = agreed(all);
+                        if made.len() > MAX_MADE {
+                            all.push(UNKNOWN);
+                        } else if !made.is_empty() && !all.is_empty() {
+                            let first = agreed(all.iter().cloned());
+                            for (v, read) in made {
+                                let had = self.memo.insert((m, read), first.clone());
+                                let value = module.values.map(|p| &p.values[v as usize]);
+                                all.push(value.map_or(UNKNOWN, |v| self.evaluate(m, v)));
+                                match had {
+                                    Some(had) => self.memo.insert((m, read), had),
+                                    None => self.memo.remove(&(m, read)),
+                                };
+                            }
+                        }
+                        let v = match all.is_empty() {
+                            true => UNKNOWN,
+                            false => agreed(all),
+                        };
                         // What some code gives an object from outside, as a
                         // test does, says nothing of what a class gives its
                         // own objects and calls itself.
@@ -1851,6 +2106,16 @@ impl<'w, 'a> Eval<'w, 'a> {
                 self.on_self = matches!(of, Some(PyValue::This(_)))
                     && matches!(on.ty, Ty::Instance(..));
                 self.read(&on, name)
+            }
+            PyValue::Given(or, of) => {
+                let v = self.value(m, *of);
+                if !is_vague(&v.ty) {
+                    return v;
+                }
+                match self.value(m, *or) {
+                    or if is_ours(&or.ty) => or,
+                    _ => v,
+                }
             }
             PyValue::Call(callee, given) => {
                 let callee = self.value(m, *callee);

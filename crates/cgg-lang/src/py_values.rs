@@ -26,6 +26,8 @@ const MAX_DEPTH: u32 = 64;
 const MAX_NARROWED: usize = 200;
 /// Bindings of one name that are read together.
 const MAX_BINDINGS: usize = 16;
+/// The last branches before a read that are looked at.
+const MAX_JOINS: usize = 64;
 /// Values one receiver leads to that are read again, having come upon
 /// themselves on the way.
 const MAX_AGAIN: usize = 200;
@@ -38,6 +40,9 @@ pub fn collect(tree: &Tree, src: &[u8]) -> PyValues {
         out: PyValues::default(),
         scopes: Vec::new(),
         blocks: Vec::new(),
+        joins: HashMap::new(),
+        skips: HashMap::new(),
+        tries: 0,
         calls: Vec::new(),
         fields: Vec::new(),
         comprehensions: HashMap::new(),
@@ -47,6 +52,7 @@ pub fn collect(tree: &Tree, src: &[u8]) -> PyValues {
         checked: HashSet::new(),
         writes: HashMap::new(),
         set: HashMap::new(),
+        given: HashMap::new(),
         lambdas: HashMap::new(),
         returns: Vec::new(),
     };
@@ -68,11 +74,41 @@ enum ScopeKind {
 }
 
 /// Statements that run together.
-struct Block {
+struct Block<'t> {
     parent: u32,
     start: u32,
     end: u32,
     repeats: bool,
+    /// The last statement goes on elsewhere: nothing after it is reached.
+    leaves: bool,
+    /// It leaves the function.
+    returns: bool,
+    /// It goes on after the loop it is in, or at its start.
+    skips: bool,
+    /// Runs whichever way the function is left.
+    finally: bool,
+    /// Of the blocks with one parent and this number at most one runs; `0`:
+    /// any may.
+    choice: u32,
+    /// What it binds, by the scope, whichever way it runs.
+    binds: Vec<(u32, &'t str)>,
+}
+
+/// An `if` or a `try`, and the block it is in.
+struct Join {
+    start: u32,
+    end: u32,
+    block: u32,
+}
+
+/// A body that gives a name a value where `tells` is not so. What skips it
+/// is of the class.
+struct Skip<'t> {
+    start: u32,
+    end: u32,
+    block: u32,
+    class: Node<'t>,
+    scope: u32,
 }
 
 struct Scope<'t> {
@@ -84,6 +120,8 @@ struct Scope<'t> {
     narrowed: HashMap<&'t str, Vec<u32>>,
     /// Names of a `global` statement.
     global: HashSet<&'t str>,
+    /// Those of a `nonlocal` one, and the scope that binds them.
+    outer: HashMap<&'t str, u32>,
     /// The type parameters of a class: `class Box[T]`.
     params: Vec<&'t str>,
     /// What a classmethod of no declared result returns, and where.
@@ -162,7 +200,13 @@ struct Walker<'t> {
     src: &'t [u8],
     out: PyValues,
     scopes: Vec<Scope<'t>>,
-    blocks: Vec<Block>,
+    blocks: Vec<Block<'t>>,
+    /// The statements that give a name a value whichever way they go, by its
+    /// scope.
+    joins: HashMap<(u32, &'t str), Vec<Join>>,
+    skips: HashMap<(u32, &'t str), Vec<Skip<'t>>>,
+    /// How many `try` bodies of the function are around.
+    tries: u32,
     calls: Vec<Call<'t>>,
     fields: Vec<FieldOf<'t>>,
     /// The scope of each comprehension, by its node.
@@ -178,6 +222,8 @@ struct Walker<'t> {
     /// Where attributes are given values, by the scope that holds the
     /// statements and what is written there (`self.x`).
     set: HashMap<(u32, &'t str), Vec<u32>>,
+    /// What it is given there.
+    given: HashMap<(u32, &'t str), Vec<Binding<'t>>>,
     /// What gives a lambda its parameters: `map(lambda x: …, xs)`.
     lambdas: HashMap<usize, Vec<Node<'t>>>,
     /// What classmethods of no declared result return.
@@ -220,6 +266,12 @@ impl<'t> Walker<'t> {
             start: of.start_byte() as u32,
             end: of.end_byte() as u32,
             repeats,
+            leaves: false,
+            returns: false,
+            skips: false,
+            finally: of.kind() == "finally_clause",
+            choice: 0,
+            binds: Vec::new(),
         });
         self.blocks.len() as u32 - 1
     }
@@ -232,6 +284,7 @@ impl<'t> Walker<'t> {
             bound: HashMap::new(),
             narrowed: HashMap::new(),
             global: HashSet::new(),
+            outer: HashMap::new(),
             params: Vec::new(),
             returns: None,
         });
@@ -264,11 +317,136 @@ impl<'t> Walker<'t> {
 
     fn bind(&mut self, name: &'t str, scope: u32, binding: Binding<'t>) {
         let s = &mut self.scopes[scope as usize];
+        let binds = &mut self.blocks[binding.block as usize].binds;
         if s.global.contains(name) {
+            binds.push((0, name));
             self.scopes[0].bound.entry(name).or_default().push(binding);
             return;
         }
-        s.bound.entry(name).or_default().push(binding);
+        binds.push((scope, name));
+        s.bound.entry(name).or_default().push(binding.clone());
+        if let Some(outer) = s.outer.get(name).copied() {
+            let s = &mut self.scopes[outer as usize];
+            s.bound.entry(name).or_default().push(binding);
+        }
+    }
+
+    /// The parts of an `if` or a `try`: at most one of an `if`'s runs.
+    fn parts(&mut self, n: Node<'t>, scope: u32, block: u32) {
+        let is_if = n.kind() == "if_statement";
+        let choice = n.start_byte() as u32 + 1;
+        let mut parts: Vec<(u32, bool)> = Vec::new();
+        let mut every = !is_if;
+        let mut c = n.walk();
+        for child in n.named_children(&mut c) {
+            if child.child_count() == 0 {
+                continue;
+            }
+            let at = self.blocks.len() as u32;
+            let body = match child.kind() {
+                "block" => Some(child),
+                "elif_clause" => child.child_by_field_name("consequence"),
+                "else_clause" => child.child_by_field_name("body"),
+                "except_clause" | "except_group_clause" => {
+                    let mut c = child.walk();
+                    child.named_children(&mut c).find(|c| c.kind() == "block")
+                }
+                _ => None,
+            };
+            let tried = !is_if && child.kind() == "block";
+            self.tries += u32::from(tried);
+            match child.kind() {
+                "elif_clause" | "else_clause" => {
+                    self.check(child, scope);
+                    let inner = self.block(block, child, false);
+                    let mut c = child.walk();
+                    for part in child.named_children(&mut c) {
+                        match part.kind() {
+                            "block" => self.children(part, scope, inner),
+                            _ => self.visit(part, scope, inner),
+                        }
+                    }
+                }
+                _ => self.visit(child, scope, block),
+            }
+            self.tries -= u32::from(tried);
+            let Some(body) = body else { continue };
+            let last = last_statement(body);
+            let of = &mut self.blocks[at as usize];
+            of.leaves = last.is_some_and(leaves_with);
+            of.skips = last.is_some_and(|n| {
+                matches!(n.kind(), "continue_statement" | "break_statement")
+            });
+            of.returns = match last.map(|n| n.kind()) {
+                Some("return_statement") => true,
+                Some("raise_statement") => self.tries == 0 && !tried,
+                _ => false,
+            };
+            if is_if || child.kind().starts_with("except") {
+                of.choice = choice;
+            }
+            match child.kind() {
+                // What follows a `try` body that ran to its end.
+                "else_clause" if !is_if => {
+                    let more = std::mem::take(&mut self.blocks[at as usize].binds);
+                    let leaves = self.blocks[at as usize].leaves;
+                    if let Some((body, left)) = parts.first_mut() {
+                        self.blocks[*body as usize].binds.extend(more);
+                        *left |= leaves;
+                    }
+                }
+                kind => {
+                    every |= kind == "else_clause";
+                    let leaves = self.blocks[at as usize].leaves;
+                    parts.push((at, leaves));
+                }
+            }
+        }
+        if !every {
+            return;
+        }
+        let mut staying = parts.iter().filter(|(_, leaves)| !leaves).map(|(b, _)| *b);
+        let Some(first) = staying.next() else { return };
+        let mut all: BTreeSet<(u32, &'t str)> =
+            self.blocks[first as usize].binds.iter().copied().collect();
+        for b in staying {
+            if all.is_empty() {
+                return;
+            }
+            let of: HashSet<_> = self.blocks[b as usize].binds.iter().copied().collect();
+            all.retain(|n| of.contains(n));
+        }
+        let (start, end) = (n.start_byte() as u32, n.end_byte() as u32);
+        for key in all {
+            let joins = self.joins.entry(key).or_default();
+            joins.push(Join { start, end, block });
+            self.blocks[block as usize].binds.push(key);
+        }
+    }
+
+    /// Notes the names the body of an `if` binds unless they are of a class.
+    fn skip(&mut self, n: Node<'t>, scope: u32, block: u32, body: u32) {
+        let Some(test) = n.child_by_field_name("condition") else {
+            return;
+        };
+        let mut found = Vec::new();
+        self.tells(test, false, &mut found);
+        for (of, tells, is) in found {
+            let (Tells::Is(class), true, "identifier") = (tells, is, of.kind()) else {
+                continue;
+            };
+            let name = self.text(of);
+            let root = self.binder(name, At { scope, block });
+            if self.blocks[body as usize].binds.contains(&(root, name)) {
+                self.skips.entry((root, name)).or_default().push(Skip {
+                    start: n.start_byte() as u32,
+                    end: n.end_byte() as u32,
+                    block,
+                    class,
+                    scope,
+                });
+            }
+        }
     }
 
     /// The checks that hold where `n` is true (`is`), or where it is not.
@@ -463,6 +641,29 @@ impl<'t> Walker<'t> {
         }
     }
 
+    /// The attribute `n`, which is `v` elsewhere, by what the statements
+    /// before gave it.
+    fn given(&mut self, r: &mut Reader, n: Node<'t>, at: At, v: u32) -> u32 {
+        if v == PY_NONE || !self.is_path(n) {
+            return v;
+        }
+        let (path, pos) = (self.text(n), n.start_byte() as u32);
+        let Some(given) = self.given.get(&(self.holder(at.scope), path)) else {
+            return v;
+        };
+        let last = given.partition_point(|b| b.at <= pos).checked_sub(1);
+        let Some(b) = last.and_then(|i| given.get(i)) else {
+            return v;
+        };
+        let root = self.binder(path.split('.').next().unwrap_or(path), at);
+        if !self.is_within(at.block, b.block) || self.stale(path, root, b.at, at, pos) {
+            return v;
+        }
+        let b = b.clone();
+        let is = self.bound_to(r, &b);
+        self.put(PyValue::Given(is, v))
+    }
+
     /// Whether what is written `path` may be given another value between a
     /// check at `from` and a read at `pos`. `scope`: where its first name is
     /// bound.
@@ -487,7 +688,8 @@ impl<'t> Walker<'t> {
                 .into_iter()
                 .flatten()
                 .any(|b| {
-                    stale(b.at) || scope != 0 && b.at == 0 && matches!(b.to, To::Unknown)
+                    stale(b.at)
+                        || scope != 0 && self.holder(b.scope) != self.holder(scope)
                 }),
         };
         let holder = self.holder(at.scope);
@@ -498,7 +700,10 @@ impl<'t> Walker<'t> {
                 .chain([path.len()])
                 .any(|i| {
                     let set = self.set.get(&(holder, &path[..i]));
-                    set.is_some_and(|w| w.iter().any(|w| stale(*w)))
+                    set.is_some_and(|w| {
+                        let next = w.partition_point(|w| *w <= from);
+                        w.get(next).is_some_and(|w| stale(*w))
+                    })
                 })
     }
 
@@ -528,14 +733,7 @@ impl<'t> Walker<'t> {
             {
                 continue;
             }
-            let class = |w: &Self, class: Node<'t>| match class.kind() {
-                "tuple" => {
-                    let mut c = class.walk();
-                    let of = class.named_children(&mut c);
-                    PyType::Union(of.map(|n| w.annotation(n, check.scope)).collect())
-                }
-                _ => w.annotation(class, check.scope),
-            };
+            let class = |w: &Self, class| w.classes(class, check.scope);
             let of = match check.tells {
                 Tells::Is(c) => PyValue::Of(class(self, c)),
                 Tells::Below(c) => {
@@ -790,10 +988,20 @@ impl<'t> Walker<'t> {
                 let inner = self.block(block, n, true);
                 self.children(n, scope, inner);
             }
-            "if_statement" | "try_statement" | "match_statement" => {
-                if n.kind() == "match_statement"
-                    && let Some(subject) = n.child_by_field_name("subject")
+            "if_statement" | "try_statement" => {
+                let first = self.blocks.len();
+                self.parts(n, scope, block);
+                if n.kind() == "if_statement"
+                    && n.child_by_field_name("alternative").is_none()
+                    && let Some(body) = (first..self.blocks.len())
+                        .find(|b| self.blocks[*b].choice == n.start_byte() as u32 + 1)
+                    && !self.blocks[body].leaves
                 {
+                    self.skip(n, scope, block, body as u32);
+                }
+            }
+            "match_statement" => {
+                if let Some(subject) = n.child_by_field_name("subject") {
                     let holder = self.holder(scope);
                     let (at, subject) = (subject.start_byte(), self.text(subject));
                     let narrowed = &mut self.scopes[holder as usize].narrowed;
@@ -824,6 +1032,13 @@ impl<'t> Walker<'t> {
             }
             "case_clause" => {
                 let inner = self.block(block, n, false);
+                let last = n
+                    .child_by_field_name("consequence")
+                    .and_then(last_statement);
+                let of = &mut self.blocks[inner as usize];
+                // The block of the cases holds nothing else.
+                of.choice = u32::MAX;
+                of.returns = last.is_some_and(|n| n.kind() == "return_statement");
                 let mut c = n.walk();
                 for child in n.named_children(&mut c) {
                     match child.kind() {
@@ -945,8 +1160,7 @@ impl<'t> Walker<'t> {
                     while at != PY_NONE {
                         let s = &self.scopes[at as usize];
                         if s.kind == ScopeKind::Function && s.bound.contains_key(name) {
-                            let block = s.block;
-                            self.bind(name, at, unread(at, block));
+                            self.scopes[scope as usize].outer.insert(name, at);
                             break;
                         }
                         at = s.parent;
@@ -1065,6 +1279,7 @@ impl<'t> Walker<'t> {
         };
         let inner = self.block(block, n, false);
         let own = self.scope(scope, ScopeKind::Function, inner);
+        let tries = std::mem::take(&mut self.tries);
         if classmethod && recorded && n.child_by_field_name("return_type").is_none() {
             self.scopes[own as usize].returns = Some(Vec::new());
         }
@@ -1123,6 +1338,7 @@ impl<'t> Walker<'t> {
             }
         }
         self.children(body, own, inner);
+        self.tries = tries;
         if let Some(r) = self.scopes[own as usize].returns.take()
             && !r.is_empty()
         {
@@ -1341,6 +1557,13 @@ impl<'t> Walker<'t> {
                 if self.is_path(left) {
                     let key = (self.holder(scope), self.text(left));
                     self.set.entry(key).or_default().push(at);
+                    let given = Binding {
+                        at,
+                        block,
+                        scope: read,
+                        to: to.clone(),
+                    };
+                    self.given.entry(key).or_default().push(given);
                 }
                 if self.is_path(on) {
                     let first = self.text(on).split('.').next().unwrap_or_default();
@@ -1513,6 +1736,12 @@ impl<'t> Walker<'t> {
         for checks in self.checks.values_mut() {
             checks.sort_by_key(|c| (c.start, c.at));
         }
+        for at in self.set.values_mut() {
+            at.sort_unstable();
+        }
+        for given in self.given.values_mut() {
+            given.sort_by_key(|b| b.at);
+        }
         for (i, s) in self.scopes.iter_mut().enumerate() {
             let whole = s.block;
             let function = s.kind == ScopeKind::Function;
@@ -1586,6 +1815,10 @@ impl<'t> Walker<'t> {
             .collect();
         names.sort_unstable_by_key(|(n, _)| *n);
         for (name, bindings) in names {
+            let all = match bindings.len() {
+                2..=MAX_BINDINGS => bindings.clone(),
+                _ => Vec::new(),
+            };
             for b in bindings {
                 let is = match b.to {
                     To::Class(c) => PyBound::Class(c),
@@ -1594,6 +1827,11 @@ impl<'t> Walker<'t> {
                     To::Written(t) => PyBound::Written(t),
                     _ => match self.bound_to(&mut r, &b) {
                         v if self.is_null(v) => continue,
+                        v if !all.is_empty()
+                            && !self.reaches(&b, &all, (0, name), 0, u32::MAX) =>
+                        {
+                            PyBound::Before(v)
+                        }
                         v => PyBound::Value(v),
                     },
                 };
@@ -1612,9 +1850,6 @@ impl<'t> Walker<'t> {
                 ScopeKind::Inline | ScopeKind::Class(_)
             ) {
                 around = self.scopes[around as usize].parent;
-            }
-            if around == 0 {
-                continue;
             }
             let Some(f) = node.child_by_field_name("function") else {
                 continue;
@@ -1756,6 +1991,13 @@ impl<'t> Walker<'t> {
             }
             if scope == 0 || s.global.contains(name) {
                 let of = PyValue::Name(name.to_string());
+                if scope == 0
+                    && inline
+                    && !self.is_tested(name, at.scope)
+                    && let Some(v) = self.here(r, name, at, pos)
+                {
+                    return v;
+                }
                 if !self.is_tested(name, at.scope) || !self.is_held(name) {
                     return self.put(of);
                 }
@@ -1784,6 +2026,23 @@ impl<'t> Walker<'t> {
             return self.held(r, name, scope, inline, at, pos);
         }
         PY_NONE
+    }
+
+    /// What the module's own code before `pos` gave a name that only holds
+    /// values.
+    fn here(&mut self, r: &mut Reader, name: &'t str, at: At, pos: u32) -> Option<u32> {
+        let bound = self.scopes[0].bound.get(name)?;
+        let is_value =
+            |b: &Binding| matches!(b.to, To::Unknown | To::From(..) | To::Augmented(_));
+        if !(2..=MAX_BINDINGS).contains(&bound.len()) || !bound.iter().all(is_value) {
+            return None;
+        }
+        let v = self.held(r, name, 0, true, at, pos);
+        match self.out.values.get(v as usize) {
+            // Functions may have added to it.
+            None | Some(PyValue::Many(..) | PyValue::Dict(..)) => None,
+            _ => Some(v),
+        }
     }
 
     /// What a tested name or attribute is: what the tests before `pos` tell,
@@ -1828,14 +2087,34 @@ impl<'t> Walker<'t> {
             true => self.reaching(bindings, at.block, pos, true),
             false => None,
         };
-        if let Some(b) = one {
+        // A function in this one may give it another.
+        let elsewhere = |b: &Binding| self.holder(b.scope) != self.holder(scope);
+        if let Some(b) = one
+            && !(scope != 0 && bindings.iter().take(MAX_BINDINGS).any(elsewhere))
+        {
             let b = b.clone();
-            return self.bound_to(r, &b);
+            let v = self.bound_to(r, &b);
+            return match self.declared(name, scope).filter(|d| *d != v) {
+                Some(declared) if v != PY_NONE && !self.is_null(v) => {
+                    self.put(PyValue::Given(declared, v))
+                }
+                _ => v,
+            };
         }
         if bindings.len() > MAX_BINDINGS {
             return PY_NONE;
         }
-        let bindings = bindings.clone();
+        let mut bindings = bindings.clone();
+        if inline || scope != 0 {
+            let all = bindings.clone();
+            bindings.retain(|b| {
+                // What is given it after a function in this one is there by
+                // the time that runs.
+                !inline && b.at > pos
+                    || self.reaches(b, &all, (scope, name), at.block, pos)
+            });
+        }
+        let declared = self.declared(name, scope);
         let mut any = Vec::with_capacity(bindings.len());
         let mut augmented = false;
         for b in &bindings {
@@ -1843,22 +2122,27 @@ impl<'t> Walker<'t> {
                 augmented = true;
                 continue;
             }
+            let cut = r.cut;
             match self.bound_to(r, b) {
-                // What the last statement of a loop gives it, often by way
-                // of itself (`node = node.parent`).
-                PY_NONE => {
-                    let first = self.reaching(&bindings, at.block, pos, false).cloned();
-                    return match first.filter(|_| inline) {
-                        Some(b) => self.bound_to(r, &b),
-                        None => PY_NONE,
-                    };
-                }
+                // By way of itself: what the others give it.
+                PY_NONE if r.cut != cut => {}
+                PY_NONE => any.push(match (declared, inline) {
+                    (Some(declared), _) => self.put(PyValue::Given(declared, PY_NONE)),
+                    (_, true) => self.skipped((scope, name), b, at.block, pos),
+                    (_, false) => PY_NONE,
+                }),
                 v if self.is_null(v) => {}
-                v => any.push(v),
+                v => any.push(match declared.filter(|d| *d != v) {
+                    Some(declared) => self.put(PyValue::Given(declared, v)),
+                    None => v,
+                }),
             }
         }
+        if any.iter().all(|v| *v == PY_NONE) {
+            return PY_NONE;
+        }
+        any.dedup();
         let v = match any.as_slice() {
-            [] => return PY_NONE,
             [one] => *one,
             _ => self.put(PyValue::Either(any)),
         };
@@ -1866,6 +2150,140 @@ impl<'t> Walker<'t> {
             true => self.put(PyValue::Augmented(v)),
             false => v,
         }
+    }
+
+    /// The type a parameter is declared with, which it keeps.
+    fn declared(&mut self, name: &str, scope: u32) -> Option<u32> {
+        // They are in order.
+        let ty = match &self.scopes[scope as usize].bound[name].first()?.to {
+            To::Written(t) => t.clone(),
+            _ => return None,
+        };
+        Some(self.put(PyValue::Of(ty)))
+    }
+
+    /// What `b` is at `pos` where an `if` told its class and gave the name
+    /// another value otherwise: `if not isinstance(x, A): x = A(x)`.
+    fn skipped(
+        &mut self,
+        name: (u32, &'t str),
+        b: &Binding<'t>,
+        block: u32,
+        pos: u32,
+    ) -> u32 {
+        let of =
+            self.skips.get(&name).into_iter().flatten().find(|s| {
+                b.at <= s.start && s.end <= pos && self.is_within(block, s.block)
+            });
+        let Some((class, scope)) = of.map(|s| (s.class, s.scope)) else {
+            return PY_NONE;
+        };
+        match self.classes(class, scope) {
+            PyType::Unknown => PY_NONE,
+            ty => self.put(PyValue::Of(ty)),
+        }
+    }
+
+    /// The class an `isinstance` names, or its classes.
+    fn classes(&self, class: Node<'t>, scope: u32) -> PyType {
+        match class.kind() {
+            "tuple" => {
+                let mut c = class.walk();
+                let of = class.named_children(&mut c);
+                PyType::Union(of.map(|n| self.annotation(n, scope)).collect())
+            }
+            _ => self.annotation(class, scope),
+        }
+    }
+
+    fn is_within(&self, mut block: u32, of: u32) -> bool {
+        while block != PY_NONE {
+            if block == of {
+                return true;
+            }
+            block = self.blocks[block as usize].parent;
+        }
+        false
+    }
+
+    /// Whether what `b` gives a name may still be there at `pos`, in `block`.
+    /// `all`: the bindings of the name in its scope, in order.
+    fn reaches(
+        &self,
+        b: &Binding<'t>,
+        all: &[Binding<'t>],
+        name: (u32, &'t str),
+        block: u32,
+        pos: u32,
+    ) -> bool {
+        // `f(x) for x in xs`
+        if self.scopes[name.0 as usize].kind == ScopeKind::Inline {
+            return true;
+        }
+        // By another function, at some time after it is defined.
+        if self.holder(b.scope) != self.holder(name.0) {
+            let mut around = block;
+            while name.0 != 0 && b.at > pos && around != PY_NONE {
+                let of = &self.blocks[around as usize];
+                if of.repeats && b.at < of.end {
+                    return true;
+                }
+                around = of.parent;
+            }
+            return name.0 == 0 || b.at <= pos;
+        }
+        let mut finally = false;
+        let mut around = block;
+        while around != PY_NONE {
+            finally |= self.blocks[around as usize].finally;
+            around = self.blocks[around as usize].parent;
+        }
+        // From the binding out to what holds the read too.
+        let (mut from, mut below, mut left) = (b.block, PY_NONE, false);
+        while from != PY_NONE && !self.is_within(block, from) {
+            let of = &self.blocks[from as usize];
+            if of.returns && !finally {
+                return false;
+            }
+            // `continue` and `break` skip the rest of the loop, not what
+            // follows it.
+            left = (left || of.skips) && !of.repeats;
+            below = from;
+            from = of.parent;
+        }
+        let mut to = block;
+        while to != from && self.blocks[to as usize].parent != from {
+            to = self.blocks[to as usize].parent;
+        }
+        let other = below != PY_NONE && to != from && to != below && {
+            let (a, b) = (&self.blocks[below as usize], &self.blocks[to as usize]);
+            a.choice != 0 && a.choice == b.choice
+        };
+        let joins = self.joins.get(&name).map_or(&[][..], Vec::as_slice);
+        let before = joins.partition_point(|j| j.end <= pos);
+        // Whether another value is given between `after` and the read.
+        let again = |after: u32| {
+            let given = |at: u32, of: u32| after < at && self.is_within(block, of);
+            all.iter().any(|d| d.at <= pos && given(d.at, d.block))
+                || joins[..before]
+                    .iter()
+                    .rev()
+                    .take(MAX_JOINS)
+                    .any(|j| given(j.start + 1, j.block))
+        };
+        if b.at <= pos && !other && (!left || finally) && !again(b.at) {
+            return true;
+        }
+        // Around a loop that holds both.
+        let mut around = from;
+        while around != PY_NONE {
+            let of = &self.blocks[around as usize];
+            if of.repeats && !again(of.start.saturating_sub(1)) {
+                return true;
+            }
+            around = of.parent;
+        }
+        false
     }
 
     /// The one binding a read at `pos` sees, where only one can be. They
@@ -1965,11 +2383,13 @@ impl<'t> Walker<'t> {
                     let pos = n.start_byte() as u32;
                     return self.tested(r, path, scope, (at, pos), false, |w, r| {
                         let on = w.read(r, on, at);
-                        w.off(on, |on| PyValue::Member(on, name))
+                        let v = w.off(on, |on| PyValue::Member(on, name));
+                        w.given(r, n, at, v)
                     });
                 }
                 let on = self.read(r, on, at);
-                self.off(on, |on| PyValue::Member(on, name))
+                let v = self.off(on, |on| PyValue::Member(on, name));
+                self.given(r, n, at, v)
             }
             "call" => self.call(r, n, at),
             "subscript" => {
@@ -2144,7 +2564,7 @@ impl<'t> Walker<'t> {
         match (self.is_null(a), self.is_null(b)) {
             (true, _) => b,
             (_, true) => a,
-            _ if a == PY_NONE || b == PY_NONE => PY_NONE,
+            _ if a == PY_NONE && b == PY_NONE => PY_NONE,
             _ => self.put(PyValue::Either(vec![a, b])),
         }
     }
@@ -2289,19 +2709,20 @@ struct Reader {
 
 /// Whether nothing after the statements of `body` runs next.
 fn leaves(body: Node) -> bool {
+    last_statement(body).is_some_and(leaves_with)
+}
+
+fn leaves_with(last: Node) -> bool {
+    matches!(
+        last.kind(),
+        "return_statement" | "raise_statement" | "continue_statement" | "break_statement"
+    )
+}
+
+fn last_statement(body: Node<'_>) -> Option<Node<'_>> {
     let mut c = body.walk();
-    let last = body
-        .named_children(&mut c)
-        .filter(|n| n.kind() != "comment");
-    last.last().is_some_and(|n| {
-        matches!(
-            n.kind(),
-            "return_statement"
-                | "raise_statement"
-                | "continue_statement"
-                | "break_statement"
-        )
-    })
+    let all = body.named_children(&mut c);
+    all.filter(|n| n.kind() != "comment").last()
 }
 
 /// `[]`, `{}` or `()`
