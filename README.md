@@ -2965,9 +2965,9 @@ know](#adding-a-framework-cgg-does-not-know).
   `send` in the tree when no import shows where the field's type is from (a
   Scala field typed only by what it is built with, a Swift or Dart field
   built by a call whose result type the tree does not state); Apex is not
-  attributed at all (it has no import mechanism). A program or library name built at run time is
-  `<dynamic>`, and dependency manifests are never read for attribution (Rust
-  `Cargo.toml` dependency tables feed crate scope only), so a
+  attributed at all (it has no import mechanism). A program or library name
+  built at run time is `<dynamic>`, and dependency manifests are never read for
+  attribution (Rust `Cargo.toml` dependency tables feed crate scope only), so a
   declared-but-unused dependency does not appear.
 - Syntax trees deeper than 4,000 levels are not walked. The per-language
   extractors are recursive descent, so a file that nests deeper (roughly
