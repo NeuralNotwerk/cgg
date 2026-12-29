@@ -951,3 +951,38 @@ struct K : B { using B::B; K(int, char) {} static K mk() { return {1, 2}; } };
         ]
     );
 }
+
+/// A value of the class itself is copied or moved, by no constructor of the
+/// tree when the class writes none; what may be such a value is `medium`.
+#[test]
+fn an_object_of_the_class_is_copied_not_converted() {
+    let files = [
+        (
+            "s.h",
+            "struct State;\nstruct Snap { Snap(State* s); int x; };\nstruct Id { Id(); Id(const Id& o); };\nstruct View { View(std::string_view n); int n; };\nstruct Der : View { Der(); };\n",
+        ),
+        (
+            "s.cpp",
+            "#include \"s.h\"\nSnap::Snap(State* s) {}\nId::Id() {}\nId::Id(const Id& o) {}\nView::View(std::string_view n) {}\n",
+        ),
+        (
+            "m.cpp",
+            "#include \"s.h\"\nstruct A { Snap a;\n  A(const Snap& s) : a(s) {}\n  A(State* t) : a(t) {}\n  A(Snap&& s, int) : a(std::move(s)) {}\n  A(float f) : a(f.get()) {}\n};\nstruct B { View v;\n  B(const std::string& t) : v(t) {}\n  B(const Der& d) : v(d) {}\n};\nstruct C { Id id;\n  C(const Id& i) : id(i) {}\n};\nSnap ret(State* s) { return {s}; }\nSnap ret2(Snap s) { return {s}; }\nvoid loc(Snap s) { Snap a(s); }\nvoid loc2(Snap s) { auto* p = new Snap(s); }\nvoid loc3(State* t) { Snap b(t); }\n",
+        ),
+    ];
+    let got = edges(&files);
+    let of = |line: u32| -> Vec<&str> {
+        let at = format!(":{line} -> ");
+        got.iter()
+            .filter_map(|e| e.split_once(&at).map(|(_, to)| to))
+            .collect()
+    };
+    for copied in [3, 5, 16, 17, 18] {
+        assert!(of(copied).is_empty(), "{copied}: {got:?}");
+    }
+    assert_eq!(of(4), ["Snap::Snap high"], "{got:?}");
+    assert_eq!(of(6), ["Snap::Snap medium candidates"], "{got:?}");
+    assert_eq!(of(9), ["View::View high"], "{got:?}");
+    assert_eq!(of(10), ["View::View medium candidates"], "{got:?}");
+    assert_eq!(of(19), ["Snap::Snap high"], "{got:?}");
+}

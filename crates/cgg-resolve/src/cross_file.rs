@@ -2361,6 +2361,9 @@ pub fn resolve(
     let mut rust_path_heads = RustPathVocab::default();
     let rust_made = RustMadeOf::build(facts);
     for f in facts {
+        rust_path_heads
+            .own_types
+            .extend(f.rust_types.iter().cloned());
         for (at, method, ty) in &f.rust_declared_receivers {
             rust_path_heads
                 .declared_receivers
@@ -4454,6 +4457,10 @@ pub fn resolve(
                         .and_then(|s| graph.callables.get(&s))
                         .map(|n| n.qualified_name.as_str());
                     let Some((targets, confidence)) = made.resolve(c, caller_qn) else {
+                        // Copied by a constructor the class does not write.
+                        if made.copied(c, bare) {
+                            constructed.insert((c.site_byte, bare));
+                        }
                         continue;
                     };
                     if targets.len() > fanout_cap {
@@ -17807,6 +17814,12 @@ fn try_resolve_ref(
                 }),
                 (None, false) => Some(owner_rh),
             };
+            // `use std::cell::Cell;` is not the `Cell<T>` of the tree that
+            // an `impl` is written for.
+            let std_type = std_type.filter(|ty| {
+                (imported_external_type.is_none() && !external)
+                    || !rust_path_heads.own_types.contains(*ty)
+            });
             if lang == "rust"
                 && let Some(owner_rh) = std_type
                 && !(STD_CORE_TYPES.contains(&owner_rh)
@@ -19302,6 +19315,8 @@ struct RustPathVocab {
     /// by file and first byte; and their names.
     trait_items: std::collections::HashSet<(FileId, u32)>,
     trait_methods: std::collections::HashSet<String>,
+    /// [`FileFacts::rust_types`] of every file.
+    own_types: std::collections::HashSet<String>,
 }
 
 impl RustPathVocab {

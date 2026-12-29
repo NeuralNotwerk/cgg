@@ -244,6 +244,7 @@ struct Pass<'a> {
     owner: &'a str,
     out: Vec<OutsideReceiver>,
     made: Vec<RustMade>,
+    types: Vec<String>,
 }
 
 pub(super) fn record(root: Node, source: &[u8], facts: &mut FileFacts) {
@@ -295,11 +296,13 @@ pub(super) fn record(root: Node, source: &[u8], facts: &mut FileFacts) {
         owner: "",
         out: Vec::new(),
         made: Vec::new(),
+        types: Vec::new(),
     };
     pass.declarations(root, "");
     pass.walk(root);
     facts.rust_outside_receivers = pass.out;
     facts.rust_made = pass.made;
+    facts.rust_types = pass.types;
 }
 
 fn named<'t>(n: Node<'t>) -> Vec<Node<'t>> {
@@ -337,6 +340,9 @@ impl<'a> Pass<'a> {
     /// The fields and return types the file writes down.
     fn declarations(&mut self, n: Node, owner: &'a str) {
         for c in named(n) {
+            if let "struct_item" | "enum_item" | "union_item" | "type_item" = c.kind() {
+                self.types.push(self.field_text(c, "name").to_string());
+            }
             match c.kind() {
                 "impl_item" | "trait_item" | "mod_item" => {
                     let owner = if c.kind() == "mod_item" {

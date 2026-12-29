@@ -1738,6 +1738,12 @@ pub fn link_file_in(
         .filter(|c| c.literal)
         .map(|c| c.site_byte)
         .collect();
+    let cpp_of_object: std::collections::HashMap<u32, &str> = facts
+        .constructions
+        .iter()
+        .filter(|c| c.arity == 1)
+        .filter_map(|c| Some((c.site_byte, c.argument.as_deref()?)))
+        .collect();
     // A PHP file declaring several namespaces: which function or class a
     // name means there takes the namespace and its `use`s, which
     // `libscope::PhpIndex` reads; a name match in the file does not.
@@ -2311,15 +2317,22 @@ pub fn link_file_in(
         // where a lambda with receiver or a closure delegate can supply
         // the receiver (Kotlin, Groovy) it is kept, but never `high`.
         let mut member_doubt = false;
+        let copies = |d: &DefRecord| {
+            d.variant == DefVariant::Constructor
+                && crate::cpp_construct::takes_a_reference_to(
+                    &d.signature_hint,
+                    &d.simple_name,
+                )
+        };
+        // C++ `new T(t)`: an object of the class is copied or moved.
+        if cpp_of_object
+            .get(&rref.site_byte)
+            .is_some_and(|ty| *ty == rref.name)
+        {
+            candidates.retain(|(_, d)| d.variant != DefVariant::Constructor || copies(d));
+        }
         // C++ `T(3)`, `new T(3)`: a constant is no object to copy or move.
         if cpp_of_constant.contains(&rref.site_byte) && candidates.len() > 1 {
-            let copies = |d: &DefRecord| {
-                d.variant == DefVariant::Constructor
-                    && crate::cpp_construct::takes_a_reference_to(
-                        &d.signature_hint,
-                        &d.simple_name,
-                    )
-            };
             if !candidates.iter().all(|(_, d)| copies(d)) {
                 candidates.retain(|(_, d)| !copies(d));
             }

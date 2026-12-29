@@ -2359,6 +2359,10 @@ pub struct FileFacts {
     /// In-memory only.
     #[serde(skip)]
     pub rust_made: Vec<RustMade>,
+    /// Rust: the structs, enums, unions and aliases the file declares.
+    /// In-memory only.
+    #[serde(skip)]
+    pub rust_types: Vec<String>,
     /// The symbols the file uses by a literal name: looked up in a library
     /// loaded at run time, or called through cgo. In-memory only.
     #[serde(skip)]
@@ -3128,6 +3132,12 @@ pub struct Construction {
     /// or `nullptr`: no copy.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub literal: bool,
+    /// The type its one argument is declared with, a parameter of the
+    /// function around it: without qualifiers of the type and template
+    /// arguments, `T*` for a pointer. Empty where it must be known for a
+    /// certain answer and is not (a member's initializer, `return {x};`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argument: Option<String>,
 }
 
 /// The names one TypeScript scope declares: the body of a `namespace` (or
@@ -4175,6 +4185,7 @@ impl FileFacts {
             rust_declared_receivers: Vec::new(),
             rust_outside_receivers: Vec::new(),
             rust_made: Vec::new(),
+            rust_types: Vec::new(),
             symbol_lookups: Vec::new(),
             foreign_decls: Vec::new(),
             c_linkage: None,

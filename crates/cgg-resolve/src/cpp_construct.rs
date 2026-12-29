@@ -131,7 +131,12 @@ impl Constructions<'_> {
     ) -> Option<(Vec<CallableId>, Confidence)> {
         let decls = self.class_of(&c.type_name, caller_qn)?;
         let path = &decls.first()?.0;
-        let inherited = self.inherited(c, path, caller_qn);
+        let name = path.rsplit("::").next().unwrap_or(path);
+        let inherited = if self.copied(c, name) {
+            None
+        } else {
+            self.inherited(c, path, caller_qn)
+        };
         let Some((mut own, confidence)) = self.declared(c, &decls) else {
             return inherited;
         };
@@ -218,8 +223,11 @@ impl Constructions<'_> {
             .collect();
         // A constant is no object of the class to copy or move.
         let copies_one = |sig: &str| c.literal && takes_a_reference_to(sig, name);
+        // An object of the class goes to its copy or move constructor, which
+        // is no callable where the class does not write it.
+        let copied = self.copied(c, name);
         let fits = |sig: &str| {
-            if copies_one(sig) {
+            if copies_one(sig) || copied && !takes_a_reference_to(sig, name) {
                 return Some(false);
             }
             crate::type_hints::accepts_arity(sig, c.arity)
@@ -235,7 +243,9 @@ impl Constructions<'_> {
         if taken.is_empty() {
             return None;
         }
+        let sig_of = |id: CallableId| ctors.iter().find(|c| c.0 == id).map(|c| c.1);
         let certain = taken.len() == 1
+            && sig_of(taken[0]).is_some_and(|sig| self.surely_takes(c, sig, name))
             && decls.iter().all(|d| d.1 == decls[0].1)
             && (self.classes.get(name).is_some_and(|c| c.len() == 1)
                 || !(self.doubtful)(decls[0].1))
@@ -254,6 +264,44 @@ impl Constructions<'_> {
                 Confidence::Medium
             },
         ))
+    }
+
+    /// Whether the one argument of `c` is declared as the class `name`.
+    pub(crate) fn copied(&self, c: &Construction, name: &str) -> bool {
+        let Some(ty) = c.argument.as_deref().filter(|_| c.arity == 1) else {
+            return false;
+        };
+        let ty = crate::cross_file::cpp_class_name(ty);
+        let aliases = self.scope.tables.aliases();
+        ty == name
+            || aliases
+                .get(ty)
+                .is_some_and(|to| to.len() == 1 && to[0] == name)
+    }
+
+    /// Whether the one argument of `c` cannot be an object of the class
+    /// `name` that is copied without a constructor of the tree: `sig` copies,
+    /// or the argument is of a type that no class of the tree is.
+    fn surely_takes(&self, c: &Construction, sig: &str, name: &str) -> bool {
+        let Some(ty) = c.argument.as_deref() else {
+            return true;
+        };
+        if c.arity != 1 || c.literal || takes_a_reference_to(sig, name) {
+            return true;
+        }
+        let bare = crate::cross_file::cpp_class_name(ty);
+        let aliases = self.scope.tables.aliases();
+        // `using Mode = enum_of_the_tree;`
+        let stands_for = match aliases.get(bare).map(Vec::as_slice) {
+            None => Some(bare),
+            Some([one]) if !aliases.contains_key(one) => Some(one.as_str()),
+            Some(_) => None,
+        };
+        let outside =
+            !ty.is_empty() && stands_for.is_some_and(|t| !self.classes.contains_key(t));
+        ty.ends_with('*')
+            || outside
+            || first_param_type(sig).is_some_and(|p| !bare.is_empty() && p == bare)
     }
 
     /// A constructor whose body did not merge with its declaration
@@ -360,6 +408,15 @@ pub(crate) fn takes_a_reference_to(sig: &str, name: &str) -> bool {
         let ty = ty.strip_suffix(" const").unwrap_or(ty);
         crate::cross_file::cpp_class_name(ty.trim()) == name
     })
+}
+
+/// The class the first parameter of `sig` is of, a reference to it included.
+fn first_param_type(sig: &str) -> Option<&str> {
+    let list = crate::type_hints::param_list(sig)?;
+    let first = list.split([',', '<', '&', '*']).next()?.trim();
+    let ty = first.strip_prefix("const ").unwrap_or(first).trim();
+    let ty = ty.split_whitespace().next()?;
+    Some(crate::cross_file::cpp_class_name(ty))
 }
 
 /// The most arguments the constructor `c` takes (`Some(None)` when any

@@ -563,3 +563,36 @@ fn e(m: &std::collections::HashMap<u8, u8>) { m.gc(); }
         ],
     );
 }
+
+/// `std::cell::Cell` is not the tree's own `Cell<T>`, whose trait impls stay
+/// its own.
+#[test]
+fn a_standard_type_is_not_the_trees_type_of_its_name() {
+    let files = [
+        ("Cargo.toml", APP),
+        (
+            "src/lib.rs",
+            r#"mod own;
+use std::cell::Cell;
+pub trait Peek { fn peek(&self); }
+struct S { c: Cell<u8>, o: own::Cell<u8>, p: std::cell::Cell<u8> }
+impl S {
+    fn a(&self) { self.c.peek(); }
+    fn b(&self) { self.o.peek(); }
+    fn c(&self) { self.p.peek(); }
+}
+"#,
+        ),
+        (
+            "src/own.rs",
+            r#"use crate::Peek;
+pub struct Cell<T> { v: T }
+impl<T> Peek for Cell<T> { fn peek(&self) {} }
+"#,
+        ),
+    ];
+    let got = edges(&files, &[]);
+    let from = |f: &str| got.iter().any(|e| e.starts_with(f) && e.contains("peek"));
+    assert!(!from("app::S::a") && !from("app::S::c"), "{got:?}");
+    assert!(from("app::S::b"), "{got:?}");
+}
