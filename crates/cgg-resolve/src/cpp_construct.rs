@@ -254,7 +254,7 @@ impl Constructions<'_> {
                 .any(|(id, sig)| *id == taken[0] && fits(sig) == Some(true));
         let taken = taken
             .into_iter()
-            .map(|c| self.body_of(c, &ctors).unwrap_or(c))
+            .map(|c| self.body_of(c, &ctors, name).unwrap_or(c))
             .collect();
         Some((
             taken,
@@ -330,13 +330,22 @@ impl Constructions<'_> {
     }
 
     /// The body of the constructor `c` declares, when one alone takes as
-    /// many parameters.
-    fn body_of(&self, c: CallableId, ctors: &[(CallableId, &str)]) -> Option<CallableId> {
+    /// many parameters, the copy and move constructors of `name` apart.
+    fn body_of(
+        &self,
+        c: CallableId,
+        ctors: &[(CallableId, &str)],
+        name: &str,
+    ) -> Option<CallableId> {
         let max = max_arity(c, ctors).filter(|_| self.is_prototype(c))?;
+        let copies = |sig: &str| max == Some(1) && takes_a_reference_to(sig, name);
+        let of_copy = ctors.iter().any(|(id, sig)| *id == c && copies(sig));
         let mut alike = ctors
             .iter()
-            .map(|(id, _)| *id)
-            .filter(|id| *id != c && max_arity(*id, ctors) == Some(max));
+            .filter(|(id, sig)| {
+                *id != c && copies(sig) == of_copy && max_arity(*id, ctors) == Some(max)
+            })
+            .map(|(id, _)| *id);
         let body = alike.next().filter(|b| !self.is_prototype(*b))?;
         alike.next().is_none().then_some(body)
     }

@@ -986,3 +986,45 @@ fn an_object_of_the_class_is_copied_not_converted() {
     assert_eq!(of(10), ["View::View medium candidates"], "{got:?}");
     assert_eq!(of(19), ["Snap::Snap high"], "{got:?}");
 }
+
+/// A construction reaches the body of its constructor, also where the body
+/// words its parameter differently and the class writes its copies out.
+#[test]
+fn a_constant_reaches_the_body_of_the_constructor() {
+    let dir = TempDir::new().unwrap();
+    let files = [
+        (
+            "n.h",
+            "struct Name {\n  Name(const Name& a) = default;\n  Name(Name&& a) = default;\n  explicit Name(std::string_view content);\n};\n",
+        ),
+        (
+            "n.cpp",
+            "#include \"n.h\"\nstatic void parse() {}\nName::Name(const std::string_view sw) { parse(); }\n",
+        ),
+        (
+            "m.cpp",
+            "#include \"n.h\"\nvoid f() { use(Name(\"a\")); }\n",
+        ),
+    ];
+    for (name, src) in files {
+        std::fs::write(dir.path().join(name), src).unwrap();
+    }
+    let out = cargo_bin_cmd!("cgg")
+        .args(["-t", "json", "--no-entry-nodes"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    let g: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let node = |id: &Value| &g["callables"][id.as_str().unwrap()];
+    let to: Vec<(&str, u64)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| node(&e["src"])["qualified_name"] == "f")
+        .map(|e| {
+            let line = node(&e["dst"])["start_line"].as_u64().unwrap();
+            (e["confidence"].as_str().unwrap(), line)
+        })
+        .collect();
+    assert_eq!(to, [("high", 3)]);
+}
