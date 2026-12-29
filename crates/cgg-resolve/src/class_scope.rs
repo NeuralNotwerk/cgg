@@ -444,7 +444,10 @@ impl FileNames {
         }
         self.namespaces
             .iter()
-            .filter(|ns| owner.starts_with(&format!("{ns}.")))
+            .filter(|ns| {
+                let rest = owner.strip_prefix(ns.as_str());
+                rest.is_some_and(|rest| rest.starts_with('.'))
+            })
             .max_by_key(|ns| ns.len())
             .cloned()
             .unwrap_or_default()

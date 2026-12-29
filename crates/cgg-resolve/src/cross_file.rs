@@ -8393,6 +8393,8 @@ fn cpp_virtual_dispatch(
         .chain(extra.iter())
         .map(|e| (e.src, e.dst, e.site_line, e.site_byte))
         .collect();
+    // Many calls to one method have the same overrides.
+    let mut below: HashMap<(&str, &str), Vec<CallableId>> = HashMap::new();
     for (src, dst, site_line, site_byte) in seed {
         let Some(node) = graph.callables.get(&dst) else {
             continue;
@@ -8417,9 +8419,10 @@ fn cpp_virtual_dispatch(
         ) {
             continue;
         }
-        for ov in
+        let overrides = below.entry((owner, &node.simple_name)).or_insert_with(|| {
             cpp_descendants(owner, &node.simple_name, &derived_by_base, by_owner_method)
-        {
+        });
+        for &ov in overrides.iter() {
             if ov == dst || ov == src {
                 continue;
             }
