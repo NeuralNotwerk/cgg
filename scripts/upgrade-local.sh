@@ -20,6 +20,9 @@
 #   3. The in-repo Python venv (scripts/build-python.sh, runs pytest) and
 #      the Node module (napi build, runs node --test).
 #
+# Last, it deletes the old compiled versions of cgg from the target
+# folders (scripts/clean-old-builds.py).
+#
 # Binaries are replaced by install + rename, so a process running the old
 # one keeps a valid file. Then every instance is asked for its version
 # and the script fails if any disagrees with Cargo.toml.
@@ -108,6 +111,9 @@ if [ "$BIN_ONLY" = 0 ]; then
         echo "  SKIP node module (no npx)"
     fi
 fi
+
+# What was compiled before this release is an old version now.
+python3 scripts/clean-old-builds.py || echo "  WARN old cgg builds were not all deleted"
 
 if [ "$fail" = 0 ]; then
     echo "[upgrade-local] every instance is at $VERSION"

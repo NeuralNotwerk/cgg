@@ -134,6 +134,11 @@ python3 scripts/externals-coverage.py --repos a,b
 # reports the new version. release.sh prints this as its last step.
 ./scripts/upgrade-local.sh
 
+# Delete compiled versions of cgg older than the checked-out commit from
+# target/ (and the main checkout's target/). Keeps target/ab-cache, reports
+# and compiled dependencies. release.sh and upgrade-local.sh run it.
+python3 scripts/clean-old-builds.py [--dry-run]
+
 # Install the project pre-commit hook (test + release build + README regen)
 ./scripts/install-hooks.sh
 

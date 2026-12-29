@@ -146,6 +146,9 @@ if have gh; then
 else
     fail "gh not available — cannot check open PRs and fork branches"
 fi
+# Old compiled versions of cgg are deleted from the target folders; their
+# cached results stay. Not a gate: failing to delete one blocks nothing.
+python3 scripts/clean-old-builds.py || warn "old cgg builds were not all deleted"
 # The release binary is built fresh: no sccache and no artifacts left
 # by an earlier build. Iteration builds keep every cache (`cargo build
 # --profile iter`, sccache); the binary that is measured and shipped
