@@ -852,6 +852,25 @@ impl<'a> Elements<'a> {
         (place, label): (u32, &str),
     ) -> Ty<'a> {
         let place = (place, label);
+        // `p.make(…)`, of an import `as p`.
+        if let Some(ElValue::Member(on, name)) = e.values.get(callee as usize)
+            && let Some(ElValue::Name(prefix, _)) = e.values.get(*on as usize)
+            && self.members.lib.dart_prefix(f.file, prefix)
+        {
+            let all = self.functions().get(name.as_str());
+            let files: Vec<FileId> = all.into_iter().flatten().map(|f| f.file).collect();
+            let lib = &self.members.lib;
+            let seen = lib.dart_declaring(f.file, Some(prefix), name, &files);
+            return match (seen, &out[callee as usize]) {
+                (Some(seen), _) => {
+                    let all = all.into_iter().flatten();
+                    let all = all.filter(|f| seen.contains(&f.file));
+                    self.takes(all, &[], None, place).unwrap_or(Ty::Unknown)
+                }
+                (None, Ty::Static(t)) => self.builds_with(t, None, place),
+                _ => Ty::Unknown,
+            };
+        }
         match e.values.get(callee as usize) {
             Some(ElValue::Applied(on, ..)) => self.argument(f, e, out, *on, place),
             Some(ElValue::Name(name, decl)) => {
@@ -1189,7 +1208,16 @@ impl<'a> Elements<'a> {
                     names.entry((name, *decl)).or_insert_with(read).clone()
                 }
                 ElValue::This(decl) => self.this(place(*decl), e, *decl),
-                ElValue::Member(on, name) => self.member(lang, &get(*on), name, 0),
+                ElValue::Member(on, name) => match e.values.get(*on as usize) {
+                    Some(ElValue::Name(prefix, _))
+                        if lang == "dart"
+                            && out[*on as usize] == Ty::Unknown
+                            && self.members.lib.dart_prefix(f.file, prefix) =>
+                    {
+                        self.imported(place(EL_NONE), prefix, name)
+                    }
+                    _ => self.member(lang, &get(*on), name, 0),
+                },
                 ElValue::Index(on, slice) => self.index(lang, &get(*on), *slice),
                 ElValue::Element(on, waits) => self.element(lang, &get(*on), *waits),
                 ElValue::Part(on, at) => {
@@ -1375,6 +1403,46 @@ impl<'a> Elements<'a> {
         }
     }
 
+    /// What the declarations of the top-level `name` that `at` sees agree on,
+    /// through its imports `as` the prefix when there is one.
+    fn global(&self, at: Place<'a>, prefix: Option<&str>, name: &str) -> Option<Ty<'a>> {
+        let all = self.lang(at.lang).globals.get(name)?;
+        let files: Vec<FileId> = all.iter().map(|(f, _)| *f).collect();
+        let lib = &self.members.lib;
+        let seen = match at.lang {
+            "dart" => lib.dart_declaring(at.file, prefix, name, &files)?,
+            _ => files,
+        };
+        let mut found: Option<Ty<'a>> = None;
+        for (file, ty) in all.iter().filter(|(f, _)| seen.contains(f)) {
+            let place = Place {
+                file: *file,
+                within: "",
+                ..at
+            };
+            let ty = self.read(place, ty, &vec![], 0);
+            match &found {
+                None => found = Some(ty),
+                Some(was) if *was == ty => {}
+                Some(_) => return Some(Ty::Unknown),
+            }
+        }
+        Some(found.unwrap_or(Ty::Unknown))
+    }
+
+    /// Dart's `prefix.name`, of an import `as prefix`.
+    fn imported(&self, at: Place<'a>, prefix: &str, name: &'a str) -> Ty<'a> {
+        if let Some(found) = self.global(at, Some(prefix), name) {
+            return found;
+        }
+        let types = &self.dart;
+        let class = types.types.contains(name) && !types.aliases.contains_key(name);
+        if class && self.members.lib.dart_prefix_provides(at.file, prefix, name) {
+            return Ty::Static(Box::new(Ty::Tree(name.to_string(), Vec::new())));
+        }
+        Ty::Unknown
+    }
+
     /// The value or type of the name `name`, which no scope of its function
     /// binds, at `at`.
     fn name(&self, e: &'a ElFacts, at: Place<'a>, decl: u32, name: &'a str) -> Ty<'a> {
@@ -1398,29 +1466,8 @@ impl<'a> Elements<'a> {
                 return found;
             }
         }
-        if let Some(all) = self.lang(lang).globals.get(name) {
-            let files: Vec<FileId> = all.iter().map(|(f, _)| *f).collect();
-            let seen = match lang {
-                "dart" => self.members.lib.dart_declaring(at.file, None, name, &files),
-                _ => Some(files),
-            };
-            if let Some(seen) = seen {
-                let mut found: Option<Ty<'a>> = None;
-                for (file, ty) in all.iter().filter(|(f, _)| seen.contains(f)) {
-                    let place = Place {
-                        file: *file,
-                        lang,
-                        within: "",
-                    };
-                    let ty = self.read(place, ty, &vec![], 0);
-                    match &found {
-                        None => found = Some(ty),
-                        Some(was) if *was == ty => {}
-                        Some(_) => return Ty::Unknown,
-                    }
-                }
-                return found.unwrap_or(Ty::Unknown);
-            }
+        if let Some(found) = self.global(at, None, name) {
+            return found;
         }
         if let Some(this) = &this
             && let Some(found) = self.find(lang, this, name, 0)

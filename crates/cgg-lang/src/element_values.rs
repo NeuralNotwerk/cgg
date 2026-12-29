@@ -149,10 +149,9 @@ impl<'a> Walker<'a> {
             }
         }
         let mut at = vec![EL_NONE; used.len()];
-        let mut n = 0;
-        for (i, _) in used.iter().enumerate().filter(|(_, u)| **u) {
-            at[i] = n;
-            n += 1;
+        let kept = at.iter_mut().zip(&used).filter(|(_, used)| **used);
+        for (n, (to, _)) in (0..).zip(kept) {
+            *to = n;
         }
         let moved = |v: &mut u32| {
             if *v != EL_NONE {

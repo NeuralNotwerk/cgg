@@ -560,9 +560,9 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | PHP | require_once/include | params (closures included), `$x = new Foo()` locals, `catch` variables | — | `.php` `.phtml` |
 | Objective-C | #import, `@import` | typed locals, params, instance variables, properties, `[Foo shared]`, `[[Foo alloc] init]`; `id<P>` | Messages bind by receiver class and whole selector, inherited and category methods and Swift's `@objc` methods included; a protocol in a header has a callable per requirement; members of a C++ class in an `.mm` file are callables of language `cpp`; superclass, protocol and category fan-out with `--dynamic-dispatch` (`@interface` relations read from `.h` headers too) | `.m` `.mm`, Objective-C `.h` |
 | R | library(), source(), `tar_source()`, the files beside a `DESCRIPTION` as one namespace, `pkg::f` | `x <- C$new()`, `self$x <- C$new()` | Functions by every form of assignment; `x %>% f`, `%op%`, `f(x) <- v` and `do.call(f, …)` are calls; R6, reference class, `ggproto`, S4 and S7 methods (`C.m`, `area,Circle`), `UseMethod` to its methods (medium); only the R chunks of `.Rmd`/`.qmd` are read | `.r` `.R` `.Rmd` `.rmd` `.qmd` |
-| Swift | import Module; the module's other files need none | params, fields, globals and locals, by annotation or value (`T(…)`, `make()`, `T.shared`) | init → Constructor; a type and its extensions in other files are one type; calls to and from Objective-C classes of the tree by selector | `.swift` |
+| Swift | import Module; the module's other files need none | params, fields, globals and locals, by annotation or value (`T(…)`, `make()`, `T.shared`); elements of a typed array, dictionary or set | init → Constructor; a type and its extensions in other files are one type; calls to and from Objective-C classes of the tree by selector | `.swift` |
 | Lua | require('mod'), pcall(require, 'mod') | locals, globals, table fields and `self`, by the table or function they hold (`require`, `setmetatable`, `T.new()`) | Colon method syntax; functions under string keys and in returned tables | `.lua` |
-| Dart | import 'file.dart', `as`, `show`/`hide`, exports | params, fields and locals, by annotation or value (`T()`, `make()`, `T.open()`, `await`), `is` checks | cascades are calls; `@pragma('vm:entry-point')` is a dead-code root | `.dart` |
+| Dart | import 'file.dart', `as`, `show`/`hide`, `if (…)`, exports | params, fields and locals, by annotation or value (`T()`, `make()`, `T.open()`, `await`), `is` checks; elements of a typed list, map or set | cascades are calls; `@pragma('vm:entry-point')` is a dead-code root | `.dart` |
 | Scala | import pkg.Class, wildcards | params, fields and locals, by annotation or value (`new T`, `T(…)`, `make()`), pattern variables (`(a, b)`, `Some(x)`, `h :: t`, case classes), `type` aliases | Object declarations; a class body calls from its constructor, an object body from `<clinit>` | `.scala` `.sc` |
 | HCL | module directory, local `source` paths | — | Labelled blocks and `locals` entries as definitions (one nested in a Terraform block, such as `dynamic` or `provisioner`, belongs to the block around it); references to variables, locals, resources, data sources, modules, outputs and providers as edges | `.tf` `.tofu` `.hcl` `.tfvars` |
 | Zig | @import("std") | params, locals, fields and captures, by annotation or value (`T{}`, `.init()`, `make()`, `gpa.create(T)`); `@This()`; values of a generic's instance (`List(u8){}`) | `export fn`, `build` in `build.zig` and the hooks `std` calls (`format`, `jsonParse`) are dead-code roots | `.zig` |
@@ -2963,10 +2963,9 @@ know](#adding-a-framework-cgg-does-not-know).
   (`requests.get(…).raw.read()`); a call that the graph binds in-tree by a
   guess is not listed as leaving it, such as `this.field.send()` with one
   `send` in the tree when no import shows where the field's type is from (a
-  Swift type beside several imports, a Scala or Swift field typed only by
-  what it is built with, a Dart field built by a call whose result type the
-  tree does not state); Apex is not attributed at all (it
-  has no import mechanism). A program or library name built at run time is
+  Scala field typed only by what it is built with, a Swift or Dart field
+  built by a call whose result type the tree does not state); Apex is not
+  attributed at all (it has no import mechanism). A program or library name built at run time is
   `<dynamic>`, and dependency manifests are never read for attribution (Rust
   `Cargo.toml` dependency tables feed crate scope only), so a
   declared-but-unused dependency does not appear.

@@ -228,6 +228,10 @@ fn a_dart_dot_shorthand_has_the_type_expected_there() {
              void listed() { final List<C> xs = [.parse()]; }\n\
              void unknown(dynamic d) { d.go(.parse()); }\n",
         ),
+        (
+            "b.dart",
+            "import 'lib.dart' as l;\nvoid prefixed() { l.paint(.parse()); }\n",
+        ),
         ("other.dart", "class Z { static Z parse() => Z(); }\n"),
     ]);
     c.check("place", &["C.parse high", "paint high"]);
@@ -238,6 +242,7 @@ fn a_dart_dot_shorthand_has_the_type_expected_there() {
     c.check("same", &["C.parse high"]);
     c.check("listed", &["C.parse high"]);
     c.check("unknown", &[]);
+    c.check("prefixed", &["C.parse high", "paint high"]);
 }
 
 #[test]
@@ -306,4 +311,18 @@ fn a_dart_field_of_an_outside_type_binds_only_an_override() {
     c.check("H.a", &[]);
     c.check("H.b", &["Imp.die medium"]);
     c.check("I.c", &[]);
+}
+
+#[test]
+fn a_swift_protocol_without_members_passes_its_bases_on() {
+    let c = Calls::of(&[(
+        "a.swift",
+        "protocol Re { func retry() }\nprotocol Ic: Re {}\n\
+         class Direct: Re { func retry() {} }\n\
+         class Through: Ic { func retry() {} }\n\
+         class Other { func retry() {} }\n\
+         func go(rs: [Re]) { rs[0].retry() }\n",
+    )]);
+    c.check("go", &["Re.retry high"]);
+    assert_eq!(c.dead(), ["Other.retry", "go"]);
 }
