@@ -14,7 +14,7 @@
 use std::collections::HashSet;
 
 use cgg_core::{FileFacts, KeyedObject};
-use tree_sitter::Node;
+use tree_sitter::{Node, TreeCursor};
 
 /// What a dict written where it is read is called ([`KeyedObject::container`]).
 pub(crate) fn inline_dict(dict: Node) -> String {
@@ -91,7 +91,7 @@ pub(crate) fn record(
         out: &mut out,
         named: named_functions(facts),
     };
-    w.walk(root, &mut vec![top]);
+    w.walk(&mut root.walk(), &mut vec![top]);
     // A dict no value of which is known types nothing.
     let known: std::collections::BTreeSet<(String, u32)> = out
         .iter()
@@ -155,20 +155,19 @@ struct Writer<'a, 'o> {
 impl Writer<'_, '_> {
     /// In source order: a write into a dict is attributed to the scope
     /// that already holds it.
-    fn walk(&mut self, node: Node, scopes: &mut Vec<Scope>) {
-        let opens = matches!(
-            node.kind(),
-            "function_definition" | "class_definition" | "lambda"
-        );
+    fn walk(&mut self, cursor: &mut TreeCursor, scopes: &mut Vec<Scope>) {
+        let node = cursor.node();
+        let kind = node.kind();
+        let opens = matches!(kind, "function_definition" | "class_definition" | "lambda");
         if opens {
             scopes.push(Scope {
-                class: node.kind() == "class_definition",
+                class: kind == "class_definition",
                 module: false,
                 start: node.start_byte() as u32,
                 end: node.end_byte() as u32,
             });
         }
-        match node.kind() {
+        match kind {
             "assignment" => self.assignment(node, scopes),
             "augmented_assignment" => {
                 if let Some(c) = node.child_by_field_name("left") {
@@ -188,12 +187,18 @@ impl Writer<'_, '_> {
             }
             _ => {}
         }
-        let mut c = node.walk();
-        for k in node.named_children(&mut c) {
-            // Leaves hold nothing to record.
-            if k.named_child_count() > 0 {
-                self.walk(k, scopes);
+        if cursor.goto_first_child() {
+            loop {
+                let k = cursor.node();
+                // Leaves hold nothing to record.
+                if k.is_named() && k.named_child_count() > 0 {
+                    self.walk(cursor, scopes);
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
             }
+            cursor.goto_parent();
         }
         if opens {
             scopes.pop();

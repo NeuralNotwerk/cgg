@@ -3843,6 +3843,9 @@ fn add_dispatch_fanout(graph: &mut Graph, all_facts: &[FileFacts], dead_mode: bo
     for e in cgg_resolve::go_iface::go_interface_fanout(graph, all_facts) {
         graph.add_edge(e);
     }
+    for e in cgg_resolve::py_values::protocol_fanout(graph, all_facts) {
+        graph.add_edge(e);
+    }
     for e in cgg_resolve::dispatch::kotlin_expect_actual(graph) {
         graph.add_edge(e);
     }

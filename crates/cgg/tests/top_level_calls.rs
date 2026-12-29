@@ -340,7 +340,7 @@ fn typescript_imported_instance_is_a_typed_lookup() {
 }
 
 #[test]
-fn python_imported_instance_is_a_typed_lookup_at_medium() {
+fn python_imported_instance_is_a_typed_lookup() {
     let dir = TempDir::new().unwrap();
     write(
         dir.path(),
@@ -356,17 +356,28 @@ fn python_imported_instance_is_a_typed_lookup_at_medium() {
          def other():\n    db.store.get(\"y\")\n",
     );
     let es = edges(dir.path());
-    // A Python module global may be written again from outside: typed,
-    // but `medium`.
     assert!(
-        es.contains(&("app.handler".into(), "db.Store.get".into(), "medium".into())),
+        es.contains(&("app.handler".into(), "db.Store.get".into(), "high".into())),
         "{es:?}"
     );
     assert!(
-        es.contains(&("app.other".into(), "db.Store.get".into(), "medium".into())),
+        es.contains(&("app.other".into(), "db.Store.get".into(), "high".into())),
         "{es:?}"
     );
     assert!(!es.iter().any(|(_, d, _)| d == "db.Cache.get"), "{es:?}");
+    // A test that writes the module's name again makes it a guess.
+    write(
+        dir.path(),
+        "tests/test_db.py",
+        "import db\n\nclass Fake:\n    def get(self, k):\n        return k\n\n\
+         def test_it():\n    db.store = Fake()\n",
+    );
+    let es = edges(dir.path());
+    for caller in ["app.handler", "app.other"] {
+        let conf = |c: &str| (caller.into(), "db.Store.get".into(), c.into());
+        assert!(es.contains(&conf("medium")), "{es:?}");
+        assert!(!es.contains(&conf("high")), "{es:?}");
+    }
 }
 
 #[test]

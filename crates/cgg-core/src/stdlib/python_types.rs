@@ -100,6 +100,9 @@ pub const PY_ATTRIBUTE_WRAPPERS: &[&str] = &["sqlalchemy.orm.Mapped"];
 /// Bases that lend a class no method a program calls by name.
 pub const PY_INERT_BASES: &[&str] = &["ABC", "Enum", "Generic", "object"];
 
+/// Bases that make the fields of a class objects of it.
+pub const PY_ENUMS: &[&str] = &["Enum", "Flag", "IntEnum", "IntFlag", "StrEnum"];
+
 /// What the methods of the built-in types give: `(types, method, what)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PyGives {
@@ -187,6 +190,7 @@ pub const PY_PLAIN_DECORATORS: &[&str] = &[
     "classmethod",
     "final",
     "lru_cache",
+    "overload",
     "override",
     "property",
     "staticmethod",
