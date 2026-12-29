@@ -104,6 +104,17 @@ fn declared<'a>(decl: Node, source: &'a [u8], out: &mut dyn FnMut(&'a str)) {
     }
 }
 
+/// Orders `spans` and leaves out those within another.
+fn apart(spans: &mut Vec<Span>) {
+    spans.sort_unstable_by_key(|(from, to)| (*from, std::cmp::Reverse(*to)));
+    let mut end = 0;
+    spans.retain(|(_, to)| {
+        let more = *to > end;
+        end = end.max(*to);
+        more
+    });
+}
+
 impl<'a> Scope<'a> {
     /// The names `n` binds, in the innermost function around it.
     fn bind(&mut self, n: Node, source: &'a [u8]) {
@@ -375,12 +386,13 @@ impl<'a> Scope<'a> {
                 .collect()
         };
         // Bound in other functions alone, and written nowhere.
+        self.inner
+            .retain(|n, _| !self.outer.contains(n) && !self.assigned.contains(n));
+        self.inner.values_mut().for_each(apart);
+        apart(&mut self.inner_classes);
         let elsewhere = |r: &&cgg_core::RefRecord| {
-            let name = r.name.as_str();
-            let holds = |(from, to): &Span| *from <= r.site_byte && r.site_byte < *to;
-            !self.outer.contains(name)
-                && !self.assigned.contains(name)
-                && self.inner.get(name).is_some_and(|of| !of.iter().any(holds))
+            let of = self.inner.get(r.name.as_str());
+            of.is_some_and(|of| !cgg_core::JsFacts::holds(of, r.site_byte))
         };
         let mut unbound_sites: Vec<u32> = match known {
             true => bare().filter(elsewhere).map(|r| r.site_byte).collect(),

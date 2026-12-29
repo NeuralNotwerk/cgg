@@ -3620,7 +3620,8 @@ pub struct JsFacts {
     /// The sites of the bare calls of names it binds in other functions than
     /// those around the call, in order. Empty where [`Self::unbound`] is.
     pub unbound_sites: Vec<u32>,
-    /// The classes it declares in a function, by first and last byte.
+    /// The classes it declares in a function, by first and last byte, in order
+    /// and without those within another.
     pub inner_classes: Vec<(u32, u32)>,
     /// The file is no module: what it declares at top level is global.
     pub script: bool,
@@ -3635,6 +3636,15 @@ pub struct JsFacts {
     /// Calls of a name the file gives more than one value: the site, its line and
     /// the values that are names.
     pub values: Vec<(u32, u32, Vec<String>)>,
+}
+
+impl JsFacts {
+    /// Whether one of `spans`, in order and apart from each other, holds
+    /// `at`.
+    pub fn holds(spans: &[(u32, u32)], at: u32) -> bool {
+        let next = spans.partition_point(|(from, _)| *from <= at);
+        next > 0 && at < spans[next - 1].1
+    }
 }
 
 /// `this.check = check` in a constructor taking `check`, or a TypeScript

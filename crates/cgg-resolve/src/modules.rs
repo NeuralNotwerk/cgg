@@ -805,9 +805,7 @@ impl<'a> ModuleIndex<'a> {
         let of = self.facts.get(&target.file).and_then(|t| t.js.as_deref());
         let at = target.start_byte;
         if target.kind == cgg_core::CallableKind::Constructor
-            && of.is_some_and(|js| {
-                js.inner_classes.iter().any(|(s, e)| *s <= at && at < *e)
-            })
+            && of.is_some_and(|js| cgg_core::JsFacts::holds(&js.inner_classes, at))
             && !f.imports.iter().any(|i| import_binds(&i.alias, name))
         {
             return false;
