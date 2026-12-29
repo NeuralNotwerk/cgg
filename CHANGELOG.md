@@ -205,7 +205,26 @@ Files with thousands of classes no longer take quadratic time or memory.
 
 ### Performance
 
-PERFORMANCE_TBD
+500 corpus repositories, 0.23.3 against 0.23.4, take 868.6 s and 898.3 s
+(+3.4%). The 0.23.3 times were taken in an earlier run, so part of that is the
+machine's load. Twenty repositories, most of them the ones whose wall time grew
+most, were timed again with both builds side by side: they take 1.7% more CPU
+time together, from -15.5% to +12.8% each. The largest increases are in Dart and
+in C#, Groovy and Scala trees; TypeScript trees often take less.
+
+| Over 500 repositories | 0.23.3 | 0.23.4 |
+| --- | --- | --- |
+| Callables | 6,003,760 | 6,008,778 |
+| Edges | 15,236,041 | 14,894,731 |
+| Unresolved call sites | 5,544,347 | 5,590,446 |
+| Dead-code findings | 1,260,837 | 1,257,985 |
+
+207 repositories change: 83 have more edges and 99 fewer. JavaScript loses
+360,127 `medium` edges, nearly all of them guesses between the functions of
+bundled or minified scripts; one tree holds 275,244 of the edges lost. That is
+also why more call sites are unresolved. The other languages gain about 46,000
+`high` edges, most of them in Dart (Flutter +17,257 edges) and C++, and lose
+about 34,000 `medium` ones. Windows was not compared for this release.
 
 ### Compatibility
 

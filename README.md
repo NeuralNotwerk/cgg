@@ -552,7 +552,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Kotlin | import, as alias | params, `val x: T`, `Foo()`, call results, property chains, lambda receivers | Class-as-constructor, including a superclass written with arguments (`class Mid : Base()`); a property of a function type hides same-named functions | `.kt` `.kts` |
 | Lean 4 | import, open, export | written types of parameters, fields and results | def/theorem/abbrev/instance, structures with their fields, inductives with their constructors, `where`/`let rec` functions, `macro`/`elab`/`notation` words, tactic lemma refs; typeclass edges need the kernel | `.lean` |
 | C | `#include` transitive (depth 8) | — | Macros as callables; embedded SQL (`EXEC SQL CALL p` → the SQL procedure, `PREPARE` → `dynamic-sql`) | `.c` `.h` `.sqc` `.pgc` |
-| C++ | `#include` transitive | params, locals, field chains, results of functions called by name and of methods called on `this` (not on another object), lambda captures, `new T()`, object-like macro receivers | Templates, operators; `T x;`, `T x(1);`, `T x{1};`, `T x = 1;` and `T x[2];` call the constructor; namespaces the tree's own macros open; prototypes unify with out-of-line bodies; virtual and member-pointer-table fan-out with `--dynamic-dispatch`; a `.h` is parsed as C++ when it has C++-only syntax (`namespace`, `template<`, `::`, a struct with a member function, a reference parameter, a C++ standard header, `__global__`…) or a same-stem C++, CUDA or HIP file sits beside it, otherwise as Objective-C when it has an `@interface` or `@protocol` outside an `__OBJC__` guard, otherwise as C; CUDA/HIP `__global__` kernels are entries and their launches (`k<<<…>>>`, `hipLaunchKernelGGL`, `cudaLaunchKernel`, loads by name) link host to kernel; SYCL kernel lambdas and functors handed to `parallel_for`/`single_task` are entries | `.cc` `.cpp` `.cxx` `.C` `.hpp` `.hh` `.hxx` `.sqC` `.sqx` `.cu` `.cuh` `.hip`, C++ `.h` |
+| C++ | `#include` transitive | params, locals, field chains, results of functions called by name and of methods called on `this` or on another object (`x.mk()->f()`), lambda captures, `new T()`, object-like macro receivers | Templates, operators; `T x;`, `T x(1);`, `T x{1};`, `T x = 1;` and `T x[2];` call the constructor; namespaces the tree's own macros open; prototypes unify with out-of-line bodies; virtual and member-pointer-table fan-out with `--dynamic-dispatch`; a `.h` is parsed as C++ when it has C++-only syntax (`namespace`, `template<`, `::`, a struct with a member function, a reference parameter, a C++ standard header, `__global__`…) or a same-stem C++, CUDA or HIP file sits beside it, otherwise as Objective-C when it has an `@interface` or `@protocol` outside an `__OBJC__` guard, otherwise as C; CUDA/HIP `__global__` kernels are entries and their launches (`k<<<…>>>`, `hipLaunchKernelGGL`, `cudaLaunchKernel`, loads by name) link host to kernel; SYCL kernel lambdas and functors handed to `parallel_for`/`single_task` are entries | `.cc` `.cpp` `.cxx` `.C` `.hpp` `.hh` `.hxx` `.sqC` `.sqx` `.cu` `.cuh` `.hip`, C++ `.h` |
 | GLSL | `#include` (`GL_GOOGLE_include_directive`) | — | OpenGL/Vulkan shaders, read by the C walker over the GLSL grammar; each shader's `main` is an entry, reached from host code in any language that names the shader file (`"particle.comp.spv"`, `'shaders/x.frag'`) | `.glsl` `.comp` `.vert` `.frag` `.geom` `.tesc` `.tese` `.rgen` `.rint` `.rahit` `.rchit` `.rmiss` `.rcall` |
 | C# | using, using static, alias | params, `Type var`, `new Foo()` | Accessors; a program's top-level statements read as `Program.<Main>`; Razor views read as a class `Razor_<stem>` whose `Execute()` holds the view's code, `View()` in an MVC controller linked to the view it renders (`dispatch`, low) | `.cs` `.csx`, Razor `.cshtml` |
 | Bash | `source ./file.sh`, `source "$DIR/file.sh"`, a loop over `lib/*.sh`, bats `load helper` | — | Builtin filter (a function the file defines under a builtin's name takes the file's own calls); calls inside `$(…)`; a command handed to a same-file function that runs it (`retry 3 work`, `eval "work x"`); a function defined twice binds the last definition, or each arm at `medium` when a condition decides; bats `@test` blocks are test-case callables | `.sh` `.bash` `.bats`, `PKGBUILD` |
@@ -594,7 +594,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(18430 callables, 64121 edges, 16340 cross-file, 4166ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(18430 callables, 64121 edges, 16340 cross-file, 3931ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -1754,8 +1754,9 @@ with in-degree zero is not an incomplete graph but a false claim. See
   Edges tagged `ext` / `std`.
 - `--dynamic-dispatch` — for interface/trait dispatch, add fan-out edges
   from each method *declaration* to every concrete *implementation*
-  (one low-confidence edge per impl), and from a base-class member to its
-  same-named overrides. The exact call-site → declaration edge is always
+  (one low-confidence edge per impl; a Python `Protocol` that more than 64
+  classes fit gets none), and from a base-class member to its same-named
+  overrides. The exact call-site → declaration edge is always
   emitted; this adds the over-approximated dispatch. Edges tagged `dyn`.
   `--dead-code` turns it on, as it does `--reference-edges`.
 - `--reference-edges` — when a function is passed *by name* as a value
@@ -3076,11 +3077,10 @@ Known gaps that would meaningfully improve resolution quality or audit
 fidelity. Each is scoped enough to implement on its own; none are in
 flight.
 
-- **Dead-code precision for trait-shaped code.** Trait *declaration*
-  methods have in-degree zero because calls resolve to the impl, and an
-  impl reached only through its trait is invisible when the declaration
-  itself is unreached. Together these are the largest remaining
-  false-positive class in `--dead-code` on Rust.
+- **Dead-code precision for trait-shaped code.** A Rust trait's method
+  is no finding when a live call reaches one of its implementations, but an
+  impl reached only through its trait is still invisible when the
+  declaration itself is unreached.
 - **Dynamic-dispatch fan-out across remaining languages.** The declaration →
   implementation fan-out (`--dynamic-dispatch`) is wired for Rust traits,
   C++ virtual methods and member-pointer tables, class inheritance in
