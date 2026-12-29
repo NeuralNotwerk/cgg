@@ -750,6 +750,12 @@ struct Eval<'w, 'a> {
     params: HashMap<Class, Arc<[Arc<str>]>>,
     had: HashMap<(Class, &'w str), bool>,
     hops: Cell<u8>,
+    /// Whether [`MAX_HOPS`] cut short what is being read.
+    cut: bool,
+    /// The names and values it did cut short, with the hops made by then.
+    /// They are read again where fewer have been made.
+    cut_names: HashMap<(u32, String), u8>,
+    cut_values: HashMap<(u32, u32), u8>,
     /// The next member is read off `self`.
     on_self: bool,
 }
@@ -769,6 +775,9 @@ impl<'w, 'a> Eval<'w, 'a> {
             params: HashMap::new(),
             had: HashMap::new(),
             hops: Cell::new(0),
+            cut: false,
+            cut_names: HashMap::new(),
+            cut_values: HashMap::new(),
             on_self: false,
         }
     }
@@ -794,7 +803,8 @@ impl<'w, 'a> Eval<'w, 'a> {
         }
         // The calls of one name that start together (`b.add(1).add(2)`)
         // are recorded outermost first, as the sites are.
-        let mut refs: HashMap<(u32, &str), Vec<usize>> = HashMap::new();
+        // In order: what is read first can decide what the rest finds.
+        let mut refs: BTreeMap<(u32, &str), Vec<usize>> = BTreeMap::new();
         for (i, r) in f.references.iter().enumerate() {
             let key = (r.site_byte, r.name.as_str());
             if !r.value_ref
@@ -1396,17 +1406,29 @@ impl<'w, 'a> Eval<'w, 'a> {
     /// What `name` is in the module `m`; `None` where nothing binds it.
     fn lookup(&mut self, m: u32, name: &str) -> Option<Val> {
         let key = (m, name.to_string());
+        let hops = self.hops.get();
         if let Some(v) = self.names.get(&key) {
-            return v.clone();
+            let cut = self.cut_names.get(&key);
+            if cut.is_none_or(|at| hops >= *at) {
+                self.cut |= cut.is_some();
+                return v.clone();
+            }
         }
-        if self.hops.get() >= MAX_HOPS {
+        if hops >= MAX_HOPS {
+            self.cut = true;
             return Some(UNKNOWN);
         }
+        self.cut_names.remove(&key);
+        let cut = std::mem::take(&mut self.cut);
         // Not through itself.
         self.names.insert(key.clone(), Some(UNKNOWN));
-        self.hops.set(self.hops.get() + 1);
+        self.hops.set(hops + 1);
         let v = self.look_up(m, name);
-        self.hops.set(self.hops.get() - 1);
+        self.hops.set(hops);
+        if self.cut {
+            self.cut_names.insert(key.clone(), hops);
+        }
+        self.cut |= cut;
         self.names.insert(key, v.clone());
         v
     }
@@ -1939,12 +1961,16 @@ impl<'w, 'a> Eval<'w, 'a> {
                                     continue;
                                 }
                                 let had = self.memo.insert((m, read), first.clone());
+                                let was_cut = self.cut_values.remove(&(m, read));
                                 let value = module.values.map(|p| &p.values[v as usize]);
                                 all.push(value.map_or(UNKNOWN, |v| self.evaluate(m, v)));
                                 match had {
                                     Some(had) => self.memo.insert((m, read), had),
                                     None => self.memo.remove(&(m, read)),
                                 };
+                                if let Some(at) = was_cut {
+                                    self.cut_values.insert((m, read), at);
+                                }
                                 self.making.remove(&(m, v));
                             }
                         }
@@ -2072,8 +2098,13 @@ impl<'w, 'a> Eval<'w, 'a> {
         if v == PY_NONE {
             return UNKNOWN;
         }
+        let hops = self.hops.get();
         if let Some(t) = self.memo.get(&(m, v)) {
-            return t.clone();
+            let cut = self.cut_values.get(&(m, v));
+            if cut.is_none_or(|at| hops >= *at) {
+                self.cut |= cut.is_some();
+                return t.clone();
+            }
         }
         let world = self.world;
         let Some(value) = world.modules[m as usize]
@@ -2084,8 +2115,14 @@ impl<'w, 'a> Eval<'w, 'a> {
         };
         // Not through itself, by way of another module's.
         self.memo.insert((m, v), UNKNOWN);
+        self.cut_values.remove(&(m, v));
+        let cut = std::mem::take(&mut self.cut);
         let mut out = self.evaluate(m, value);
         out.ty = bounded(out.ty);
+        if self.cut {
+            self.cut_values.insert((m, v), hops);
+        }
+        self.cut |= cut;
         self.memo.insert((m, v), out.clone());
         out
     }

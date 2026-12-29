@@ -13,7 +13,7 @@ says what changed under *Compatibility*.
 **`--since` shows the functions the diff deleted**, marked `deleted`, with the
 calls to and from them marked `removed`. On by default; `--no-deleted` turns it
 off. **Graphs made with `--since` change** (see Compatibility); without it the
-default graph is the same as in 0.23.4.
+default graph is the same as in 0.23.4, but for the Python fix below.
 
 ### Added
 
@@ -54,6 +54,13 @@ default graph is the same as in 0.23.4.
   `mimalloc` allocator, has been in them since their first releases. They now use
   the system allocator, and the CLI is unchanged. Until you upgrade, load the
   module on a thread that stays, such as the main one.
+- **Python: the same tree gives the same graph every run.** A value handed on
+  through several modules (`from m2 import v2`, `v1 = v2`, …) could be typed in
+  one run and not in the next, so a call on it was one `high` edge or several
+  `medium` guesses, by chance. A long way to the value now also no longer hides
+  its type from a shorter one. Of the 211 repositories with Python in the test
+  corpus one shows it, Spark: its list of unresolved calls varied by up to 13
+  of 361,000.
 - **`--since` with a diff that changed no callable gives an empty graph**, not the
   whole one. `--dead-code --since` likewise reports no findings then.
 - **`-n N` no longer spreads through entry and external nodes.** They are shown
@@ -86,7 +93,20 @@ default graph is the same as in 0.23.4.
 
 ### Performance
 
-Without `--since` nothing new runs (CORPUS-TODO).
+Without `--since` nothing new runs. The corpus was timed once with this version
+and compared with the timings 0.23.4 left in the cache at its own release:
+
+| | 0.23.4 (cached) | 0.24.0 | change |
+| --- | --- | --- | --- |
+| 500 repositories | 898.3 s | 1,112.6 s | +23.9%, median +21.3% |
+
+The host was busy with other work for the whole run (load average 45 to 117), so
+this does not show how much of the change, if any, is `cgg`. The largest jump,
+`app-dataverse-jsf` (3.6 s to 19.7 s), took 6.0 s when it was run again. Nodes,
+edges, entries and dead-code findings are the same in all 500. That run came
+before the Python fix above and the changes to the libraries; the 211
+repositories with Python in them were run again after both, with the same counts
+of nodes and edges. Windows was not compared for this release.
 
 The Python, Node and C libraries are slower without `mimalloc`, and use less
 memory. The Python module on Flask, Scrapy, OkHttp and ntex (best of five or six

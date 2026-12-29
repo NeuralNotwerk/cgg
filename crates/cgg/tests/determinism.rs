@@ -362,6 +362,39 @@ fn type_hint_collisions_resolve_the_same_way_every_run() {
     }
 }
 
+/// A value handed on through five modules is read from two of them. What the
+/// limit on hops cuts short on the long way must not be remembered for the
+/// short one, whichever is read first.
+#[test]
+fn a_python_value_is_the_same_type_every_run() {
+    let tmp = TempDir::new().unwrap();
+    let write =
+        |name: &str, text: String| fs::write(tmp.path().join(name), text).unwrap();
+    for i in 1..6 {
+        let n = i + 1;
+        write(
+            &format!("m{i}.py"),
+            format!("from m{n} import v{n}\n\nv{i} = v{n}\n"),
+        );
+    }
+    let class = |name: &str| format!("class {name}:\n    def go(self):\n        pass\n");
+    write("m6.py", format!("{}\n\nv6 = Thing()\n", class("Thing")));
+    write("other.py", class("Other"));
+    write(
+        "use.py",
+        "from m3 import v3\nfrom m5 import v5\n\n\n\
+         def far():\n    v3.go()\n\n\ndef near():\n    v5.go()\n"
+            .to_string(),
+    );
+    let first = run_with_jobs(tmp.path(), "1");
+    // The call in `near`, on line 10.
+    let near = |e: &String| e.contains(" 10 ") && e.ends_with("\"high\"");
+    assert_eq!(first.iter().filter(|e| near(e)).count(), 1, "{first:#?}");
+    for i in 1..12 {
+        assert_eq!(first, run_with_jobs(tmp.path(), "1"), "attempt {i}");
+    }
+}
+
 #[test]
 fn repeated_runs_agree() {
     // Guards against a source of nondeterminism that does not depend on

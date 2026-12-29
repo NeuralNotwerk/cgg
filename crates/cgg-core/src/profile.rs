@@ -191,10 +191,10 @@ impl Drop for Span {
 /// rather than a no-op guard so the disabled path skips `Instant::now()`,
 /// a vDSO call a per-file span would otherwise pay twice per file for
 /// nothing.
-#[inline(always)]
 ///
 /// The start of a phase is also where a run with a time limit may stop
 /// ([`crate::deadline::check`]).
+#[inline(always)]
 pub fn span(name: &'static str) -> Option<Span> {
     crate::deadline::check();
     {

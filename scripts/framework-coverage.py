@@ -439,7 +439,8 @@ def main() -> None:
         for s in stale:
             print(f"  {s}")
         ok = False
-    if unclaimed:
+    # Only the whole manifest can claim every rule.
+    if unclaimed and not args.app:
         print(f"\nFramework rules with no application ({len(unclaimed)}):")
         print(f"  {', '.join(unclaimed)}")
         print("  every rule in rules.rs needs an APPS entry that exercises it")
