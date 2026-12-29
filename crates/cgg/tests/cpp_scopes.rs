@@ -1028,3 +1028,25 @@ fn a_constant_reaches_the_body_of_the_constructor() {
         .collect();
     assert_eq!(to, [("high", 3)]);
 }
+
+/// A copy constructor without a body hides no other with one parameter and
+/// is no second answer beside it.
+#[test]
+fn a_declared_copy_constructor_hides_no_other() {
+    let got = edges(&[
+        (
+            "f.h",
+            "struct Par { int a; };\nclass Filter {\npublic:\n  Filter(Par p);\nprivate:\n  Filter(const Filter &);\n};\nclass Guard {\npublic:\n  template <class F> explicit Guard(F&& f) { run(); }\n  Guard(const Guard&) = delete;\n  Guard(Guard&&) = default;\n  void run() {}\n};\n",
+        ),
+        (
+            "f.cpp",
+            "#include \"f.h\"\nstatic void deep() {}\nFilter::Filter(Par p) { deep(); }\n",
+        ),
+        (
+            "m.cpp",
+            "#include \"f.h\"\nvoid a() { Par p; Filter f{p}; }\nvoid b() { Guard g([x]() { return x; }); }\nvoid c(Par p) { Filter f(p); }\n",
+        ),
+    ]);
+    let of = |f: &str| got.iter().filter(|e| e.starts_with(f)).count();
+    assert_eq!((of("a:"), of("b:"), of("c:")), (1, 1, 1), "{got:?}");
+}

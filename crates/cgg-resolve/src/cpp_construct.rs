@@ -239,7 +239,7 @@ impl Constructions<'_> {
             })
             .map(|(id, _)| *id)
             .collect();
-        let taken = self.one_per_declaration(taken, &ctors, &files);
+        let taken = self.one_per_declaration(taken, &ctors, &files, name);
         if taken.is_empty() {
             return None;
         }
@@ -252,8 +252,18 @@ impl Constructions<'_> {
             && ctors
                 .iter()
                 .any(|(id, sig)| *id == taken[0] && fits(sig) == Some(true));
+        // A copy or move constructor without a body calls nothing: it is no
+        // answer beside one that converts.
+        let empty_copy = |id: CallableId| {
+            sig_of(id).is_some_and(|sig| takes_a_reference_to(sig, name))
+                && self.is_prototype(id)
+        };
+        let converts = taken
+            .iter()
+            .any(|id| sig_of(*id).is_some_and(|sig| !takes_a_reference_to(sig, name)));
         let taken = taken
             .into_iter()
+            .filter(|c| !converts || !empty_copy(*c))
             .map(|c| self.body_of(c, &ctors, name).unwrap_or(c))
             .collect();
         Some((
@@ -312,19 +322,26 @@ impl Constructions<'_> {
         taken: Vec<CallableId>,
         ctors: &[(CallableId, &str)],
         files: &[FileId],
+        name: &str,
     ) -> Vec<CallableId> {
+        // A copy constructor's declaration is not that of another with one
+        // parameter.
+        let shape = |c: CallableId| {
+            let sig = ctors.iter().find(|(id, _)| *id == c)?.1;
+            Some((max_arity(c, ctors)?, takes_a_reference_to(sig, name)))
+        };
         let declared: Vec<_> = taken
             .iter()
             .filter(|c| self.is_prototype(**c))
             .filter(|c| self.file_of(**c).is_some_and(|f| files.contains(&f)))
-            .filter_map(|c| max_arity(*c, ctors))
+            .filter_map(|c| shape(*c))
             .collect();
         taken
             .iter()
             .copied()
             .filter(|c| {
                 self.file_of(*c).is_some_and(|f| files.contains(&f))
-                    || !max_arity(*c, ctors).is_some_and(|m| declared.contains(&m))
+                    || !shape(*c).is_some_and(|m| declared.contains(&m))
             })
             .collect()
     }
