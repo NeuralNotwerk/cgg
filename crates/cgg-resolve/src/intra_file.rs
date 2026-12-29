@@ -2332,10 +2332,10 @@ pub fn link_file_in(
             candidates.retain(|(_, d)| d.variant != DefVariant::Constructor || copies(d));
         }
         // C++ `T(3)`, `new T(3)`: a constant is no object to copy or move.
-        if cpp_of_constant.contains(&rref.site_byte) && candidates.len() > 1 {
-            if !candidates.iter().all(|(_, d)| copies(d)) {
-                candidates.retain(|(_, d)| !copies(d));
-            }
+        if cpp_of_constant.contains(&rref.site_byte)
+            && !candidates.iter().all(|(_, d)| copies(d))
+        {
+            candidates.retain(|(_, d)| !copies(d));
         }
         // C++ names are looked up as `cpp_scope` does for every file. A
         // named closure is no name of a scope it knows.
