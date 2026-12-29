@@ -7,14 +7,103 @@ use std::collections::HashMap;
 
 use cgg_core::graph::{Confidence, Graph};
 use cgg_core::ids::{CallableId, FileId};
-use cgg_core::{CallableKind, Construction};
+use cgg_core::{CallableKind, Construction, DefVariant, FileFacts};
 
-use crate::cpp_scope::{CppScope, scope_of};
+use crate::cpp_scope::{CppScope, named_scopes, scope_of};
 
 /// Every class of the run by bare name: its scope path, without template
 /// arguments and unnamed namespaces, and the file declaring it, once per
 /// declaration.
 pub(crate) type ClassIndex = HashMap<String, Vec<(String, FileId)>>;
+
+/// The data members of the run's classes that a constructor constructs, by
+/// the path of the class.
+pub(crate) struct MemberObjects<'a> {
+    of: HashMap<String, Vec<(FileId, &'a str, &'a Construction)>>,
+}
+
+/// What a constructor constructs before its body runs.
+pub(crate) struct MemberMade {
+    /// The constructor, among its file's definitions.
+    pub constructor: usize,
+    pub made: Construction,
+    /// A name in the class, which its members' types are looked up from.
+    pub within: String,
+}
+
+impl<'a> MemberObjects<'a> {
+    pub(crate) fn build(facts: &'a [FileFacts]) -> Self {
+        let mut of: HashMap<String, Vec<_>> = HashMap::new();
+        for f in facts {
+            for (owner, name, made) in &f.cpp_member_objects {
+                let all = of.entry(named_scopes(owner)).or_default();
+                all.push((f.file, name.as_str(), made));
+            }
+        }
+        Self { of }
+    }
+
+    /// The member objects each constructor `f` defines constructs, of the
+    /// classes `sees` says a file declares: by its initializer list, else as
+    /// the member's own declaration says. Not of one that hands over to
+    /// another constructor, nor where several files that `f` sees declare
+    /// the class.
+    pub(crate) fn made_by(
+        &self,
+        f: &FileFacts,
+        sees: &dyn Fn(FileId) -> bool,
+    ) -> Vec<MemberMade> {
+        let mut out = Vec::new();
+        if self.of.is_empty() || f.language != "cpp" {
+            return out;
+        }
+        let mut inits: HashMap<u32, Vec<(&str, &Construction)>> = HashMap::new();
+        for (at, name, made) in &f.cpp_member_inits {
+            inits.entry(*at).or_default().push((name, made));
+        }
+        for (i, d) in f.definitions.iter().enumerate() {
+            let sig = d.signature_hint.trim_end();
+            if d.variant != DefVariant::Constructor
+                || sig.ends_with(';') && !sig.contains("default")
+            {
+                continue;
+            }
+            let Some(owner) = scope_of(&d.qualified_name).map(named_scopes) else {
+                continue;
+            };
+            let Some(all) = self.of.get(&owner) else {
+                continue;
+            };
+            let mut seen = all.iter().filter(|(file, ..)| sees(*file)).peekable();
+            let Some(first) = seen.peek().map(|(file, ..)| *file) else {
+                continue;
+            };
+            let listed = inits.get(&d.start_byte).map_or(&[][..], Vec::as_slice);
+            let members: Vec<_> = seen.collect();
+            if members.iter().any(|(file, ..)| *file != first)
+                || listed.iter().any(|(name, _)| *name == d.simple_name)
+            {
+                continue;
+            }
+            let within = format!("{owner}::{}", d.simple_name);
+            let listed: HashMap<&str, &Construction> = listed.iter().copied().collect();
+            for (_, name, own) in members {
+                let init = listed.get(name).copied();
+                let mut made = init.unwrap_or(own).clone();
+                made.type_name = own.type_name.clone();
+                if init.is_none() {
+                    (made.site_line, made.site_byte) = (d.start_line, d.start_byte);
+                }
+                out.push(MemberMade {
+                    constructor: i,
+                    made,
+                    within: within.clone(),
+                });
+            }
+        }
+        out
+    }
+}
 
 /// What the declaring file can see.
 pub(crate) struct Constructions<'a> {
@@ -42,8 +131,20 @@ impl Constructions<'_> {
     ) -> Option<(Vec<CallableId>, Confidence)> {
         let decls = self.class_of(&c.type_name, caller_qn)?;
         let path = &decls.first()?.0;
-        self.declared(c, &decls)
-            .or_else(|| self.inherited(c, path, caller_qn))
+        let name = path.rsplit("::").next().unwrap_or(path);
+        let inherited = if self.copied(c, name) {
+            None
+        } else {
+            self.inherited(c, path, caller_qn)
+        };
+        let Some((mut own, confidence)) = self.declared(c, &decls) else {
+            return inherited;
+        };
+        let Some((of_base, _)) = inherited else {
+            return Some((own, confidence));
+        };
+        own.extend(of_base);
+        Some((own, Confidence::Medium))
     }
 
     /// The base's constructors that a `using Base::Base;` in the class
@@ -122,8 +223,11 @@ impl Constructions<'_> {
             .collect();
         // A constant is no object of the class to copy or move.
         let copies_one = |sig: &str| c.literal && takes_a_reference_to(sig, name);
+        // An object of the class goes to its copy or move constructor, which
+        // is no callable where the class does not write it.
+        let copied = self.copied(c, name);
         let fits = |sig: &str| {
-            if copies_one(sig) {
+            if copies_one(sig) || copied && !takes_a_reference_to(sig, name) {
                 return Some(false);
             }
             crate::type_hints::accepts_arity(sig, c.arity)
@@ -135,11 +239,13 @@ impl Constructions<'_> {
             })
             .map(|(id, _)| *id)
             .collect();
-        let taken = self.one_per_declaration(taken, &ctors, &files);
+        let taken = self.one_per_declaration(taken, &ctors, &files, name);
         if taken.is_empty() {
             return None;
         }
+        let sig_of = |id: CallableId| ctors.iter().find(|c| c.0 == id).map(|c| c.1);
         let certain = taken.len() == 1
+            && sig_of(taken[0]).is_some_and(|sig| self.surely_takes(c, sig, name))
             && decls.iter().all(|d| d.1 == decls[0].1)
             && (self.classes.get(name).is_some_and(|c| c.len() == 1)
                 || !(self.doubtful)(decls[0].1))
@@ -148,7 +254,7 @@ impl Constructions<'_> {
                 .any(|(id, sig)| *id == taken[0] && fits(sig) == Some(true));
         let taken = taken
             .into_iter()
-            .map(|c| self.body_of(c, &ctors).unwrap_or(c))
+            .map(|c| self.body_of(c, &ctors, name).unwrap_or(c))
             .collect();
         Some((
             taken,
@@ -160,6 +266,44 @@ impl Constructions<'_> {
         ))
     }
 
+    /// Whether the one argument of `c` is declared as the class `name`.
+    pub(crate) fn copied(&self, c: &Construction, name: &str) -> bool {
+        let Some(ty) = c.argument.as_deref().filter(|_| c.arity == 1) else {
+            return false;
+        };
+        let ty = crate::cross_file::cpp_class_name(ty);
+        let aliases = self.scope.tables.aliases();
+        ty == name
+            || aliases
+                .get(ty)
+                .is_some_and(|to| to.len() == 1 && to[0] == name)
+    }
+
+    /// Whether the one argument of `c` cannot be an object of the class
+    /// `name` that is copied without a constructor of the tree: `sig` copies,
+    /// or the argument is of a type that no class of the tree is.
+    fn surely_takes(&self, c: &Construction, sig: &str, name: &str) -> bool {
+        let Some(ty) = c.argument.as_deref() else {
+            return true;
+        };
+        if c.arity != 1 || c.literal || takes_a_reference_to(sig, name) {
+            return true;
+        }
+        let bare = crate::cross_file::cpp_class_name(ty);
+        let aliases = self.scope.tables.aliases();
+        // `using Mode = enum_of_the_tree;`
+        let stands_for = match aliases.get(bare).map(Vec::as_slice) {
+            None => Some(bare),
+            Some([one]) if !aliases.contains_key(one) => Some(one.as_str()),
+            Some(_) => None,
+        };
+        let outside =
+            !ty.is_empty() && stands_for.is_some_and(|t| !self.classes.contains_key(t));
+        ty.ends_with('*')
+            || outside
+            || first_param_type(sig).is_some_and(|p| !bare.is_empty() && p == bare)
+    }
+
     /// A constructor whose body did not merge with its declaration
     /// (`Status` there, `absl::Status` here) is in the graph twice. The
     /// class being visible, so is each declaration: the body stands down.
@@ -168,31 +312,47 @@ impl Constructions<'_> {
         taken: Vec<CallableId>,
         ctors: &[(CallableId, &str)],
         files: &[FileId],
+        name: &str,
     ) -> Vec<CallableId> {
+        // A copy constructor's declaration is not that of another with one
+        // parameter.
+        let shape = |c: CallableId| {
+            let sig = ctors.iter().find(|(id, _)| *id == c)?.1;
+            Some((max_arity(c, ctors)?, takes_a_reference_to(sig, name)))
+        };
         let declared: Vec<_> = taken
             .iter()
             .filter(|c| self.is_prototype(**c))
             .filter(|c| self.file_of(**c).is_some_and(|f| files.contains(&f)))
-            .filter_map(|c| max_arity(*c, ctors))
+            .filter_map(|c| shape(*c))
             .collect();
         taken
             .iter()
             .copied()
             .filter(|c| {
                 self.file_of(*c).is_some_and(|f| files.contains(&f))
-                    || !max_arity(*c, ctors).is_some_and(|m| declared.contains(&m))
+                    || !shape(*c).is_some_and(|m| declared.contains(&m))
             })
             .collect()
     }
 
     /// The body of the constructor `c` declares, when one alone takes as
-    /// many parameters.
-    fn body_of(&self, c: CallableId, ctors: &[(CallableId, &str)]) -> Option<CallableId> {
+    /// many parameters, the copy and move constructors of `name` apart.
+    fn body_of(
+        &self,
+        c: CallableId,
+        ctors: &[(CallableId, &str)],
+        name: &str,
+    ) -> Option<CallableId> {
         let max = max_arity(c, ctors).filter(|_| self.is_prototype(c))?;
+        let copies = |sig: &str| max == Some(1) && takes_a_reference_to(sig, name);
+        let of_copy = ctors.iter().any(|(id, sig)| *id == c && copies(sig));
         let mut alike = ctors
             .iter()
-            .map(|(id, _)| *id)
-            .filter(|id| *id != c && max_arity(*id, ctors) == Some(max));
+            .filter(|(id, sig)| {
+                *id != c && copies(sig) == of_copy && max_arity(*id, ctors) == Some(max)
+            })
+            .map(|(id, _)| *id);
         let body = alike.next().filter(|b| !self.is_prototype(*b))?;
         alike.next().is_none().then_some(body)
     }
@@ -255,7 +415,7 @@ impl Constructions<'_> {
 
 /// Whether the first parameter of `sig` is `const Name&`, `Name&` or
 /// `Name&&`.
-fn takes_a_reference_to(sig: &str, name: &str) -> bool {
+pub(crate) fn takes_a_reference_to(sig: &str, name: &str) -> bool {
     let list = crate::type_hints::param_list(sig).unwrap_or("");
     let first = list.split(',').next().unwrap_or(list);
     first.split_once('&').is_some_and(|(ty, _)| {
@@ -264,6 +424,15 @@ fn takes_a_reference_to(sig: &str, name: &str) -> bool {
         let ty = ty.strip_suffix(" const").unwrap_or(ty);
         crate::cross_file::cpp_class_name(ty.trim()) == name
     })
+}
+
+/// The class the first parameter of `sig` is of, a reference to it included.
+fn first_param_type(sig: &str) -> Option<&str> {
+    let list = crate::type_hints::param_list(sig)?;
+    let first = list.split([',', '<', '&', '*']).next()?.trim();
+    let ty = first.strip_prefix("const ").unwrap_or(first).trim();
+    let ty = ty.split_whitespace().next()?;
+    Some(crate::cross_file::cpp_class_name(ty))
 }
 
 /// The most arguments the constructor `c` takes (`Some(None)` when any

@@ -20,7 +20,7 @@ pub mod csharp;
 pub(crate) mod csharp_properties;
 pub mod dart;
 mod dart_flow;
-mod dart_headers;
+pub(crate) mod dart_headers;
 mod dart_properties;
 pub mod dynuse;
 pub mod elixir;
@@ -535,6 +535,7 @@ pub(crate) fn initializer_breakers(
 
 pub(crate) fn record_member_fields(
     facts: &mut cgg_core::FileFacts,
+    source: &[u8],
     first_def: usize,
     owner: &str,
     sep: &str,
@@ -554,19 +555,26 @@ pub(crate) fn record_member_fields(
             type_name: t.clone(),
         });
     }
-    record_method_fields(facts, first_def, owner, sep, prefix, fields);
+    record_method_fields(facts, source, first_def, owner, sep, prefix, fields);
 }
+
+/// Past this many pairs of a method and a field of one class, a method is
+/// given only the fields its text names: a class of thousands of each would
+/// take gigabytes.
+const MAX_METHOD_FIELDS: usize = 1 << 16;
 
 /// The per-method half of [`record_member_fields`].
 pub(crate) fn record_method_fields(
     facts: &mut cgg_core::FileFacts,
+    source: &[u8],
     first_def: usize,
     owner: &str,
     sep: &str,
     prefix: &str,
     fields: &[(String, String)],
 ) {
-    let methods: Vec<u32> = facts.definitions[first_def.min(facts.definitions.len())..]
+    let methods: Vec<(u32, u32)> = facts.definitions
+        [first_def.min(facts.definitions.len())..]
         .iter()
         .filter(|d| {
             d.qualified_name
@@ -574,10 +582,23 @@ pub(crate) fn record_method_fields(
                 .and_then(|q| q.strip_suffix(sep))
                 == Some(owner)
         })
-        .map(|d| d.start_byte)
+        .map(|d| (d.start_byte, d.end_byte))
         .collect();
-    for scope_byte in methods {
-        for (f, t) in fields {
+    let mut by_name: std::collections::HashMap<&str, Vec<usize>> = Default::default();
+    let by_text = methods.len().saturating_mul(fields.len()) > MAX_METHOD_FIELDS;
+    if by_text {
+        for (i, (f, _)) in fields.iter().enumerate() {
+            let name = f.strip_suffix(cgg_core::FIELD_VALUE_SUFFIX).unwrap_or(f);
+            by_name.entry(name).or_default().push(i);
+        }
+    }
+    for (scope_byte, end) in methods {
+        let named = by_text.then(|| {
+            let text = source.get(scope_byte as usize..end as usize);
+            fields_named(&by_name, &String::from_utf8_lossy(text.unwrap_or_default()))
+        });
+        let given = named.unwrap_or_else(|| (0..fields.len()).collect());
+        for (f, t) in given.into_iter().map(|i| &fields[i]) {
             facts.local_types.push(cgg_core::LocalType {
                 var_name: format!("{prefix}{f}"),
                 type_name: t.clone(),
@@ -586,6 +607,32 @@ pub(crate) fn record_method_fields(
             });
         }
     }
+}
+
+/// The fields `text` names, in order, by `by_name`: as they are written, or
+/// through an accessor (`getName`, `setName`, `isName` for `name`).
+fn fields_named(
+    by_name: &std::collections::HashMap<&str, Vec<usize>>,
+    text: &str,
+) -> Vec<usize> {
+    let mut out = Vec::new();
+    for word in text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')) {
+        let mut add = |name: &str| out.extend(by_name.get(name).into_iter().flatten());
+        add(word);
+        add(word.trim_start_matches('$'));
+        for accessor in ["get", "set", "is"] {
+            if let Some(rest) = word.strip_prefix(accessor)
+                && let Some(first) = rest.chars().next()
+            {
+                add(rest);
+                let lower: String = first.to_lowercase().collect();
+                add(&(lower + &rest[first.len_utf8()..]));
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 pub fn extract_signature(full_text: &str) -> String {
@@ -734,6 +781,21 @@ fn record_local_function(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A method of a class with too many fields for all of them is given
+    /// those its text names.
+    #[test]
+    fn a_text_names_the_fields_it_reads_or_whose_accessors_it_calls() {
+        let mut by_name: std::collections::HashMap<&str, Vec<usize>> = Default::default();
+        for (i, name) in ["name", "open", "db", "_x", "URL", "db"].iter().enumerate() {
+            by_name.entry(name).or_default().push(i);
+        }
+        let named = |text: &str| fields_named(&by_name, text);
+        assert_eq!(named("db.run(this.name); rename()"), [0, 2, 5]);
+        assert_eq!(named("getName(); isOpen(); setURL(u); get()"), [0, 1, 4]);
+        assert_eq!(named("$this->db; \"${_x}\""), [2, 3, 5]);
+        assert!(named("names dbs renamed").is_empty());
+    }
 
     #[test]
     fn every_plugin_returns_a_language() {

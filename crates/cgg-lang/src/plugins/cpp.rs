@@ -94,6 +94,8 @@ impl LanguagePlugin for CppPlugin {
             bases: Vec::new(),
             extra_attrs: Vec::new(),
             call_frames: Vec::new(),
+            returns: Vec::new(),
+            params: Vec::new(),
             opened: super::cpp_ns_macros::Open::new(ctx.cpp_namespaces),
         };
         w.walk(tree.root_node());
@@ -156,6 +158,8 @@ pub(super) fn extract_fragment(
         bases: vec![Vec::new(); classes],
         extra_attrs: Vec::new(),
         call_frames: Vec::new(),
+        returns: Vec::new(),
+        params: Vec::new(),
         opened: super::cpp_ns_macros::Open::default(),
     };
     w.walk(tree.root_node());
@@ -204,6 +208,12 @@ struct CppWalker<'a> {
     call_frames: Vec<super::c_macro::ArgFrame>,
     /// The namespaces macros open.
     opened: super::cpp_ns_macros::Open<'a>,
+    /// What each function and lambda around the node being walked returns,
+    /// where that is an object of a named class.
+    returns: Vec<Option<String>>,
+    /// The named parameters of each of them, with their types as
+    /// [`cgg_core::Construction::argument`] has them.
+    params: Vec<Vec<(&'a str, Option<String>)>>,
 }
 
 impl<'a> CppWalker<'a> {
@@ -328,8 +338,28 @@ impl<'a> CppWalker<'a> {
             }
             "lambda_expression" => {
                 self.record_lambda_params(node);
+                let to = node
+                    .child_by_field_name("declarator")
+                    .and_then(trailing_type)
+                    .and_then(|t| self.plain_object_type(t));
+                self.returns.push(to);
+                self.params.push(self.typed_params(node));
                 self.walk_children(node);
+                self.params.pop();
+                self.returns.pop();
                 return;
+            }
+            // `return {5};` constructs what the function returns.
+            "return_statement" => {
+                if let Some(Some(ty)) = self.returns.last()
+                    && let Some(v) = node.named_child(0)
+                    && v.kind() == "initializer_list"
+                {
+                    let ty = ty.clone();
+                    let mut made = self.construction(v, ty, Some(v));
+                    made.argument.get_or_insert_default();
+                    self.facts.constructions.push(made);
+                }
             }
             "for_range_loop" => {
                 // `for (const Part& p : parts)`: `p` is a local.
@@ -367,7 +397,12 @@ impl<'a> CppWalker<'a> {
             }
             "function_definition" => {
                 self.record_function(node);
+                let to = self.returned_object(node);
+                self.returns.push(to);
+                self.params.push(self.typed_params(node));
                 self.walk_children(node);
+                self.params.pop();
+                self.returns.pop();
                 return;
             }
             "template_declaration" => {
@@ -902,6 +937,69 @@ impl<'a> CppWalker<'a> {
         format!("{}{star}", collapse_ws(self.text(ty)))
     }
 
+    /// The class the function `node` returns an object of, by value.
+    fn returned_object(&self, node: Node) -> Option<String> {
+        let decl = node.child_by_field_name("declarator")?;
+        if decl.kind() != "function_declarator" {
+            return None;
+        }
+        let ty = trailing_type(decl).or_else(|| node.child_by_field_name("type"))?;
+        self.plain_object_type(ty)
+    }
+
+    /// The parameters of the function or lambda `node`.
+    fn typed_params(&self, node: Node) -> Vec<(&'a str, Option<String>)> {
+        let list = node
+            .child_by_field_name("declarator")
+            .and_then(unwrap_function_declarator)
+            .and_then(|f| f.child_by_field_name("parameters"));
+        let Some(list) = list else {
+            return Vec::new();
+        };
+        let mut c = list.walk();
+        let params = list.named_children(&mut c).filter_map(|p| {
+            let mut d = p.child_by_field_name("declarator")?;
+            let mut pointer = false;
+            while d.kind() != "identifier" {
+                pointer |= d.kind() == "pointer_declarator";
+                // `T&& x` has no field for the name.
+                d = d.child_by_field_name("declarator").or_else(|| {
+                    d.named_child(d.named_child_count().checked_sub(1)? as u32)
+                })?;
+                if d.kind().ends_with("function_declarator") {
+                    return None;
+                }
+            }
+            let ty = p.child_by_field_name("type")?;
+            let ty = match ty.kind() {
+                "primitive_type" | "sized_type_specifier" => Some(self.text(ty).into()),
+                _ => self.plain_object_type(ty),
+            };
+            Some((self.text(d), ty.map(|t| if pointer { t + "*" } else { t })))
+        });
+        params.collect()
+    }
+
+    /// The type of the parameter `arg` names, itself or in `std::move(x)`.
+    fn argument_type(&self, arg: Node) -> Option<String> {
+        let mut arg = arg;
+        if arg.kind() == "call_expression" {
+            let callee = self.text(arg.child_by_field_name("function")?);
+            let callee = callee.split('<').next().unwrap_or(callee).trim();
+            if !matches!(callee, "std::move" | "std::forward") {
+                return None;
+            }
+            arg = arg.child_by_field_name("arguments")?.named_child(0)?;
+        }
+        // `T x(y);` reads as the declaration of a function taking a `y`.
+        if !matches!(arg.kind(), "identifier" | "parameter_declaration") {
+            return None;
+        }
+        let name = self.text(arg);
+        let mut near = self.params.iter().rev().flatten();
+        near.find(|(p, _)| *p == name)?.1.clone()
+    }
+
     /// The parameters of `node` whose type only the tree settles.
     fn note_params(&mut self, node: Node) {
         let Some(list) = node
@@ -970,15 +1068,10 @@ impl<'a> CppWalker<'a> {
                 "identifier" | "qualified_identifier" => {
                     Some(format!("{}()", self.text(f)))
                 }
-                // `this->make()`
-                "field_expression" => {
-                    let part = |n: &str| f.child_by_field_name(n);
-                    part("argument")
-                        .filter(|a| a.kind() == "this")
-                        .and_then(|_| part("field"))
-                        .filter(|m| m.kind() == "field_identifier")
-                        .map(|m| format!("this->{}()", self.text(m)))
-                }
+                // `this->make()`, `x.pool().make()`
+                "field_expression" => Some(self.text(f))
+                    .filter(|t| t.len() < LONGEST_VALUE)
+                    .map(|t| format!("{t}()")),
                 "template_function" => {
                     let cast = f.child_by_field_name("name").is_some_and(|n| {
                         cgg_core::stdlib::is_cast_intrinsic("cpp", self.text(n))
@@ -993,6 +1086,17 @@ impl<'a> CppWalker<'a> {
                 }
                 _ => None,
             }),
+            // `&d`, `*p`, `&x.d`
+            "pointer_expression" => field("argument")
+                .map(unwrap_parens)
+                .filter(|a| {
+                    matches!(
+                        a.kind(),
+                        "identifier" | "field_expression" | "this" | "call_expression"
+                    )
+                })
+                .map(|_| self.text(value).to_string())
+                .filter(|t| t.len() < LONGEST_VALUE),
             _ => None,
         };
         if let Some(written) = written {
@@ -1021,6 +1125,7 @@ impl<'a> CppWalker<'a> {
         for d in declarator_fields(node) {
             self.note_typed(node, d, cgg_core::CppPlace::Field(self.scope.join("::")));
         }
+        self.record_member_objects(node);
         if ty.is_none() && pointee.is_none() {
             return;
         }
@@ -1045,6 +1150,70 @@ impl<'a> CppWalker<'a> {
                     type_name: ty.clone(),
                 });
             }
+        }
+    }
+
+    /// `M m;`, `M m{3};` in a class: what its constructors construct, unless
+    /// their initializer list says otherwise.
+    fn record_member_objects(&mut self, node: Node) {
+        let mut c = node.walk();
+        let own = |n: Node| {
+            n.kind() == "storage_class_specifier" && self.text(n).trim() == "static"
+        };
+        if node.children(&mut c).any(own) {
+            return;
+        }
+        let Some(type_name) = node
+            .child_by_field_name("type")
+            .and_then(|t| self.plain_object_type(t))
+        else {
+            return;
+        };
+        let owner = self.scope.join("::");
+        let mut found: Vec<(String, cgg_core::Construction)> = Vec::new();
+        c.reset(node);
+        if !c.goto_first_child() {
+            return;
+        }
+        loop {
+            let d = c.node();
+            match c.field_name() {
+                Some("declarator") => {
+                    let name = match d.kind() {
+                        "field_identifier" => Some(d),
+                        "array_declarator" => d
+                            .child_by_field_name("declarator")
+                            .filter(|n| n.kind() == "field_identifier"),
+                        _ => None,
+                    };
+                    found.extend(name.map(|n| {
+                        let made = self.construction(d, type_name.clone(), None);
+                        (self.text(n).to_string(), made)
+                    }));
+                }
+                // The initializer of the declarator before it.
+                Some("default_value") => {
+                    let made = found.pop();
+                    if let Some((name, _)) = made
+                        && (d.kind() == "initializer_list" || is_literal(d))
+                    {
+                        let mut made = self.construction(d, type_name.clone(), Some(d));
+                        made.argument.get_or_insert_default();
+                        if is_literal(d) {
+                            (made.arity, made.literal) = (1, true);
+                        }
+                        found.push((name, made));
+                    }
+                }
+                _ => {}
+            }
+            if !c.goto_next_sibling() {
+                break;
+            }
+        }
+        for (name, made) in found {
+            let of = (owner.clone(), name, made);
+            self.facts.cpp_member_objects.push(of);
         }
     }
 
@@ -1597,9 +1766,17 @@ impl<'a> CppWalker<'a> {
         else {
             return;
         };
-        let arity = node
+        let args = node
             .named_children(&mut node.walk())
-            .find(|c| c.kind() == "argument_list")
+            .find(|c| matches!(c.kind(), "argument_list" | "initializer_list"));
+        let mut made = self.construction(node, String::new(), args);
+        made.argument.get_or_insert_default();
+        let ctor_at = ctor.start_byte() as u32;
+        self.facts
+            .cpp_member_inits
+            .push((ctor_at, name.clone(), made));
+        let arity = args
+            .filter(|a| a.kind() == "argument_list")
             .map(super::arg_count);
         let (receiver_hint, not_def) = if name == own {
             (String::new(), Some(ctor.start_byte() as u32))
@@ -1699,6 +1876,7 @@ impl<'a> CppWalker<'a> {
                                 arity: 1,
                                 braced: false,
                                 literal: true,
+                                argument: None,
                             });
                             continue;
                         }
@@ -1724,23 +1902,48 @@ impl<'a> CppWalker<'a> {
     }
 
     fn push_construction(&mut self, at: Node, type_name: String, args: Option<Node>) {
-        self.facts.constructions.push(cgg_core::Construction {
+        let made = self.construction(at, type_name, args);
+        self.facts.constructions.push(made);
+    }
+
+    /// The construction of a `type_name` at `at` from the argument or the
+    /// initializer list `args`.
+    fn construction(
+        &self,
+        at: Node,
+        type_name: String,
+        args: Option<Node>,
+    ) -> cgg_core::Construction {
+        let one = args
+            .filter(|a| a.named_child_count() == 1)
+            .and_then(|a| a.named_child(0));
+        cgg_core::Construction {
             type_name,
             site_line: (at.start_position().row as u32) + 1,
             site_byte: at.start_byte() as u32,
             arity: args.map_or(0, super::arg_count),
             braced: args.is_some_and(|a| a.kind() == "initializer_list"),
-            literal: args
-                .filter(|a| a.named_child_count() == 1)
-                .and_then(|a| a.named_child(0))
-                .is_some_and(is_literal),
-        });
+            literal: one.is_some_and(is_literal),
+            argument: one.and_then(|a| self.argument_type(a)),
+        }
     }
 
     /// The class a declaration's type names, as written without template
     /// arguments. `None` for a scalar, `auto`, a type defined on the spot
     /// and a parameter of an enclosing template.
     fn constructed_type(&self, ty: Node) -> Option<String> {
+        self.object_type(ty)
+            .filter(|name| !self.is_template_parameter(ty, name))
+    }
+
+    /// [`Self::constructed_type`] where no template of the file has a
+    /// parameter of the name: cheaper, for what every function asks.
+    fn plain_object_type(&self, ty: Node) -> Option<String> {
+        self.object_type(ty)
+            .filter(|name| !self.facts.cpp_type_params.contains(name))
+    }
+
+    fn object_type(&self, ty: Node) -> Option<String> {
         let named = match ty.kind() {
             "type_identifier" | "qualified_identifier" | "template_type" => ty,
             "class_specifier" | "struct_specifier"
@@ -1766,7 +1969,7 @@ impl<'a> CppWalker<'a> {
             && name
                 .chars()
                 .all(|c| c.is_alphanumeric() || matches!(c, '_' | ':'));
-        (plain && !self.is_template_parameter(named, &name)).then_some(name)
+        plain.then_some(name)
     }
 
     /// Whether `name` is a type parameter of a template around `node`.
@@ -1897,6 +2100,17 @@ impl<'a> CppWalker<'a> {
                 || before.ends_with(b"->"))
             // Not the full stop of a comment above the call.
             && !in_comment(node, before.len() - 1);
+        // `T(3)`: when `T` is a class, a constant is no object to copy.
+        let args = node.child_by_field_name("arguments");
+        if matches!(func.kind(), "identifier" | "qualified_identifier")
+            && name.starts_with(char::is_uppercase)
+            && args.is_some_and(|a| {
+                a.named_child_count() == 1 && a.named_child(0).is_some_and(is_literal)
+            })
+        {
+            let ty = self.text(func).trim_start_matches("::").to_string();
+            self.push_construction(node, ty, args);
+        }
         if func.kind() == "identifier" && !self.call_frames.is_empty() {
             let byte = node.start_byte() as u32;
             let nesting = super::c_macro::arg_nesting(&self.call_frames, byte);
@@ -2428,6 +2642,24 @@ fn is_pointer_declarator(node: Node) -> bool {
         }
     }
 }
+
+/// The type after `->` in a function's or lambda's declarator, when it is
+/// no pointer or reference.
+fn trailing_type(decl: Node) -> Option<Node> {
+    let mut c = decl.walk();
+    let t = decl
+        .named_children(&mut c)
+        .find(|k| k.kind() == "trailing_return_type")?
+        .named_child(0)?;
+    if t.kind() != "type_descriptor" {
+        return Some(t);
+    }
+    t.child_by_field_name("type")
+        .filter(|_| t.child_by_field_name("declarator").is_none())
+}
+
+/// The longest expression kept as what an `auto` variable is given.
+const LONGEST_VALUE: usize = 2_000;
 
 /// Rightmost `name` field. `math::Calc::add` nests qualified identifiers,
 /// and `child_by_field_name` returns the first, which is not the method.

@@ -633,6 +633,7 @@ fn overrides_below(
     derived_by_base: &HashMap<(String, String), Vec<String>>,
 ) -> Vec<CallableId> {
     let mut out: Vec<CallableId> = Vec::new();
+    let mut listed: std::collections::HashSet<CallableId> = Default::default();
     let mut seen: std::collections::HashSet<&str> = owners.iter().copied().collect();
     let mut frontier: Vec<&str> = owners.to_vec();
     for _ in 0..8 {
@@ -652,7 +653,7 @@ fn overrides_below(
                     method.to_string(),
                 )) {
                     for c in v {
-                        if !out.contains(c) {
+                        if listed.insert(*c) {
                             out.push(*c);
                         }
                     }
@@ -2359,7 +2360,11 @@ pub fn resolve(
     // `mod admin_jobs;` + `admin_jobs::CascadeRunner { .. }.spawn()` with
     // no `use` — which is how rustc resolves a relative path.
     let mut rust_path_heads = RustPathVocab::default();
+    let rust_made = RustMadeOf::build(facts);
     for f in facts {
+        rust_path_heads
+            .own_types
+            .extend(f.rust_types.iter().cloned());
         for (at, method, ty) in &f.rust_declared_receivers {
             rust_path_heads
                 .declared_receivers
@@ -2375,9 +2380,17 @@ pub fn resolve(
             if !rust_types_of_dependencies(f, &o.types) {
                 continue;
             }
+            let mut o = o.clone();
+            if !o
+                .from
+                .iter()
+                .all(|of| rust_made.add_types(of, &mut o.types))
+            {
+                continue;
+            }
             rust_path_heads
                 .outside_receivers
-                .insert((f.file, o.site_byte, o.method.clone()), o.clone());
+                .insert((f.file, o.site_byte, o.method.clone()), o);
         }
     }
     for f in facts.iter().filter(|f| f.language == "rust") {
@@ -2993,6 +3006,7 @@ pub fn resolve(
                 .push((path, f.file));
         }
     }
+    let cpp_member_objects = crate::cpp_construct::MemberObjects::build(facts);
     let using_by_file: HashMap<FileId, &[cgg_core::CppUsing]> = facts
         .iter()
         .filter(|f| !f.cpp_using.is_empty())
@@ -4372,7 +4386,10 @@ pub fn resolve(
             // `new` settled here is not read again as a reference.
             let mut constructed: std::collections::HashSet<(u32, &str)> =
                 std::collections::HashSet::new();
-            if !facts.constructions.is_empty() {
+            let ctors_make = cpp_member_objects.made_by(facts, &|f| {
+                f == facts.file || file_mods.includes.contains_key(&f)
+            });
+            if !facts.constructions.is_empty() || !ctors_make.is_empty() {
                 let made = crate::cpp_construct::Constructions {
                     graph,
                     scope: &cpp_scope,
@@ -4389,6 +4406,41 @@ pub fn resolve(
                     },
                     doubtful: &|f| file_mods.uncertain_includes.contains(&f),
                 };
+                let mut member_edges = std::collections::HashSet::new();
+                for m in &ctors_make {
+                    let ctor = &facts.definitions[m.constructor];
+                    let span = (facts.file, ctor.start_byte, ctor.end_byte);
+                    let Some(&src) = callables_by_span.get(&span) else {
+                        continue;
+                    };
+                    let Some((targets, confidence)) =
+                        made.resolve(&m.made, Some(&m.within))
+                    else {
+                        continue;
+                    };
+                    if targets.len() > fanout_cap {
+                        continue;
+                    }
+                    let uncertain = (confidence != Confidence::High)
+                        .then_some(cgg_core::graph::Uncertainty::Candidates);
+                    for dst in targets.into_iter().filter(|d| *d != src) {
+                        // Two members of one class: one edge.
+                        if !member_edges.insert((src, dst, m.made.site_byte)) {
+                            continue;
+                        }
+                        out.edges.push(CallEdge {
+                            src,
+                            dst,
+                            site_line: m.made.site_line,
+                            site_byte: m.made.site_byte,
+                            confidence,
+                            via: Via::Direct,
+                            resolver: ResolverId::new("cross-file:construction"),
+                            weight: 1,
+                            uncertain,
+                        });
+                    }
+                }
                 for c in &facts.constructions {
                     let bare = c.type_name.rsplit("::").next().unwrap_or(&c.type_name);
                     let src = enclosing_callable_at(
@@ -4406,6 +4458,10 @@ pub fn resolve(
                         .and_then(|s| graph.callables.get(&s))
                         .map(|n| n.qualified_name.as_str());
                     let Some((targets, confidence)) = made.resolve(c, caller_qn) else {
+                        // Copied by a constructor the class does not write.
+                        if made.copied(c, bare) {
+                            constructed.insert((c.site_byte, bare));
+                        }
                         continue;
                     };
                     if targets.len() > fanout_cap {
@@ -5283,13 +5339,43 @@ pub fn resolve(
                         && !r.dot_call
                     {
                         cids.retain(|c| {
-                            graph.callables.get(c).is_none_or(|n| {
-                                modix.js_bare_reaches(facts.file, &r.name, n.file)
-                            })
+                            graph
+                                .callables
+                                .get(c)
+                                .is_none_or(|n| modix.js_bare_reaches(facts.file, r, n))
                         });
                     }
                     (!cids.is_empty()).then_some(cids)
                 });
+                // JS/TS: `new C()` where the file has a `C` of its own that
+                // writes no constructor runs the one it inherits, if any, not
+                // that of another file's `C`.
+                let resolved = match resolved {
+                    Some(cids)
+                        if matches!(lang.as_str(), "javascript" | "typescript")
+                            && r.receiver_hint.is_empty()
+                            && !r.dot_call
+                            && !module_certain =>
+                    {
+                        let own = JsConstruction::read(
+                            graph,
+                            base_links.as_ref(),
+                            (&lang, facts.file),
+                            &r.name,
+                            caller_qn.unwrap_or(""),
+                            &cids,
+                        );
+                        match own {
+                            Some(own) => {
+                                let found = own.constructors(&by_owner_method);
+                                no_ctor = found.is_empty();
+                                (!no_ctor).then_some(found)
+                            }
+                            None => Some(cids),
+                        }
+                    }
+                    resolved => resolved,
+                };
                 // Scala: never an extension for a type the receiver's is
                 // no kind of.
                 let resolved = resolved.and_then(|mut cids| {
@@ -5575,6 +5661,7 @@ pub fn resolve(
                         // narrowed below as every overload set is.
                         module_certain = cids.len() == 1
                             || lang == "typescript"
+                                && !ns.qn.contains('\n')
                                 && cids.iter().all(|c| {
                                     graph.callables.get(c).is_some_and(|n| {
                                         n.attributes.iter().any(|a| a == "abstract")
@@ -7373,7 +7460,7 @@ pub fn resolve(
             {
                 continue;
             }
-            for o in d.overrides {
+            for &o in d.overrides.iter() {
                 if o == src || !present.insert((src, o, site)) {
                     continue;
                 }
@@ -7454,10 +7541,11 @@ pub fn resolve(
                 out.demoted.push(b.key);
             }
             let overrides = if bodies.len() + b.overrides.len() <= fanout_cap {
-                b.overrides
+                b.overrides.as_slice()
             } else {
-                Vec::new()
+                &[]
             };
+            let overrides = overrides.iter().copied();
             for to in bodies.iter().map(|n| n.id).chain(overrides) {
                 if bodies.is_empty()
                     || to == src
@@ -7616,7 +7704,7 @@ fn add_side_recorded_bases(
 struct SelfCallDoubt {
     key: (CallableId, CallableId, u32),
     site_line: u32,
-    overrides: Vec<CallableId>,
+    overrides: std::rc::Rc<Vec<CallableId>>,
 }
 
 /// Whether a member is dispatched on the run-time type, read from its
@@ -7750,6 +7838,9 @@ fn self_call_doubts<'e>(
         .filter(|c| c.kind != CallableKind::Constructor)
         .map(|c| (c.file, c.qualified_name.as_str()))
         .collect();
+    // The overrides below each calling class of each callee, and whether the
+    // callee is dispatched to them: the same for every call of one class.
+    let mut below = HashMap::new();
     for e in edges {
         if e.confidence != Confidence::High || !matches!(e.via, Via::Direct) {
             continue;
@@ -7799,49 +7890,67 @@ fn self_call_doubts<'e>(
         {
             continue;
         }
-        let overrides: Vec<CallableId> = overrides_seen_from(
-            graph,
-            src.file,
-            overrides_below(lang, &[own], name, by_owner_method, derived_by_base),
-        )
-        .into_iter()
-        .filter(|c| *c != e.dst)
-        // Not one of a class whose base is another class of the name.
-        .filter(|c| {
-            links.is_none_or(|links| {
-                graph
-                    .callables
-                    .get(c)
-                    .and_then(|n| class_kinship(links, cs, n, src))
-                    != Some(Kinship::Unrelated)
-            })
-        })
-        .filter(|c| {
-            lang != "php"
-                || graph
-                    .callables
-                    .get(c)
-                    .is_some_and(|n| phpix.overrides(src, dst, n))
-        })
-        .filter(|c| {
-            lang != "perl"
-                || graph
-                    .callables
-                    .get(c)
-                    .is_some_and(|n| perl_derives(&perl_isa, &n.qualified_name, cur))
-        })
-        // Objective-C methods are named by their first keyword; only the
-        // same selector overrides.
-        .filter(|c| {
-            lang != "objc"
-                || graph.callables.get(c).is_none_or(|n| {
-                    cgg_core::objc::same_selector(&n.signature_hint, &dst.signature_hint)
+        let class = (
+            (
+                src.file,
+                lang,
+                crate::names::split_last_segment(cur).map(|(p, _)| p),
+            ),
+            links.and_then(|l| l.def_key(src.file, src.start_byte)),
+            (lang == "php").then(|| phpix.owner_fqn(src)),
+            e.dst,
+        );
+        let of_class = || {
+            let overrides: Vec<CallableId> = overrides_seen_from(
+                graph,
+                src.file,
+                overrides_below(lang, &[own], name, by_owner_method, derived_by_base),
+            )
+            .into_iter()
+            .filter(|c| *c != e.dst)
+            // Not one of a class whose base is another class of the name.
+            .filter(|c| {
+                links.is_none_or(|links| {
+                    graph
+                        .callables
+                        .get(c)
+                        .and_then(|n| class_kinship(links, cs, n, src))
+                        != Some(Kinship::Unrelated)
                 })
-        })
-        .collect();
-        // PHP: `PhpIndex` read what is dispatched, and whether an inherited
-        // member is the one its order of bases reaches.
-        if lang != "php" && !dispatched_member(graph, dst, &overrides) {
+            })
+            .filter(|c| {
+                lang != "php"
+                    || graph
+                        .callables
+                        .get(c)
+                        .is_some_and(|n| phpix.overrides(src, dst, n))
+            })
+            .filter(|c| {
+                lang != "perl"
+                    || graph
+                        .callables
+                        .get(c)
+                        .is_some_and(|n| perl_derives(&perl_isa, &n.qualified_name, cur))
+            })
+            // Objective-C methods are named by their first keyword; only the
+            // same selector overrides.
+            .filter(|c| {
+                lang != "objc"
+                    || graph.callables.get(c).is_none_or(|n| {
+                        cgg_core::objc::same_selector(
+                            &n.signature_hint,
+                            &dst.signature_hint,
+                        )
+                    })
+            })
+            .collect();
+            // PHP: `PhpIndex` read what is dispatched, and whether an inherited
+            // member is the one its order of bases reaches.
+            let dispatched = lang == "php" || dispatched_member(graph, dst, &overrides);
+            (std::rc::Rc::new(overrides), dispatched)
+        };
+        let (overrides, dispatched) = below.entry(class).or_insert_with(of_class).clone();
+        if !dispatched {
             continue;
         }
         let kin = || links.and_then(|l| class_kinship(l, cs, src, dst));
@@ -7891,7 +8000,7 @@ struct LeftBelow<'f> {
     receiver: &'f str,
     arity: Option<u32>,
     /// Every override below the calling class.
-    overrides: Vec<CallableId>,
+    overrides: std::rc::Rc<Vec<CallableId>>,
 }
 
 /// The calls on the calling object bound to a method of a class derived from
@@ -7906,7 +8015,11 @@ fn calls_left_below<'f, 'e>(
     derived_by_base: &HashMap<(String, String), Vec<String>>,
 ) -> Vec<LeftBelow<'f>> {
     let mut left: Vec<LeftBelow<'f>> = Vec::new();
-    let mut below: HashMap<(&str, &str, &str), Vec<CallableId>> = HashMap::new();
+    type Below = (
+        std::collections::HashSet<CallableId>,
+        std::rc::Rc<Vec<CallableId>>,
+    );
+    let mut below: HashMap<(&str, &str, &str, FileId), Below> = HashMap::new();
     for e in edges.filter(|e| matches!(e.via, Via::Direct)) {
         let (Some(src), Some(dst)) =
             (graph.callables.get(&e.src), graph.callables.get(&e.dst))
@@ -7934,10 +8047,16 @@ fn calls_left_below<'f, 'e>(
         {
             continue;
         }
-        let overrides = below.entry((lang, own, name)).or_insert_with(|| {
-            overrides_below(lang, &[own], name, by_owner_method, derived_by_base)
-        });
-        if !overrides.contains(&e.dst) {
+        let of_class = || {
+            let all =
+                overrides_below(lang, &[own], name, by_owner_method, derived_by_base);
+            let set = all.iter().copied().collect();
+            (set, overrides_seen_from(graph, src.file, all).into())
+        };
+        let (all, seen) = below
+            .entry((lang, own, name, src.file))
+            .or_insert_with(of_class);
+        if !all.contains(&e.dst) {
             continue;
         }
         left.push(LeftBelow {
@@ -7947,7 +8066,7 @@ fn calls_left_below<'f, 'e>(
             name: name.to_string(),
             receiver: "",
             arity: None,
-            overrides: overrides_seen_from(graph, src.file, overrides.clone()),
+            overrides: seen.clone(),
         });
     }
     if left.is_empty() {
@@ -8360,6 +8479,8 @@ fn cpp_virtual_dispatch(
         .chain(extra.iter())
         .map(|e| (e.src, e.dst, e.site_line, e.site_byte))
         .collect();
+    // Many calls to one method have the same overrides.
+    let mut below: HashMap<(&str, &str), Vec<CallableId>> = HashMap::new();
     for (src, dst, site_line, site_byte) in seed {
         let Some(node) = graph.callables.get(&dst) else {
             continue;
@@ -8384,9 +8505,10 @@ fn cpp_virtual_dispatch(
         ) {
             continue;
         }
-        for ov in
+        let overrides = below.entry((owner, &node.simple_name)).or_insert_with(|| {
             cpp_descendants(owner, &node.simple_name, &derived_by_base, by_owner_method)
-        {
+        });
+        for &ov in overrides.iter() {
             if ov == dst || ov == src {
                 continue;
             }
@@ -11026,6 +11148,11 @@ fn rust_builtin_has(c: &cgg_core::graph::CallableNode, ty: &str) -> Option<bool>
     )
 }
 
+/// Whether `path` leads into the standard library.
+fn is_std_path(path: &str) -> bool {
+    matches!(path.split("::").next(), Some("std" | "core" | "alloc"))
+}
+
 /// How a type an `impl` is written for relates to a value's.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Fit {
@@ -11815,6 +11942,138 @@ fn rust_types_of_dependencies(f: &FileFacts, types: &[String]) -> bool {
     })
 }
 
+/// The outside types a declaration is made of; `None` where it is made of a
+/// type of the tree, or of one not known.
+type MadeOf<'a> = Option<Vec<&'a str>>;
+
+/// What the Rust functions and fields of the run are made of
+/// ([`cgg_core::RustMade`]).
+#[derive(Default)]
+struct RustMadeOf<'a> {
+    /// Methods and fields, all of one name together.
+    members: HashMap<&'a cgg_core::RustDeclared, MadeOf<'a>>,
+    /// Free functions by simple name, with their qualified names.
+    functions: HashMap<&'a str, Vec<(&'a str, MadeOf<'a>)>>,
+}
+
+impl<'a> RustMadeOf<'a> {
+    fn build(facts: &'a [FileFacts]) -> Self {
+        let mut t = Self::default();
+        let asked = |f: &FileFacts| {
+            let mut all = f.rust_outside_receivers.iter();
+            all.any(|o| !o.from.is_empty())
+        };
+        if !facts.iter().any(asked) {
+            return t;
+        }
+        for f in facts.iter().filter(|f| !f.rust_made.is_empty()) {
+            let names: HashMap<u32, &str> = f
+                .definitions
+                .iter()
+                .map(|d| (d.start_byte, d.qualified_name.as_str()))
+                .collect();
+            for m in &f.rust_made {
+                let types = m
+                    .types
+                    .as_ref()
+                    .filter(|types| rust_types_of_dependencies(f, types))
+                    .map(|types| types.iter().map(String::as_str).collect::<Vec<_>>());
+                if let cgg_core::RustDeclared::Function(name) = &m.of {
+                    let qn = names.get(&m.start_byte).copied().unwrap_or(name);
+                    let all = t.functions.entry(name).or_default();
+                    all.push((qn, types));
+                    continue;
+                }
+                match t.members.entry(&m.of) {
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(types);
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut e) => {
+                        let both = e.get_mut().take().zip(types);
+                        *e.get_mut() = both.map(|(mut a, b)| {
+                            a.extend(b);
+                            a
+                        });
+                    }
+                }
+            }
+        }
+        t
+    }
+
+    /// Add the types `of` is made of; whether every declaration it may be is
+    /// made of other crates' types alone.
+    fn add_types(&self, of: &cgg_core::RustDeclared, types: &mut Vec<String>) -> bool {
+        let cgg_core::RustDeclared::Function(path) = of else {
+            let Some(Some(made)) = self.members.get(of) else {
+                return false;
+            };
+            types.extend(made.iter().map(|t| t.to_string()));
+            return true;
+        };
+        let mut path = path.as_str();
+        while let Some((head, rest)) = path.split_once("::")
+            && matches!(head, "crate" | "self" | "super")
+        {
+            path = rest;
+        }
+        let name = path.rsplit("::").next().unwrap_or(path);
+        let mut found = false;
+        for (qn, made) in self.functions.get(name).into_iter().flatten() {
+            let named =
+                *qn == path || qn.strip_suffix(path).is_some_and(|h| h.ends_with("::"));
+            if !named {
+                continue;
+            }
+            let Some(made) = made else {
+                return false;
+            };
+            found = true;
+            types.extend(made.iter().map(|t| t.to_string()));
+        }
+        found
+    }
+}
+
+/// The trait of a Rust trait-impl callable's qualified name as its `impl`
+/// writes it, without type arguments: `outside::Tr` of `<J as
+/// outside::Tr<u8>>::f`.
+pub(crate) fn rust_trait_path(qn: &str) -> Option<&str> {
+    let (prefix, _) = crate::names::split_last_segment(qn)?;
+    let at = prefix.rfind(" as ")?;
+    let written = prefix[at + 4..].split(['<', '>']).next()?.trim();
+    (!written.is_empty()).then_some(written)
+}
+
+/// Whether the path or name `written` in `f` names an item of a crate the
+/// file's manifest declares, or of the standard library: by its own head,
+/// or by the one path the file `use`s its first name from.
+pub(crate) fn rust_names_dependency(f: &FileFacts, written: &str) -> bool {
+    let rooted = written.starts_with("::");
+    let written = written.trim_start_matches("::");
+    let first = written.split("::").next().unwrap_or(written);
+    let mut used = f
+        .imports
+        .iter()
+        .filter(|i| matches!(i.kind.as_str(), "use" | "pub-use") && !rooted)
+        .filter(|i| {
+            let last = i.path.rsplit("::").next().unwrap_or(&i.path);
+            first == if i.alias.is_empty() { last } else { &i.alias }
+        })
+        .map(|i| i.path.trim().trim_start_matches("::").to_string());
+    match used.next() {
+        Some(path) => {
+            used.all(|p| p == path)
+                && path.contains("::")
+                && rust_types_of_dependencies(f, &[path])
+        }
+        None => {
+            written.contains("::")
+                && rust_types_of_dependencies(f, &[written.to_string()])
+        }
+    }
+}
+
 /// Whether an import the file writes for `name` names `qn`: read with
 /// `.`, `::`, `/` and `\\` as one separator, without relative heads
 /// (`.`, `..`, `crate`, `self`, `super`), path aliases (`@app`, `~`) or
@@ -12283,6 +12542,83 @@ enum Receiver {
     Typed,
     /// A value whose type is a guess, or another file wrote.
     Value,
+}
+
+/// `new C()`, found by the name alone in JavaScript or TypeScript, of a class
+/// `C` that is the caller's file's own.
+struct JsConstruction<'a> {
+    graph: &'a Graph,
+    links: &'a BaseLinks,
+    lang: &'a str,
+    key: String,
+}
+
+impl<'a> JsConstruction<'a> {
+    /// `None` unless each of `found` is the constructor of another class
+    /// `C`.
+    fn read(
+        graph: &'a Graph,
+        links: Option<&'a BaseLinks>,
+        (lang, file): (&'a str, FileId),
+        name: &str,
+        site: &str,
+        found: &[CallableId],
+    ) -> Option<Self> {
+        let links = links?;
+        let namesake = |c: &CallableId| {
+            let n = graph.callables.get(c)?;
+            let key = links.def_key(n.file, n.start_byte)?;
+            (n.kind == CallableKind::Constructor
+                && crate::class_scope::key_stem(key) == name)
+                .then_some(key)
+        };
+        if found.is_empty() || !found.iter().all(|c| namesake(c).is_some()) {
+            return None;
+        }
+        let Placed::Classes(mut keys) = links.place(lang, file, None, site, name) else {
+            return None;
+        };
+        let key = keys.pop().filter(|k| {
+            keys.is_empty()
+                && links.is_of(file, k)
+                && crate::class_scope::key_stem(k) == name
+        })?;
+        if found.iter().any(|c| namesake(c) == Some(&key)) {
+            return None;
+        }
+        Some(JsConstruction {
+            graph,
+            links,
+            lang,
+            key,
+        })
+    }
+
+    fn is_of(&self, c: &CallableId, key: &str) -> bool {
+        self.graph
+            .callables
+            .get(c)
+            .is_some_and(|n| self.links.def_key(n.file, n.start_byte) == Some(key))
+    }
+
+    /// Those of the nearest base that has one.
+    fn constructors(
+        &self,
+        by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    ) -> Vec<CallableId> {
+        let of = |key: &str| -> Vec<CallableId> {
+            let at = (
+                self.lang.to_string(),
+                crate::class_scope::key_stem(key).to_string(),
+                "constructor".to_string(),
+            );
+            let all = by_owner_method.get(&at).into_iter().flatten();
+            all.filter(|c| self.is_of(c, key)).copied().collect()
+        };
+        let declares = |key: &str| !of(key).is_empty();
+        let base = self.links.nearest_settled(self.lang, &self.key, declares);
+        base.map_or_else(Vec::new, |b| of(&b))
+    }
 }
 
 /// A Java or Groovy construction (`new C(1)`) or a call through a type name
@@ -17610,6 +17946,82 @@ fn try_resolve_ref(
                     module_aliases,
                     caller_qn,
                 );
+            // Rust: `impl Writer for Vec<u8>` is keyed by the type
+            // whole, which the bare `Vec` misses; without it the trait
+            // answers with its own declaration. `Option::from(x)` is
+            // one of the standard library's many before it is the
+            // tree's, and a standard type's own method comes first.
+            let std_type = match (&imported_external_type, external) {
+                (Some(path), _) => is_std_path(path).then_some(owner_rh),
+                (None, true) => is_std_path(rh).then(|| {
+                    crate::names::normalize_owner(rh.rsplit("::").next().unwrap_or(rh))
+                }),
+                (None, false) => Some(owner_rh),
+            };
+            // `use std::cell::Cell;` is not the `Cell<T>` of the tree that
+            // an `impl` is written for.
+            let std_type = std_type.filter(|ty| {
+                (imported_external_type.is_none() && !external)
+                    || !rust_path_heads.own_types.contains(*ty)
+            });
+            if lang == "rust"
+                && let Some(owner_rh) = std_type
+                && !(STD_CORE_TYPES.contains(&owner_rh)
+                    && (r.path_receiver
+                        || cgg_core::stdlib::stdlib_names(lang)
+                            .is_some_and(|std| std.contains(r.name.as_str()))))
+                && !by_owner_method.contains_key(&(
+                    lang.to_string(),
+                    owner_rh.to_string(),
+                    r.name.clone(),
+                ))
+                && let Some(impls) = std_owner_trait_impls.get(&(
+                    lang.to_string(),
+                    owner_rh.to_string(),
+                    r.name.clone(),
+                ))
+            {
+                let fit = |c: &CallableId| {
+                    let n = graph.callables.get(c)?;
+                    let target = crate::names::full_owner_from_qn(&n.qualified_name)?;
+                    let fit = declared_as
+                        .filter(|ty| ty.contains('<'))
+                        .map_or(Fit::Maybe, |ty| rust_type_fits(target, ty));
+                    (fit != Fit::No).then_some(fit)
+                };
+                let best = impls.iter().filter_map(fit).max();
+                let found: Vec<CallableId> = impls
+                    .iter()
+                    .copied()
+                    .filter(|c| best.is_some() && fit(c) == best)
+                    .collect();
+                if !found.is_empty() {
+                    let found = narrow_rust_crate_head(graph, &found, rh);
+                    let found = narrow_rust_own_file(graph, &found, rh, caller_file);
+                    let found = narrow_trait_overloads(
+                        graph,
+                        &found,
+                        r,
+                        fanout_cap,
+                        capped,
+                        by_owner_method,
+                    )?;
+                    if found.len() > fanout_cap && fanout_cap > 0 {
+                        *capped = found.len() as u32;
+                        return None;
+                    }
+                    *module_certain = found.len() == 1
+                        && rust_owner_certain(
+                            graph,
+                            &found,
+                            rh,
+                            caller_qn,
+                            direct_imports,
+                            &cert,
+                        );
+                    return Some(found);
+                }
+            }
             if external {
                 if let Some(cids) = by_full_owner_method.get(&(
                     lang.to_string(),
@@ -17750,68 +18162,6 @@ fn try_resolve_ref(
                     let last = o.rsplit([':', '.']).next().unwrap_or(o);
                     cert.owner_name(lang, crate::names::normalize_owner(last))
                 };
-                // Rust: `impl Writer for Vec<u8>` is keyed by the type
-                // whole, which the bare `Vec` misses; without it the trait
-                // answers with its own declaration. `Option::from(x)` is
-                // one of the standard library's many before it is the
-                // tree's, and a standard type's own method comes first.
-                if lang == "rust"
-                    && !(STD_CORE_TYPES.contains(&owner_rh)
-                        && (r.path_receiver
-                            || cgg_core::stdlib::stdlib_names(lang)
-                                .is_some_and(|std| std.contains(r.name.as_str()))))
-                    && !by_owner_method.contains_key(&(
-                        lang.to_string(),
-                        owner_rh.to_string(),
-                        r.name.clone(),
-                    ))
-                    && let Some(impls) = std_owner_trait_impls.get(&(
-                        lang.to_string(),
-                        owner_rh.to_string(),
-                        r.name.clone(),
-                    ))
-                {
-                    let fit = |c: &CallableId| {
-                        let n = graph.callables.get(c)?;
-                        let target = crate::names::full_owner_from_qn(&n.qualified_name)?;
-                        let fit = declared_as
-                            .filter(|ty| ty.contains('<'))
-                            .map_or(Fit::Maybe, |ty| rust_type_fits(target, ty));
-                        (fit != Fit::No).then_some(fit)
-                    };
-                    let best = impls.iter().filter_map(fit).max();
-                    let found: Vec<CallableId> = impls
-                        .iter()
-                        .copied()
-                        .filter(|c| best.is_some() && fit(c) == best)
-                        .collect();
-                    if !found.is_empty() {
-                        let found = narrow_rust_crate_head(graph, &found, rh);
-                        let found = narrow_rust_own_file(graph, &found, rh, caller_file);
-                        let found = narrow_trait_overloads(
-                            graph,
-                            &found,
-                            r,
-                            fanout_cap,
-                            capped,
-                            by_owner_method,
-                        )?;
-                        if found.len() > fanout_cap && fanout_cap > 0 {
-                            *capped = found.len() as u32;
-                            return None;
-                        }
-                        *module_certain = found.len() == 1
-                            && rust_owner_certain(
-                                graph,
-                                &found,
-                                rh,
-                                caller_qn,
-                                direct_imports,
-                                &cert,
-                            );
-                        return Some(found);
-                    }
-                }
                 // An inherited method is declared on a base, not on the
                 // class the receiver names. Tried after every direct owner
                 // match below, so a subclass override always wins.
@@ -19109,6 +19459,8 @@ struct RustPathVocab {
     /// by file and first byte; and their names.
     trait_items: std::collections::HashSet<(FileId, u32)>,
     trait_methods: std::collections::HashSet<String>,
+    /// [`FileFacts::rust_types`] of every file.
+    own_types: std::collections::HashSet<String>,
 }
 
 impl RustPathVocab {

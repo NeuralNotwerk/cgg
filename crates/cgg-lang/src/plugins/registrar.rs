@@ -255,6 +255,7 @@ pub(crate) fn through_wrapper<'a>(
     source: &[u8],
     context: &str,
 ) -> Option<&'a crate::WrapperTarget> {
+    ctx.wrappers?;
     let callee = callee_of(call)?.utf8_text(source).ok()?;
     let callee: String = callee.split_whitespace().collect();
     // Go `NewTool[In, Out](…)`.

@@ -444,7 +444,10 @@ impl FileNames {
         }
         self.namespaces
             .iter()
-            .filter(|ns| owner.starts_with(&format!("{ns}.")))
+            .filter(|ns| {
+                let rest = owner.strip_prefix(ns.as_str());
+                rest.is_some_and(|rest| rest.starts_with('.'))
+            })
             .max_by_key(|ns| ns.len())
             .cloned()
             .unwrap_or_default()
@@ -618,6 +621,11 @@ impl ModuleIndex {
             .entry((language.to_string(), stem.clone()))
             .or_default()
             .push(idx);
+        // Jest's stand-in for the package `p`, `__mocks__/p.ts`, is no module
+        // `p`.
+        if parent_dir(&stem).ends_with("__mocks__") {
+            return;
+        }
         self.by_last
             .entry((language.to_string(), last))
             .or_default()
@@ -967,11 +975,30 @@ impl Ctx<'_> {
     /// modules of the tree. Empty when some step is unread or they
     /// disagree.
     fn js_exported(&self, files: &[usize], path: &[&str]) -> Vec<String> {
+        let found = self.js_exports(files, path, &mut Vec::new(), &|file, path| {
+            self.declared(&format!("{file}#{path}"))
+        });
+        let mut out: Vec<String> =
+            found.into_iter().map(|(f, p)| format!("{f}#{p}")).collect();
+        out.sort();
+        if out.len() > 1 { Vec::new() } else { out }
+    }
+
+    /// What `holds` takes, by file and path in it, of what the modules
+    /// `files` export as `path`; `unread` gets the modules on the way that
+    /// were not found.
+    fn js_exports(
+        &self,
+        files: &[usize],
+        path: &[&str],
+        unread: &mut Vec<String>,
+        holds: &dyn Fn(usize, &str) -> bool,
+    ) -> Vec<(usize, String)> {
         type Step = (usize, Vec<String>);
         let owned = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let mut seen: HashSet<Step> = HashSet::new();
         let mut frontier: Vec<Step> = files.iter().map(|f| (*f, owned(path))).collect();
-        let mut out: Vec<String> = Vec::new();
+        let mut out: Vec<(usize, String)> = Vec::new();
         for _ in 0..8 {
             let mut next: Vec<Step> = Vec::new();
             for (file, path) in std::mem::take(&mut frontier) {
@@ -986,6 +1013,9 @@ impl Ctx<'_> {
                 };
                 let mut to = |spec: &str, path: Vec<String>| {
                     let named = self.modules.files(&names.language, &names.path, spec);
+                    if named.is_empty() {
+                        unread.push(spec.to_string());
+                    }
                     next.extend(named.into_iter().map(|f| (f, path.clone())));
                 };
                 let chain = |head: &str| {
@@ -1006,9 +1036,9 @@ impl Ctx<'_> {
                     Some(JsExport::Own(own)) => own,
                     None => name,
                 };
-                let key = format!("{file}#{}", chain(own).join("."));
-                if self.declared(&key) {
-                    out.push(key);
+                let there = chain(own).join(".");
+                if holds(file, &there) {
+                    out.push((file, there));
                     continue;
                 }
                 match names.singles.get(own) {
@@ -1034,7 +1064,7 @@ impl Ctx<'_> {
         }
         out.sort();
         out.dedup();
-        if out.len() > 1 { Vec::new() } else { out }
+        out
     }
 
     /// Dart: `w` in the files of the library `names` is part of, then in
@@ -1657,6 +1687,87 @@ impl BaseLinks {
         }
     }
 
+    /// TypeScript: the module the import that binds `name` in the file at
+    /// `file` names, and what it takes of it: a name, or none for the module
+    /// itself.
+    pub(crate) fn imported(
+        &self,
+        file: usize,
+        name: &str,
+    ) -> Option<(&str, Option<&str>)> {
+        match self.files.get(file)?.as_ref()?.singles.get(name)? {
+            Target::Module { spec, name } => Some((spec, name.as_deref())),
+            Target::Path(_) => None,
+        }
+    }
+
+    /// The modules of the tree `spec`, the default of which is asked for or
+    /// not, can name in the file at `file`.
+    pub(crate) fn modules(
+        &self,
+        language: &str,
+        file: usize,
+        spec: &str,
+        name: Option<&str>,
+    ) -> Vec<usize> {
+        match self.files.get(file).and_then(|n| n.as_ref()) {
+            Some(names) if name != Some(DEFAULT) || is_js_path(spec) => {
+                self.modules.files(language, &names.path, spec)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The one place `holds` takes of what the modules `files` export as
+    /// `path`, `export`s followed; `unread` gets the modules on the way that
+    /// were not found.
+    pub(crate) fn exported(
+        &self,
+        language: &str,
+        files: &[usize],
+        path: &[&str],
+        unread: &mut Vec<String>,
+        holds: &dyn Fn(usize, &str) -> bool,
+    ) -> Option<(usize, String)> {
+        let table = self.langs.get(language)?;
+        let ctx = Ctx {
+            table,
+            modules: &self.modules,
+            files: &self.files,
+            prev: &table.bases,
+        };
+        let mut found = ctx.js_exports(files, path, unread, holds);
+        (found.len() == 1).then(|| found.swap_remove(0))
+    }
+
+    /// Whether `key` is a class of `language`.
+    pub(crate) fn declares(&self, language: &str, key: &str) -> bool {
+        let table = self.langs.get(language);
+        table.is_some_and(|t| t.declared.contains(key))
+    }
+
+    /// JS/TS: whether the class `key` is declared in `file`.
+    pub(crate) fn is_of(&self, file: FileId, key: &str) -> bool {
+        let at = key.split_once('#').and_then(|(at, _)| at.parse().ok());
+        at.is_some() && self.index_of.get(&file).copied() == at
+    }
+
+    /// The class the file at `file` exports as `name`.
+    pub(crate) fn class_exported(
+        &self,
+        language: &str,
+        file: usize,
+        name: &str,
+    ) -> Option<String> {
+        let table = self.langs.get(language)?;
+        let holds = |file: usize, path: &str| {
+            table.declared.contains(format!("{file}#{path}").as_str())
+        };
+        let (file, path) =
+            self.exported(language, &[file], &[name], &mut Vec::new(), &holds)?;
+        Some(format!("{file}#{path}"))
+    }
+
     /// The nearest ancestor of `key` that `declares` takes, reached through
     /// settled bases alone.
     pub(crate) fn nearest_settled(
@@ -2116,10 +2227,11 @@ impl Read {
                     });
                 }
             }
-            // JS/TS and Dart: a class without a member is recorded here only.
+            // JS/TS, Dart and Swift: a class without a member is recorded here
+            // only.
             for v in &f.view_refs {
                 if v.kind != cgg_lang::plugins::CLASS_BASES_KIND
-                    || space(&f.language) != Space::Module
+                    || space(&f.language) != Space::Module && f.language != "swift"
                 {
                     continue;
                 }
@@ -2153,6 +2265,12 @@ impl Read {
             } else {
                 Vec::new()
             };
+            let scala_bodies = cgg_core::nesting::NestedSpans::new(
+                scala_spans
+                    .iter()
+                    .map(|t| (t.start_byte, t.end_byte))
+                    .collect(),
+            );
             for t in &scala_spans {
                 if let Some(key) = owner_key(&names, &t.name, Some(&t.package)) {
                     declare(table, &key);
@@ -2190,11 +2308,10 @@ impl Read {
                 let php_namespace = (f.language == "php")
                     .then(|| dotted(crate::libscope::php_namespace_at(f, d.start_byte)));
                 let package = if f.language == "scala" {
-                    scala_spans
-                        .iter()
-                        .filter(|t| {
-                            t.start_byte <= d.start_byte && d.start_byte < t.end_byte
-                        })
+                    scala_bodies
+                        .holding(d.start_byte)
+                        .into_iter()
+                        .map(|i| scala_spans[i as usize])
                         .min_by_key(|t| t.end_byte - t.start_byte)
                         .map(|t| t.package.as_str())
                 } else {

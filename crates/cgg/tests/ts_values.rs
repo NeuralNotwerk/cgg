@@ -131,18 +131,13 @@ fn a_result_has_the_type_its_function_declares() {
     );
 }
 
-/// What a call chooses, a union or an untyped value leaves the reading by
-/// name.
+/// What an untyped value or another variable of the name leaves the reading
+/// by name.
 #[test]
 fn an_unsettled_element_stays_a_guess() {
     for body in [
-        "function t(xs: (A | B)[]) { xs[0].run(); }",
         "function t(xs: any[]) { xs.forEach(x => x.run()); }",
         "function t(xs: A[]) { { const xs = other(); xs[0].run(); } }",
-        "function t(xs: A[], ys: B[]) { const z = xs[0] ?? ys[0]; z.run(); }",
-        "function t(xs: A[]) { xs.filter((x): x is Sub => true)[0].run(); }",
-        "function t(xs: A[]) { let x = xs[0]; x = new B(); x.run(); }",
-        "function t(xs: A[], ys: B[]) { let x = xs[0]; for (x of ys) x.run(); }",
         "function t(xs: A[]) { try {} catch (xs) { xs[0].run(); } }",
     ] {
         check(body, GUESS);
@@ -267,4 +262,297 @@ fn a_class_expression_in_a_minified_file_has_no_name() {
         ("b.js", format!("{pad}{user}")),
     ];
     assert_eq!(of(&minified, "t"), BTreeSet::new());
+}
+
+/// A union gives a guess among its own parts.
+#[test]
+fn a_union_reaches_its_parts() {
+    for body in [
+        "function t(xs: (A | B)[]) { xs[0].run(); }",
+        "function t(x: A | B | undefined) { x?.run(); }",
+        "type U = A | B; function t(x: U) { x.run(); }",
+        "function t(xs: A[], ys: B[]) { const z = xs[0] ?? ys[0]; z.run(); }",
+    ] {
+        check(body, EITHER);
+    }
+    check("function t(x: A & { n: number }) { x.run(); }", RUN);
+}
+
+const EITHER: &[&str] = &["A.run medium", "B.run medium"];
+const B_RUN: &[&str] = &["B.run high"];
+
+/// A test tells a union's part where it holds.
+#[test]
+fn a_test_narrows_a_union() {
+    for body in [
+        "function t(x: A | B) { if (x instanceof A) x.run(); }",
+        "function t(x: A | B) { if (x instanceof B) { return; } x.run(); }",
+        "function t(x: A | B) { if (!(x instanceof A)) throw 1; x.run(); }",
+        "function t(x: A | B) { if (x instanceof B) {} else { x.run(); } }",
+        "function t(x: A | B) { x instanceof A && x.run(); }",
+        "function t(x: A | B) { return x instanceof A ? x.run() : 0; }",
+        "function t(o: { x: A | B }) { if (o.x instanceof A) o.x.run(); }",
+        "function t(x: any) { if (x instanceof A) x.run(); }",
+        "function t(x: A | B) { while (x instanceof A) x.run(); }",
+        "function t(x: A | B[]) { if (!Array.isArray(x)) x.run(); }",
+        "function t(x: A | string) { if (typeof x !== 'string') x.run(); }",
+        "function t(xs: (A | B)[]) { \
+            xs.filter((x): x is A => x instanceof A)[0].run(); }",
+    ] {
+        check(body, RUN);
+    }
+    check(
+        "function t(x: A | B) { if (!(x instanceof A)) x.run(); }",
+        B_RUN,
+    );
+    check(
+        "function is(x: any): x is A { return true; }\n\
+         function t(x: A | B) { if (is(x)) x.run(); }",
+        &["A.run high", "is high"],
+    );
+}
+
+#[test]
+fn a_literal_property_tells_a_union_s_part() {
+    let types = "type U = { kind: 'a'; v: A } | { kind: 'b'; v: B };\n";
+    for (body, want) in [
+        ("function t(u: U) { if (u.kind === 'a') u.v.run(); }", RUN),
+        ("function t(u: U) { if (u.kind !== 'a') u.v.run(); }", B_RUN),
+        (
+            "function t(u: U) { switch (u.kind) { case 'a': break; case 'b': u.v.run(); } }",
+            B_RUN,
+        ),
+        ("function t(u: U) { u.v.run(); }", EITHER),
+        (
+            "function t(u: U) { if (u.kind === 'a' || q()) u.v.run(); }",
+            EITHER,
+        ),
+    ] {
+        check(&format!("{types}{body}"), want);
+    }
+}
+
+/// Written again, seen from a function that runs later, or another variable:
+/// the test says nothing.
+#[test]
+fn a_test_does_not_outlive_its_value() {
+    for body in [
+        "function t(x: A | B) { if (x instanceof A) { x = q(); x.run(); } }",
+        "function t(x: A | B) { if (x instanceof A) { [x] = q(); x.run(); } }",
+        "function t(x: A | B) { if (x instanceof A) { for (;;) { x.run(); x = q(); } } }",
+        "function t(x: A | B) { if (x instanceof A) { q(() => x.run()); } x = q(); }",
+        "function t(x: A | B) { if (x instanceof A) {} x.run(); }",
+        "function t(x: A | B) { if (x instanceof A || q()) x.run(); }",
+        "function t(o: { x: A | B }) { if (o.x instanceof A) { o.x = q(); o.x.run(); } }",
+        "function t(o: { x: A | B }) { if (o.x instanceof A) { o = q(); o.x.run(); } }",
+        "function t(x: A | B, y: A | B) { if (x instanceof A) y.run(); }",
+        "function t(x: A | B) { try { if (!(x instanceof A)) throw 1; } catch {} x.run(); }",
+    ] {
+        check(body, EITHER);
+    }
+}
+
+#[test]
+fn a_base_class_s_type_arguments_are_followed() {
+    let bases = "class ARepo extends Repo<A> {}\n\
+        class Two<X, Y> extends Repo<Y> {}\n\
+        class Swap<P> extends Two<B, P> {}\n\
+        class Dflt<T = A> { one!: T }\n\
+        interface IRepo<T> { find(): T[] }\n\
+        interface AIRepo extends IRepo<A> {}\n";
+    for (body, more) in [
+        (
+            "function t(r: ARepo) { r.find()[0].run(); }",
+            "Repo.find high",
+        ),
+        (
+            "function t(r: Swap<A>) { r.find()[0].run(); }",
+            "Repo.find high",
+        ),
+        (
+            "function t(r: AIRepo) { r.find()[0].run(); }",
+            "IRepo.find high",
+        ),
+        ("function t(r: Dflt) { r.one.run(); }", "A.run high"),
+        ("function t(r: ARepo) { r.one.run(); }", "A.run high"),
+    ] {
+        check(&format!("{bases}{body}"), &["A.run high", more]);
+    }
+}
+
+/// Through `import * as`, re-exports and a package of the tree.
+#[test]
+fn a_namespace_import_s_values_are_typed() {
+    let body = "export function t() { ns.list[0].run(); }\n\
+        export async function u() { (await ns.all())[0].run(); }\n";
+    for (index, import) in [
+        (None, "import * as ns from './a';\n"),
+        (
+            Some("export * from './a';\n"),
+            "import * as ns from './i';\n",
+        ),
+    ] {
+        let mut files = vec![
+            ("a.ts", TYPES.to_string()),
+            ("b.ts", format!("{import}{body}")),
+        ];
+        files.extend(index.map(|i| ("i.ts", i.to_string())));
+        let want = BTreeSet::from(["A.run high".to_string()]);
+        assert_eq!(of(&files, "t"), want, "{import}");
+        let want = ["A.run high", "all high"].map(str::to_string);
+        assert_eq!(of(&files, "u"), BTreeSet::from(want), "{import}");
+    }
+}
+
+/// A type alias that shares its name with a namespace, handed on by another
+/// module.
+#[test]
+fn an_alias_beside_a_namespace_of_its_name_is_read() {
+    let files = [
+        (
+            "g.ts",
+            "export type Getter<T> = () => Promise<T>;\n\
+             export namespace Getter { export function of() {} }\n",
+        ),
+        ("a.ts", "export class A { run() {} }\n"),
+        (
+            "i.ts",
+            "export { Getter } from './g';\nexport * from './a';\n",
+        ),
+        (
+            "b.ts",
+            "import { A, Getter } from './i';\n\
+             export async function t(g: Getter<A>) { (await g()).run(); }\n",
+        ),
+    ]
+    .map(|(n, b)| (n, b.to_string()));
+    assert_eq!(of(&files, "t"), BTreeSet::from(["A.run high".to_string()]));
+}
+
+/// `zap` is no method of a type a package declares; a class of the tree that
+/// extends one of them may give it.
+#[test]
+fn a_value_of_an_outside_type_reaches_no_class_of_its_own() {
+    let body = "import { Node } from 'ext';\n\
+        function t(n: Node, ns: Node[]) { n.zap(); ns[0].zap(); }\n";
+    let own = "class Mine { zap() {} }\n";
+    let sub = "class Mine extends Node { zap() {} }\n";
+    let got = of(&[("a.ts", format!("{body}{own}"))], "t");
+    assert_eq!(got, BTreeSet::new());
+    let got = of(&[("a.ts", format!("{body}{sub}"))], "t");
+    assert_eq!(got, BTreeSet::from(["Mine.zap medium".to_string()]));
+}
+
+/// The methods of a literal a call is given for a parameter of an interface
+/// type are that interface's; those of another literal are dead.
+#[test]
+fn a_literal_given_to_a_call_implements_the_parameter_s_type() {
+    let td = TempDir::new().unwrap();
+    let body = "interface Job { go(): void }\ninterface Opts { job: Job; all: Job[] }\n\
+        function reg(j: Job) { j.go(); }\nfunction regAll(o: Opts) { o.job.go(); }\n\
+        class Host { constructor(j: Job) { j.go(); } }\n\
+        export function main() {\n\
+        reg({ go() { one(); } });\n\
+        regAll({ job: { go() { two(); } }, all: [{ go() { three(); } }] });\n\
+        new Host({ go() { four(); } });\n\
+        const idle = { go() { five(); } };\n}\nmain();\n\
+        function one() {}\nfunction two() {}\nfunction three() {}\n\
+        function four() {}\nfunction five() {}\n";
+    fs::write(td.path().join("a.ts"), body).unwrap();
+    let mut opts = RunOptions::new(vec![td.path().to_path_buf()]);
+    opts.dead_code = true;
+    let out = analyze(&opts).expect("analyze");
+    let report = out.dead_code.expect("a dead-code report");
+    let dead: BTreeSet<&str> = report
+        .findings
+        .iter()
+        .map(|f| f.qualified_name.as_str())
+        .filter(|n| ["one", "two", "three", "four", "five"].contains(n))
+        .collect();
+    assert_eq!(dead, BTreeSet::from(["five"]));
+}
+
+/// `new C()` runs a constructor of the file's own `C`, or of its base.
+#[test]
+fn a_class_without_a_constructor_is_no_other_file_s() {
+    let other = "export class C { constructor() { this.a = 1; } }\n";
+    let base = "export class Base { constructor() { this.b = 1; } }\n";
+    for ext in ["js", "ts"] {
+        let names = ["a", "b", "c"].map(|n| format!("{n}.{ext}"));
+        for (own, want) in [
+            (
+                "class C { go() {} }\nexport function t() { new C(); }",
+                &[][..],
+            ),
+            (
+                "export function t() { class C { go() {} } return new C(); }",
+                &[],
+            ),
+            (
+                "import { Base } from './c';\nclass C extends Base {}\n\
+                 export function t() { new C(); }",
+                &["Base.constructor medium"],
+            ),
+        ] {
+            let files = [
+                (names[0].as_str(), own.to_string()),
+                (names[1].as_str(), other.to_string()),
+                (names[2].as_str(), base.to_string()),
+            ];
+            let want = want.iter().map(|w| w.to_string()).collect();
+            assert_eq!(of(&files, "t"), want, "{own}");
+        }
+    }
+}
+
+/// A name another function binds is not bound here, and another file's class
+/// in a function is reached by an imported name alone.
+#[test]
+fn a_bare_name_is_read_in_its_own_scope() {
+    let module = "export class Ghost { constructor() { this.a = 1; } }\n";
+    let inner = "!function () { class Ghost { constructor() { this.a = 1; } } }();\n";
+    let calls = "import x from 'y';\nexport function u(Ghost) { return Ghost; }\n\
+        export function t() { return new Ghost(); }\n";
+    let bound = "function t(Ghost) { return new Ghost(); }\n";
+    for (caller, target) in [(calls, module), (calls, inner), (bound, inner)] {
+        let files = [("a.js", caller.to_string()), ("b.js", target.to_string())];
+        assert_eq!(of(&files, "t"), BTreeSet::new(), "{caller}{target}");
+    }
+    // A script's class is global.
+    let files = [
+        ("a.js", "function t() { return new Ghost(); }\n".to_string()),
+        ("b.js", module.replace("export ", "")),
+    ];
+    let want = BTreeSet::from(["Ghost.constructor medium".to_string()]);
+    assert_eq!(of(&files, "t"), want);
+}
+
+/// Jest's stand-in for a package is not that package.
+#[test]
+fn a_mock_of_a_package_is_not_its_module() {
+    let td = TempDir::new().unwrap();
+    let class = "export class P { static get(): P { return new P(); } go() {} }\n";
+    let user = "import { P } from 'pkg';\n\
+        export function t() { const p = P.get(); p.go(); }\n";
+    for (name, body) in [
+        ("__mocks__/pkg.ts", class),
+        ("modules/pkg/src/index.ts", class),
+        ("modules/pkg/package.json", "{\"name\": \"pkg\"}"),
+        ("src/a.ts", user),
+    ] {
+        let path = td.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+    let g = analyze(&RunOptions::new(vec![td.path().to_path_buf()]))
+        .expect("analyze")
+        .graph;
+    let mock = |id: &cgg_core::CallableId| {
+        let file = &g.files[&g.callables[id].file];
+        file.path.to_string_lossy().contains("__mocks__")
+    };
+    let sure = cgg_core::Confidence::High;
+    assert!(!g.edges.iter().any(|e| {
+        e.confidence == sure && g.callables[&e.src].qualified_name == "t" && mock(&e.dst)
+    }));
 }

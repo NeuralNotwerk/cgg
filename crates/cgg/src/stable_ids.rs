@@ -27,7 +27,7 @@
 //! sorts first keeps the short id" — that tie-break's outcome depends on
 //! which nodes exist at all, so an unrelated addition could flip who
 //! gets escalated.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// How many bits of the blake3 hash are used for the initial candidate
 /// id. 52 bits leaves headroom under `u64` for the escalation doubling
@@ -75,12 +75,28 @@ fn xof_bits(xof: &mut blake3::OutputReader, bits: u32) -> u64 {
 /// stable under unrelated edits: a scheme that tie-breaks by comparing
 /// the two colliding parties would flip its answer whenever the set of
 /// nodes changed.
-fn allocate(hasher: blake3::Hasher, seen: &mut HashSet<u64>) -> u64 {
+///
+/// `drawn` holds, for each identity that had to redraw, where its stream
+/// stands: the windows before that are all taken, by this identity or by
+/// others, and thousands of indistinguishable callables would each try them
+/// again.
+fn allocate(
+    hasher: blake3::Hasher,
+    seen: &mut HashSet<u64>,
+    drawn: &mut HashMap<blake3::Hash, u64>,
+) -> u64 {
     let mut xof = hasher.finalize_xof();
-    let mut guard = 0u32;
+    let first = xof_bits(&mut xof, DEFAULT_BITS);
+    if seen.insert(first) {
+        return first;
+    }
+    let position = drawn.entry(hasher.finalize()).or_insert(xof.position());
+    xof.set_position(*position);
+    let mut guard = 1u32;
     loop {
         let candidate = xof_bits(&mut xof, DEFAULT_BITS);
         if seen.insert(candidate) {
+            *position = xof.position();
             return candidate;
         }
         // Reached only when two callables are genuinely
@@ -243,6 +259,8 @@ pub fn id_roots(paths: &[std::path::PathBuf]) -> Vec<IdRoot> {
 pub struct StableIds {
     seen_files: HashSet<u64>,
     seen_callables: HashSet<u64>,
+    drawn_files: HashMap<blake3::Hash, u64>,
+    drawn_callables: HashMap<blake3::Hash, u64>,
 }
 
 impl StableIds {
@@ -257,7 +275,11 @@ impl StableIds {
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"file\0");
         hasher.update(relative_path.as_bytes());
-        cgg_core::ids::FileId::new_u64(allocate(hasher, &mut self.seen_files))
+        cgg_core::ids::FileId::new_u64(allocate(
+            hasher,
+            &mut self.seen_files,
+            &mut self.drawn_files,
+        ))
     }
 
     /// Allocate a `CallableId` keyed on `(language, file_path,
@@ -307,7 +329,11 @@ impl StableIds {
         hasher.update(qualified_name.as_bytes());
         hasher.update(b"\0");
         hasher.update(signature_hint.as_bytes());
-        cgg_core::ids::CallableId::new_u64(allocate(hasher, &mut self.seen_callables))
+        cgg_core::ids::CallableId::new_u64(allocate(
+            hasher,
+            &mut self.seen_callables,
+            &mut self.drawn_callables,
+        ))
     }
 
     /// Allocate a `CallableId` for a rolled-up group node, keyed on the
@@ -327,13 +353,55 @@ impl StableIds {
         hasher.update(level.as_bytes());
         hasher.update(b"\0");
         hasher.update(key.as_bytes());
-        cgg_core::ids::CallableId::new_u64(allocate(hasher, &mut self.seen_callables))
+        cgg_core::ids::CallableId::new_u64(allocate(
+            hasher,
+            &mut self.seen_callables,
+            &mut self.drawn_callables,
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Going on where an identity's stream stands gives the ids that
+    /// reading it from its start each time does.
+    #[test]
+    fn redraws_are_those_of_a_stream_read_from_its_start() {
+        let from_start = |hasher: blake3::Hasher, seen: &mut HashSet<u64>| {
+            let mut xof = hasher.finalize_xof();
+            loop {
+                let id = xof_bits(&mut xof, DEFAULT_BITS);
+                if seen.insert(id) {
+                    return id;
+                }
+            }
+        };
+        let hasher = |name: &str| {
+            let mut h = blake3::Hasher::new();
+            h.update(name.as_bytes());
+            h
+        };
+        let (mut seen, mut drawn) = (HashSet::new(), HashMap::new());
+        let mut plain = HashSet::new();
+        // Another identity holds windows `a` would draw later.
+        let mut ahead = hasher("a").finalize_xof();
+        for i in 0..9 {
+            let id = xof_bits(&mut ahead, DEFAULT_BITS);
+            if i % 4 == 3 {
+                seen.insert(id);
+                plain.insert(id);
+            }
+        }
+        for name in ["a", "a", "b", "a", "a", "b", "a", "a", "a", "a", "c", "b"] {
+            assert_eq!(
+                allocate(hasher(name), &mut seen, &mut drawn),
+                from_start(hasher(name), &mut plain),
+                "{name}"
+            );
+        }
+    }
 
     /// The defect this keyed on: `cgg-walk` reports files under the
     /// root as typed, so hashing the raw path made an id a function of

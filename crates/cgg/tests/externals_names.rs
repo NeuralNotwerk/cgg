@@ -823,13 +823,9 @@ const FIELD_CALLS: &[FieldCalls] = &[
                 "class Box { func send(_ x: Int) {} }\nextension Tmpl { func ext() {} }\n",
             ),
         ],
-        // The extension declares `Tmpl` a type the tree adds to.
-        edges: &[
-            "5 -> Box.send (medium)",
-            "6 -> Box.send (medium)",
-            "7 -> Tmpl.ext (high)",
-        ],
-        listed: &[],
+        // The extension adds `ext` to `Tmpl`, not `send`.
+        edges: &["7 -> Tmpl.ext (high)"],
+        listed: &[5, 6],
     },
     FieldCalls {
         lang: "swift, one import, no extension",
@@ -845,7 +841,7 @@ const FIELD_CALLS: &[FieldCalls] = &[
         listed: &[5, 6],
     },
     FieldCalls {
-        lang: "swift, two imports: whose type it is is unknown",
+        lang: "swift, two imports: whichever has the type, the tree does not",
         files: &[
             (
                 "P.swift",
@@ -854,8 +850,8 @@ const FIELD_CALLS: &[FieldCalls] = &[
             ),
             ("Box.swift", "class Box { func send(_ x: Int) {} }\n"),
         ],
-        edges: &["6 -> Box.send (medium)"],
-        listed: &[],
+        edges: &[],
+        listed: &[6],
     },
     FieldCalls {
         lang: "dart, with an extension method",

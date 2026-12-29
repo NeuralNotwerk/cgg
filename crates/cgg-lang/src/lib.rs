@@ -26,6 +26,7 @@ pub mod csharp_di;
 pub mod deploy;
 pub mod detect;
 pub mod eex;
+pub mod element_values;
 pub mod embedded_sql;
 pub mod erb;
 pub mod externals;
@@ -1157,6 +1158,60 @@ impl KindTable {
     }
 }
 
+/// The kind and field names of a grammar, for a walk that asks them of every
+/// node: [`KindTable`] for any kind, and each field name's search of the
+/// grammar's made once.
+pub(crate) struct Grammar {
+    kinds: Vec<&'static str>,
+    /// The fields by [`Grammar::slot`] of their names.
+    fields: Vec<Vec<(&'static str, u16)>>,
+}
+
+impl Grammar {
+    const SLOTS: usize = 128;
+
+    pub(crate) fn new(language: &tree_sitter::Language) -> Self {
+        let kinds = (0..language.node_kind_count())
+            .map(|id| language.node_kind_for_id(id as u16).unwrap_or(""))
+            .collect();
+        let mut fields = vec![Vec::new(); Self::SLOTS];
+        // Field ids start at 1.
+        for id in 1..=language.field_count() as u16 {
+            if let Some(name) = language.field_name_for_id(id) {
+                fields[Self::slot(name)].push((name, id));
+            }
+        }
+        Grammar { kinds, fields }
+    }
+
+    fn slot(name: &str) -> usize {
+        let b = name.as_bytes();
+        let ends = b.first().zip(b.last());
+        let (first, last) = ends.map_or((0, 0), |(f, l)| (*f as usize, *l as usize));
+        (first * 5 + last * 11 + b.len() * 23) % Self::SLOTS
+    }
+
+    /// `node.kind()`.
+    pub(crate) fn kind(&self, node: tree_sitter::Node<'_>) -> &'static str {
+        match self.kinds.get(node.kind_id() as usize) {
+            Some(k) => k,
+            None => node.kind(),
+        }
+    }
+
+    /// `node.child_by_field_name(name)`.
+    pub(crate) fn field<'t>(
+        &self,
+        node: tree_sitter::Node<'t>,
+        name: &str,
+    ) -> Option<tree_sitter::Node<'t>> {
+        let (_, id) = self.fields[Self::slot(name)]
+            .iter()
+            .find(|(n, _)| *n == name)?;
+        node.child_by_field_id(*id)
+    }
+}
+
 /// Push `node`'s named children onto `stack` so that popping visits them
 /// first to last: the pre-order walk the side-channel collectors make,
 /// without a `Vec` per node. `named_children` resets `cursor` to `node`.
@@ -1484,5 +1539,33 @@ mod tests {
         assert!(ExtractCtx::new(true, &empty).deadcode_signals);
         assert!(!ExtractCtx::new(false, &empty).deadcode_signals);
         assert!(!ExtractCtx::plain().deadcode_signals);
+    }
+
+    /// A name read by id is the one the node gives, `ERROR` included.
+    #[test]
+    fn grammar_reads_kinds_and_fields_by_id() {
+        let language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&language).unwrap();
+        let src = "class A<T> extends B<T> { m(x: T): T { return x ? x : f(x) } }\n\
+            if (a) { b = 1 } else { c } @@ ) let {q = 1} = z;";
+        let tree = parser.parse(src, None).unwrap();
+        assert!(tree.root_node().has_error());
+        let grammar = Grammar::new(&language);
+        let mut stack = vec![tree.root_node()];
+        while let Some(n) = stack.pop() {
+            assert_eq!(grammar.kind(n), n.kind());
+            for f in [
+                "name",
+                "body",
+                "left",
+                "right",
+                "condition",
+                "no such field",
+            ] {
+                assert_eq!(grammar.field(n, f), n.child_by_field_name(f), "{f}");
+            }
+            stack.extend(n.children(&mut n.walk()));
+        }
     }
 }

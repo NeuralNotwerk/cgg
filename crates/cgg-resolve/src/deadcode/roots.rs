@@ -155,6 +155,8 @@ const LIFECYCLE: &[(&str, &[&str])] = &[
     // `<clinit>`: what an `object` runs when it is first used.
     ("kotlin", &["<clinit>", "main"]),
     ("scala", &["<clinit>"]),
+    // The values of fields (`cgg_lang`'s Dart plugin).
+    ("dart", &["<clinit>", "<instance-init>"]),
     (
         "csharp",
         &[

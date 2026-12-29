@@ -621,8 +621,8 @@ fn override_marker_text(a: &str) -> &str {
 
 /// The languages in which a member marked as an override
 /// ([`OVERRIDE_MARKERS`]) is one of a declaration above its class, and whose
-/// classes' bases are read ([`Contracts::outside_declarer`]). Not C++, whose
-/// bases the hierarchy does not hold.
+/// classes' bases are read ([`Contracts::outside_declarer`]; for C++, whose
+/// bases the hierarchy does not hold, [`cpp_outside_declarers`]).
 const MARKS_OVERRIDES: &[&str] = &[
     "java",
     "kotlin",
@@ -633,6 +633,7 @@ const MARKS_OVERRIDES: &[&str] = &[
     "dart",
     "typescript",
     "php",
+    "cpp",
 ];
 
 /// The languages whose classes extend each other's, `lang` among them.
@@ -723,8 +724,9 @@ fn overrides_from_outside(
         .filter(|c| MARKS_OVERRIDES.contains(&c.language.as_str()))
         .filter(|c| is_marked_override(c))
         .collect();
+    let of_rust = contracts.impls_of_outside_traits(facts);
     if marked.is_empty() {
-        return Default::default();
+        return of_rust.into_iter().collect();
     }
     let reached = graph
         .edges
@@ -743,6 +745,9 @@ fn overrides_from_outside(
         })
         .collect();
     let variants = def_variants(facts);
+    let (cpp, marked): (Vec<_>, Vec<_>) =
+        marked.into_iter().partition(|c| c.language == "cpp");
+    let of_cpp = cpp_outside_declarers(&cpp, facts, &reached);
     marked
         .into_iter()
         .filter_map(|c| {
@@ -750,6 +755,43 @@ fn overrides_from_outside(
             contracts
                 .outside_declarer(c, variant, &reached, &values)
                 .map(|base| (c.id, base))
+        })
+        .chain(of_cpp)
+        .chain(of_rust)
+        .collect()
+}
+
+/// [`Contracts::outside_declarer`] for the C++ members among `marked`, whose
+/// classes are told apart by path.
+fn cpp_outside_declarers(
+    marked: &[&CallableNode],
+    facts: &[FileFacts],
+    reached: &std::collections::HashSet<CallableId>,
+) -> Vec<(CallableId, String)> {
+    use crate::cpp_scope::{named_scopes, scope_of};
+    if marked.is_empty() {
+        return Vec::new();
+    }
+    let bases = crate::cpp_scope::CppBases::build(facts);
+    let mut members: std::collections::HashSet<(String, &str)> = Default::default();
+    for d in facts
+        .iter()
+        .filter(|f| f.language == "cpp")
+        .flat_map(|f| &f.definitions)
+    {
+        if let Some(owner) = scope_of(&d.qualified_name) {
+            members.insert((named_scopes(owner), d.simple_name.as_str()));
+        }
+    }
+    marked
+        .iter()
+        .filter(|c| !c.synthetic && !reached.contains(&c.id))
+        .filter_map(|c| {
+            let class = named_scopes(scope_of(&c.qualified_name)?);
+            let name = c.simple_name.as_str();
+            let declares = |path: &str| members.contains(&(path.to_string(), name));
+            let base = bases.outside_above(&class, declares)?;
+            Some((c.id, base.to_string()))
         })
         .collect()
 }
@@ -764,6 +806,8 @@ struct Contracts<'a> {
     derived: std::collections::HashMap<(String, String), Vec<String>>,
     /// (language, bare owner, method) -> callables.
     members: std::collections::HashMap<(&'a str, &'a str, &'a str), Vec<CallableId>>,
+    /// (language, method) -> an owner in `members`, `None` for several.
+    only_owner: std::collections::HashMap<(&'a str, &'a str), Option<&'a str>>,
     /// (language, bare owner) of every declared callable — the types the
     /// graph knows, including Rust traits by their declarations.
     owners: std::collections::HashSet<(&'a str, &'a str)>,
@@ -804,6 +848,14 @@ impl<'a> Contracts<'a> {
                 owners.insert((c.language.as_str(), o));
             }
         }
+        let mut only_owner: std::collections::HashMap<(&str, &str), Option<&str>> =
+            std::collections::HashMap::new();
+        for (lang, owner, name) in members.keys() {
+            only_owner
+                .entry((lang, name))
+                .and_modify(|o| *o = None)
+                .or_insert(Some(owner));
+        }
         let trait_members = crate::crate_scope::rust_trait_members(facts);
         let rust_traits = graph
             .callables
@@ -823,12 +875,38 @@ impl<'a> Contracts<'a> {
         Contracts {
             hierarchy,
             derived,
+            only_owner,
             members,
             owners,
             rust_traits,
             go,
             graph,
         }
+    }
+
+    /// The Rust methods written in an `impl` of a trait that the standard
+    /// library or a crate of the file's manifest declares, with the trait.
+    fn impls_of_outside_traits(&self, facts: &[FileFacts]) -> Vec<(CallableId, String)> {
+        let files: std::collections::HashMap<_, &FileFacts> = facts
+            .iter()
+            .filter(|f| f.language == "rust")
+            .map(|f| (f.file, f))
+            .collect();
+        let impls = self.graph.callables.values().filter(|c| {
+            c.language == "rust" && !c.synthetic && c.trait_impl_target.is_some()
+        });
+        impls
+            .filter_map(|c| {
+                let name = crate::dispatch::type_stem(c.trait_impl_target.as_deref()?);
+                let written = crate::cross_file::rust_trait_path(&c.qualified_name)?;
+                let outside = !self.rust_traits.contains(name)
+                    && crate::cross_file::rust_names_dependency(
+                        files.get(&c.file)?,
+                        written,
+                    );
+                outside.then(|| (c.id, name.to_string()))
+            })
+            .collect()
     }
 
     fn declares_member(&self, lang: &str, owner: &str, name: &str) -> bool {
@@ -1076,6 +1154,12 @@ impl<'a> Contracts<'a> {
     /// The same-named members of the classes below `owner`, transitively
     /// (depth 8), sorted.
     fn overrides_below(&self, lang: &str, owner: &str, name: &str) -> Vec<CallableId> {
+        // Most names no other class declares: nothing to walk for.
+        match self.only_owner.get(&(lang, name)) {
+            None => return Vec::new(),
+            Some(Some(o)) if *o == owner => return Vec::new(),
+            Some(_) => {}
+        }
         let mut out: Vec<CallableId> = Vec::new();
         let mut seen: std::collections::BTreeSet<&str> =
             std::collections::BTreeSet::new();
@@ -1395,6 +1479,34 @@ pub fn analyze(
         } else {
             None
         };
+    }
+
+    // A Rust trait's item is called through each implementation a call
+    // reaches: the trait needs it for as long as one is live.
+    for i in 0..n as u32 {
+        let Some(nd) = category[i as usize].and_then(|_| node_at(i)) else {
+            continue;
+        };
+        if nd.language != "rust" || nd.trait_impl_target.is_some() {
+            continue;
+        }
+        let owner = owner_stem(&nd.qualified_name);
+        let (mut live, mut in_tests) = (false, false);
+        for (s, _) in adjacency.succ(i) {
+            let implements = node_at(s).is_some_and(|x| {
+                x.simple_name == nd.simple_name
+                    && x.trait_impl_target
+                        .as_deref()
+                        .is_some_and(|t| Some(crate::dispatch::type_stem(t)) == owner)
+            });
+            live |= implements && live_prod[s as usize];
+            in_tests |= implements && live_any[s as usize];
+        }
+        if live {
+            category[i as usize] = None;
+        } else if in_tests {
+            category[i as usize] = Some(FindingCategory::OnlyUsedByTests);
+        }
     }
 
     let candidates = category.iter().filter(|c| c.is_some()).count() as u32;
@@ -2410,7 +2522,7 @@ mod tests {
     // impls, so its own in-degree of zero is not evidence of anything —
     // once something shows the method being dispatched to.
     #[test]
-    fn an_implemented_trait_declaration_with_dispatch_evidence_is_capped() {
+    fn an_implemented_trait_declaration_follows_its_implementations() {
         // Holding a trait object is not calling it: no site, no direct
         // call into an impl -> the declaration is genuinely unreferenced.
         let g = trait_surface_graph();
@@ -2445,11 +2557,15 @@ mod tests {
                 .any(|e| e.slug() == "implemented-trait-surface")
         );
 
-        // An ordinary call into an implementation.
+        // A live call into an implementation: the trait needs the item.
         let mut g = trait_surface_graph();
         link(&mut g, 0, 2);
         let r = analyze(&g, &[], &[], &opts_rust_full());
-        assert_eq!(decl_finding(&r).confidence, Confidence::Medium);
+        let reported = |r: &DeadCodeReport| {
+            let mut names = r.findings.iter().map(|f| f.qualified_name.as_str());
+            names.any(|n| n == "crate::Store::put")
+        };
+        assert!(!reported(&r), "{:?}", r.findings);
     }
 
     // WS22: a bodiless declaration whose bodies an enum constant or an

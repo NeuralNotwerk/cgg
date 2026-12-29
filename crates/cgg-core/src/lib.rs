@@ -22,6 +22,7 @@ pub mod audit;
 pub mod cpu;
 pub mod csharp;
 pub mod deadcode;
+pub mod elements;
 pub mod external;
 pub mod externals;
 pub mod facts;
@@ -35,6 +36,7 @@ pub mod kotlin;
 pub mod lang_family;
 pub mod lean;
 pub mod lua;
+pub mod nesting;
 pub mod nix;
 pub mod objc;
 pub mod profile;
@@ -101,14 +103,14 @@ pub use facts::{
     PARTIAL_DECLARATION, ParamField, PropertyAccessor, PropertyUses, PyFacts,
     QUALIFIER_SLOT, RANDOMIZE_HOOK_ATTR, REASSIGNED_LOCAL, RPackage, RUST_FN_BASE,
     RUST_UNIT_BASE, RefRecord, RubyFacts, RubyIvar, RubyLevel, RubyMethod, RubyMixin,
-    RubyType, SQL_TRIGGER_ATTR, STRING_REF_HINT, ScopedType, SymbolLookup, TestRole,
-    TsHiding, TsMemberKind, TsScope, TsScopeMember, TypeSpan, UnifiedDecl,
-    UnreachableRegion, VALUE_REF_HINT, VHDL_ARCHITECTURE_ATTR, VHDL_PROCESS_ATTR,
-    ValueCopy, VhdlAlias, VhdlArg, VhdlBare, VhdlCall, VhdlExpr, VhdlFacts, VhdlObject,
-    VhdlParam, VhdlPart, VhdlSite, VhdlSubprogram, VhdlText, VhdlType, VhdlTypeDef,
-    VhdlUse, ViewRef, Vis, VuexCall, VuexFacts, VuexOn, ZigSite, ZigValue,
-    first_template_arg, is_declaration_file, last_scope_segment, looks_like_type_name,
-    template_pointee,
+    RubyType, RustDeclared, RustMade, SQL_TRIGGER_ATTR, STRING_REF_HINT, ScopedType,
+    SymbolLookup, TestRole, TsHiding, TsMemberKind, TsScope, TsScopeMember, TypeSpan,
+    UnifiedDecl, UnreachableRegion, VALUE_REF_HINT, VHDL_ARCHITECTURE_ATTR,
+    VHDL_PROCESS_ATTR, ValueCopy, VhdlAlias, VhdlArg, VhdlBare, VhdlCall, VhdlExpr,
+    VhdlFacts, VhdlObject, VhdlParam, VhdlPart, VhdlSite, VhdlSubprogram, VhdlText,
+    VhdlType, VhdlTypeDef, VhdlUse, ViewRef, Vis, VuexCall, VuexFacts, VuexOn, ZigSite,
+    ZigValue, first_template_arg, is_declaration_file, last_scope_segment,
+    looks_like_type_name, template_pointee,
 };
 pub use fortran::{
     FortranArg, FortranBinding, FortranEntity, FortranFacts, FortranIndex, FortranScope,

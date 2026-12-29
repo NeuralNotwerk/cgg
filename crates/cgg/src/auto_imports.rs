@@ -84,6 +84,7 @@ fn forget_unbound(facts: &mut [&mut FileFacts]) {
         if !roots.is_empty() && roots.iter().any(|r| slashed(f).starts_with(r)) {
             if let Some(js) = &mut f.js {
                 js.unbound.clear();
+                js.unbound_sites.clear();
             }
         }
     }

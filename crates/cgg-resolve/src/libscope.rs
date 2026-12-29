@@ -587,6 +587,10 @@ pub(crate) struct LibIndex<'a> {
     scala_by_name: HashMap<&'a str, Vec<usize>>,
     /// Scala: file → its types, in source order.
     scala_file_types: HashMap<FileId, Vec<usize>>,
+    /// Scala: file → the spans of those types, in the same order.
+    scala_bodies: HashMap<FileId, cgg_core::nesting::NestedSpans>,
+    /// Scala: file and simple name → its named types, in source order.
+    scala_named_here: HashMap<FileId, HashMap<&'a str, Vec<usize>>>,
     /// File → the type names it writes ([`FileFacts::written_types`]).
     scala_written: HashMap<FileId, HashSet<&'a str>>,
     /// Scala: file → import table.
@@ -1582,6 +1586,8 @@ impl<'a> LibIndex<'a> {
                     self.scala_by_fqn.entry(fqn).or_default().push(i);
                     let simple = t.name.rsplit('.').next().unwrap_or(&t.name);
                     self.scala_by_name.entry(simple).or_default().push(i);
+                    let here = self.scala_named_here.entry(f.file).or_default();
+                    here.entry(simple).or_default().push(i);
                 }
             }
             self.scala_fields.extend(f.class_fields.iter().map(|c| {
@@ -1655,6 +1661,14 @@ impl<'a> LibIndex<'a> {
         };
         // Implicit classes, by type, with the type their value has.
         let mut implicit: Vec<(usize, FileId, ExtensionOf, bool)> = Vec::new();
+        self.scala_bodies = self
+            .scala_file_types
+            .iter()
+            .map(|(file, here)| {
+                let spans = here.iter().map(|&i| self.scala_types[i].span).collect();
+                (*file, cgg_core::nesting::NestedSpans::new(spans))
+            })
+            .collect();
         for c in ids {
             if let Some(header) = clauses.get(&(c.file, c.start_byte)) {
                 let of = extension_of(c.file, header);
@@ -1662,12 +1676,14 @@ impl<'a> LibIndex<'a> {
                 let name = c.simple_name.as_str();
                 self.scala_extensions.entry(name).or_default().push(ext);
             }
-            let Some(here) = self.scala_file_types.get(&c.file) else {
-                continue;
-            };
-            let inner = here
-                .iter()
-                .copied()
+            let mut around = self.scala_holding(c.file, c.start_byte);
+            // One that spans nothing may also stand at the end of a body.
+            if c.start_byte == c.end_byte && c.start_byte > 0 {
+                around.extend(self.scala_holding(c.file, c.start_byte - 1));
+                around.sort_unstable();
+            }
+            let inner = around
+                .into_iter()
                 .filter(|&i| {
                     let (s, e) = self.scala_types[i].span;
                     s <= c.start_byte && c.end_byte <= e
@@ -2046,17 +2062,10 @@ impl<'a> LibIndex<'a> {
         // The same file: a type it declares by this simple path.
         if rest.is_none() {
             let local: Vec<usize> = self
-                .scala_file_types
-                .get(&file)
-                .into_iter()
-                .flatten()
+                .scala_named_in(file, head)
+                .iter()
                 .copied()
-                .filter(|&i| {
-                    let u = &self.scala_types[i];
-                    u.kind != "object"
-                        && u.kind != "anon"
-                        && u.path.rsplit('.').next() == Some(head)
-                })
+                .filter(|&i| self.scala_is_class(i))
                 .collect();
             if local.len() == 1 {
                 return Some((local, false));
@@ -2136,15 +2145,7 @@ impl<'a> LibIndex<'a> {
         r: &RefRecord,
         fits: &dyn Fn(&[CallableId]) -> bool,
     ) -> Option<Scoped> {
-        let here = self.scala_file_types.get(&file)?;
-        let mut around: Vec<usize> = here
-            .iter()
-            .copied()
-            .filter(|&i| {
-                let (s, e) = self.scala_types[i].span;
-                s <= r.site_byte && r.site_byte < e
-            })
-            .collect();
+        let mut around = self.scala_holding(file, r.site_byte);
         around.sort_by_key(|&i| {
             let (s, e) = self.scala_types[i].span;
             (e - s, s)
@@ -2166,7 +2167,8 @@ impl<'a> LibIndex<'a> {
         let im = self.scala_imports.get(&file)?.at(r.site_byte);
         let target = im.exact.get(&r.name)?;
         let (owner, _) = target.rsplit_once('.')?;
-        let pkg = here.first().map_or("", |&i| self.scala_types[i].package);
+        let first = self.scala_file_types.get(&file).and_then(|v| v.first());
+        let pkg = first.map_or("", |&i| self.scala_types[i].package);
         let in_tree = |p: &str| {
             self.scala_packages.contains(p) || self.scala_by_fqn.contains_key(p)
         };
@@ -2201,17 +2203,14 @@ impl<'a> LibIndex<'a> {
         def_start: u32,
     ) -> bool {
         let innermost = |f: FileId, b: u32| {
-            self.scala_file_types.get(&f).and_then(|ix| {
-                ix.iter()
-                    .map(|&i| &self.scala_types[i])
-                    .filter(|t| {
-                        !t.path.is_empty()
-                            && matches!(t.kind, "class" | "trait" | "object" | "enum")
-                            && t.span.0 <= b
-                            && b < t.span.1
-                    })
-                    .min_by_key(|t| t.span.1 - t.span.0)
-            })
+            self.scala_holding(f, b)
+                .into_iter()
+                .map(|i| &self.scala_types[i])
+                .filter(|t| {
+                    !t.path.is_empty()
+                        && matches!(t.kind, "class" | "trait" | "object" | "enum")
+                })
+                .min_by_key(|t| t.span.1 - t.span.0)
         };
         let (Some(a), Some(b)) = (innermost(file, site), innermost(def_file, def_start))
         else {
@@ -2291,10 +2290,7 @@ impl<'a> LibIndex<'a> {
             return self.scala_package_member(file, r, rh);
         };
         let here: &[usize] = self.scala_file_types.get(&file).map_or(&[], Vec::as_slice);
-        if here
-            .iter()
-            .any(|&i| self.scala_types[i].path.rsplit('.').next() == Some(head))
-        {
+        if !self.scala_named_in(file, head).is_empty() {
             return None;
         }
         let pkg = here.first().map_or("", |&i| self.scala_types[i].package);
@@ -2405,14 +2401,12 @@ impl<'a> LibIndex<'a> {
         }
         let here = self.scala_file_types.get(&file)?;
         let package = self.scala_types[*here.first()?].package;
-        let named =
-            |i: &&usize| self.scala_types[**i].path.rsplit('.').next() == Some(name);
-        let own: Vec<&str> = here
+        let own: Vec<&str> = self
+            .scala_named_in(file, name)
             .iter()
-            .filter(named)
             .map(|&i| self.scala_types[i].path)
             .collect();
-        let nested = self.scala_nested_at(here, name, r.site_byte);
+        let nested = self.scala_nested_at(file, name, r.site_byte);
         let im = self.scala_imports.get(&file)?.at(r.site_byte);
         let typed = |p: &str| self.scala_by_fqn.get(&format!("{p}.{name}"));
         let mut imported: Vec<&str> = im
@@ -2456,14 +2450,28 @@ impl<'a> LibIndex<'a> {
         !matches!(self.scala_types[t].kind, "object" | "anon")
     }
 
+    /// The types of `file` whose span holds `at`, in source order.
+    fn scala_holding(&self, file: FileId, at: u32) -> Vec<usize> {
+        let (Some(here), Some(bodies)) = (
+            self.scala_file_types.get(&file),
+            self.scala_bodies.get(&file),
+        ) else {
+            return Vec::new();
+        };
+        let around = bodies.holding(at).into_iter();
+        around.map(|n| here[n as usize]).collect()
+    }
+
+    /// The named types of `file` with this simple name, in source order.
+    fn scala_named_in(&self, file: FileId, name: &str) -> &[usize] {
+        let named = self.scala_named_here.get(&file).and_then(|m| m.get(name));
+        named.map_or(&[], Vec::as_slice)
+    }
+
     /// The types around `site` in `file`, innermost first.
     fn scala_around(&self, file: FileId, site: u32) -> Vec<usize> {
-        let here = self.scala_file_types.get(&file).into_iter().flatten();
         let span = |i: &usize| self.scala_types[*i].span;
-        let mut around: Vec<usize> = here
-            .copied()
-            .filter(|i| span(i).0 <= site && site < span(i).1)
-            .collect();
+        let mut around = self.scala_holding(file, site);
         around.sort_by_key(|i| (span(i).1 - span(i).0, span(i).0));
         around
     }
@@ -2550,27 +2558,25 @@ impl<'a> LibIndex<'a> {
         })
     }
 
-    /// The types of `here`, one file's, that are named `name` and nested in
+    /// The types of `file` that are named `name` and nested in
     /// a type around `site`: those of the innermost one (`Optimize` of the
     /// suite the call is in, not of the next suite).
-    fn scala_nested_at(&self, here: &[usize], name: &str, site: u32) -> Vec<usize> {
+    fn scala_nested_at(&self, file: FileId, name: &str, site: u32) -> Vec<usize> {
         let spans = |i: usize| self.scala_types[i].span;
         let holds = |(a, b): (u32, u32), at: u32| a <= at && at < b;
         let mut best: Vec<usize> = Vec::new();
         let mut inner = u32::MAX;
-        for &i in here {
+        for &i in self.scala_named_in(file, name) {
             let t = &self.scala_types[i];
-            let Some((_, last)) = t.path.rsplit_once('.') else {
-                continue;
-            };
-            if last != name {
+            if !t.path.contains('.') {
                 continue;
             }
-            let around = here
-                .iter()
-                .filter(|&&o| o != i && !self.scala_types[o].path.is_empty())
-                .map(|&o| spans(o))
-                .filter(|&s| holds(s, t.span.0) && s.1 >= t.span.1)
+            let around = self
+                .scala_holding(file, t.span.0)
+                .into_iter()
+                .filter(|&o| o != i && !self.scala_types[o].path.is_empty())
+                .map(spans)
+                .filter(|&s| s.1 >= t.span.1)
                 .min_by_key(|s| s.1 - s.0);
             let Some(around) = around.filter(|&s| holds(s, site)) else {
                 continue;
@@ -5175,7 +5181,7 @@ impl PhpIndex {
     }
 
     /// The FQN of the class a PHP method belongs to.
-    fn owner_fqn(&self, n: &cgg_core::graph::CallableNode) -> Option<String> {
+    pub(crate) fn owner_fqn(&self, n: &cgg_core::graph::CallableNode) -> Option<String> {
         let (owner, _) = n.qualified_name.split_once("::")?;
         Some(self.own_class(n.file, n.start_byte, owner))
     }

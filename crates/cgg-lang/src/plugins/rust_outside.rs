@@ -16,7 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-use cgg_core::{FileFacts, OutsideReceiver};
+use cgg_core::{FileFacts, OutsideReceiver, RustDeclared, RustMade};
 use tree_sitter::Node;
 
 /// What a value is made of: a node of [`Pass::origins`].
@@ -31,6 +31,10 @@ enum Made<'t> {
     Builtin,
     Type(String),
     Through(Origin, &'t str),
+    /// What a declaration of another file says.
+    Declared(RustDeclared),
+    /// A type of the tree, by its bare name. Only [`Pass::value`] yields it.
+    Own(&'t str),
     Both(Origin, Origin),
 }
 
@@ -224,6 +228,10 @@ struct Pass<'a> {
     origins: Vec<Made<'a>>,
     /// The names a `use` brings from another crate, with their path.
     imported: HashMap<String, String>,
+    /// The names a `use` brings from the crate itself, with their path.
+    own_uses: HashMap<String, String>,
+    /// The type parameters in scope.
+    generics: Vec<&'a str>,
     /// `(struct, field)` and `(owner or "", function)`: what this file
     /// declares them to be. `None` where two declarations share the key.
     fields: HashMap<(&'a str, &'a str), Option<Origin>>,
@@ -235,11 +243,21 @@ struct Pass<'a> {
     /// The type or trait whose body is being walked.
     owner: &'a str,
     out: Vec<OutsideReceiver>,
+    made: Vec<RustMade>,
+    types: Vec<String>,
 }
 
 pub(super) fn record(root: Node, source: &[u8], facts: &mut FileFacts) {
     let mut imported: HashMap<String, String> = HashMap::new();
     let mut unclear: HashSet<String> = HashSet::new();
+    let mut own_uses: HashMap<String, String> = HashMap::new();
+    // `mod other;`: `other::T` is the crate's own.
+    let text = |n: Node| std::str::from_utf8(&source[n.byte_range()]).unwrap_or("");
+    for m in named(root).iter().filter(|c| c.kind() == "mod_item") {
+        let name = m.child_by_field_name("name").map_or("", text);
+        own_uses.insert(name.to_string(), format!("self::{name}"));
+    }
+    let modules: HashSet<String> = own_uses.keys().cloned().collect();
     for i in &facts.imports {
         if !matches!(i.kind.as_str(), "use" | "pub-use") {
             continue;
@@ -251,32 +269,40 @@ pub(super) fn record(root: Node, source: &[u8], facts: &mut FileFacts) {
             &i.alias
         };
         let outside = path.contains("::")
-            && !matches!(path.split("::").next(), Some("crate" | "self" | "super"));
+            && !path.split("::").next().is_some_and(|head| {
+                matches!(head, "crate" | "self" | "super") || modules.contains(head)
+            });
         // One name, two `use`s: only one of them is in scope at a site.
+        if !outside {
+            own_uses.insert(name.to_string(), path.to_string());
+        }
         if !outside || imported.get(name).is_some_and(|p| p != path) {
             unclear.insert(name.to_string());
         }
         imported.insert(name.to_string(), path.to_string());
     }
     imported.retain(|name, _| !unclear.contains(name));
-    if imported.is_empty() {
-        return;
-    }
     let mut pass = Pass {
         source,
         g: grammar(root),
         origins: vec![Made::Builtin],
         imported,
+        own_uses,
+        generics: Vec::new(),
         fields: HashMap::new(),
         returns: HashMap::new(),
         env: Vec::new(),
         floor: 0,
         owner: "",
         out: Vec::new(),
+        made: Vec::new(),
+        types: Vec::new(),
     };
     pass.declarations(root, "");
     pass.walk(root);
     facts.rust_outside_receivers = pass.out;
+    facts.rust_made = pass.made;
+    facts.rust_types = pass.types;
 }
 
 fn named<'t>(n: Node<'t>) -> Vec<Node<'t>> {
@@ -314,6 +340,9 @@ impl<'a> Pass<'a> {
     /// The fields and return types the file writes down.
     fn declarations(&mut self, n: Node, owner: &'a str) {
         for c in named(n) {
+            if let "struct_item" | "enum_item" | "union_item" | "type_item" = c.kind() {
+                self.types.push(self.field_text(c, "name").to_string());
+            }
             match c.kind() {
                 "impl_item" | "trait_item" | "mod_item" => {
                     let owner = if c.kind() == "mod_item" {
@@ -328,8 +357,14 @@ impl<'a> Pass<'a> {
                 "function_item" | "function_signature_item" => {
                     let ret = c.child_by_field_name("return_type");
                     let ret = ret.and_then(|t| self.of_type(t));
-                    let key = (owner, self.field_text(c, "name"));
-                    declare(&mut self.returns, key, ret);
+                    let name = self.field_text(c, "name");
+                    let of = if owner.is_empty() {
+                        RustDeclared::Function(name.to_string())
+                    } else {
+                        RustDeclared::Method(owner.to_string(), name.to_string())
+                    };
+                    self.note_made(of, c, ret);
+                    declare(&mut self.returns, (owner, name), ret);
                 }
                 "struct_item" => {
                     let name = self.field_text(c, "name");
@@ -337,13 +372,77 @@ impl<'a> Pass<'a> {
                         if f.kind() == "field_declaration" {
                             let ty = f.child_by_field_name("type");
                             let ty = ty.and_then(|t| self.of_type(t));
-                            let key = (name, self.field_text(f, "name"));
-                            declare(&mut self.fields, key, ty);
+                            let field = self.field_text(f, "name");
+                            let of = RustDeclared::Field(name.into(), field.into());
+                            self.note_made(of, f, ty);
+                            declare(&mut self.fields, (name, field), ty);
                         }
                     }
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn note_made(&mut self, of: RustDeclared, at: Node, ty: Option<Origin>) {
+        let types = ty.map(|o| self.parts_of(o).types);
+        self.made.push(RustMade {
+            of,
+            start_byte: at.start_byte() as u32,
+            types,
+        });
+    }
+
+    /// The type of the tree a written type names, behind references.
+    fn own_type(&self, t: Node) -> Option<&'a str> {
+        match t.kind() {
+            "reference_type" => self.own_type(t.child_by_field_name("type")?),
+            "generic_type" => self.own_type(t.child_by_field_name("type")?),
+            "type_identifier" => {
+                let name = self.text(t);
+                let own = !self.imported.contains_key(name)
+                    && !self.generics.contains(&name)
+                    && !PRELUDE_TYPES.contains(&name);
+                if name == "Self" {
+                    return Some(self.owner).filter(|o| !o.is_empty());
+                }
+                own.then_some(name)
+            }
+            "scoped_type_identifier" => {
+                let text = self.text(t);
+                let head = text.split("::").next()?;
+                let own = !self.imported.contains_key(head) && !text.contains('<');
+                own.then(|| text.rsplit("::").next()).flatten()
+            }
+            _ => None,
+        }
+    }
+
+    /// What a parameter or variable of a written type holds.
+    fn of_declared(&mut self, t: Node) -> Option<Origin> {
+        self.of_type(t).or_else(|| {
+            let own = self.own_type(t)?;
+            Some(self.origin(Made::Own(own)))
+        })
+    }
+
+    fn own(&self, o: Origin) -> Option<&'a str> {
+        match self.origins[o as usize] {
+            Made::Own(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// The type parameters `n` adds, until the caller truncates them.
+    fn open_generics(&mut self, n: Node) {
+        let Some(params) = n.child_by_field_name("type_parameters") else {
+            return;
+        };
+        for p in named(params) {
+            let name = p.child_by_field_name("name").unwrap_or(p);
+            let text = self.text(name);
+            self.generics
+                .push(text.split([':', ' ']).next().unwrap_or(text));
         }
     }
 
@@ -388,6 +487,7 @@ impl<'a> Pass<'a> {
                     || rest.contains(['<', ' '])
                     || matches!(head, "crate" | "self" | "super")
                     || head.starts_with(char::is_uppercase)
+                    || self.own_uses.contains_key(head)
                 {
                     return None;
                 }
@@ -418,8 +518,14 @@ impl<'a> Pass<'a> {
                 self.env.push((self.text(pattern), origin));
             }
             "scoped_identifier" | "type_identifier" | "scoped_type_identifier" => {}
+            "mut_pattern" | "ref_pattern" | "reference_pattern" => {
+                for c in named(pattern) {
+                    self.bind(c, origin);
+                }
+            }
             // `n @ Some(_)`, `Some(x)`, `(a, b)`, `P { x, y: z }`.
             _ => {
+                let origin = origin.filter(|o| self.own(*o).is_none());
                 let ctor = pattern.child_by_field_id(self.g.ty).map(|t| t.id());
                 for c in named(pattern) {
                     if Some(c.id()) != ctor {
@@ -437,7 +543,7 @@ impl<'a> Pass<'a> {
         for p in named(params) {
             if p.kind() == "parameter" {
                 let ty = p.child_by_field_id(self.g.ty);
-                let ty = ty.and_then(|t| self.of_type(t));
+                let ty = ty.and_then(|t| self.of_declared(t));
                 if let Some(pat) = p.child_by_field_id(self.g.pattern) {
                     self.bind(pat, ty);
                 }
@@ -472,12 +578,21 @@ impl<'a> Pass<'a> {
     /// Walk an expression, statement or item, and say what its value is
     /// made of.
     fn walk(&mut self, n: Node) -> Option<Origin> {
+        self.value(n).filter(|o| self.own(*o).is_none())
+    }
+
+    /// [`Self::walk`], a value of a type of the tree included.
+    fn value(&mut self, n: Node) -> Option<Origin> {
         match self.kind(n) {
             K::Skip => None,
             K::Literal => Some(BUILTIN),
             K::Name => self.lookup(self.text(n)),
+            K::First if n.kind() == "parenthesized_expression" => {
+                self.value(n.named_child(0)?)
+            }
             K::First => self.walk_all(n),
-            K::Reference => self.walk_field(n, self.g.value),
+            K::Reference => self.value(n.child_by_field_id(self.g.value)?),
+            K::Unary if self.text(n).starts_with('*') => self.value(n.named_child(0)?),
             K::Unary => self.walk_all(n),
             K::Index => {
                 let mut parts = named(n).into_iter();
@@ -501,11 +616,15 @@ impl<'a> Pass<'a> {
             }
             K::Field => {
                 let base = n.child_by_field_id(self.g.value)?;
+                let field = self.text(n.child_by_field_id(self.g.field)?);
                 if base.kind() == "self" {
-                    let field = self.text(n.child_by_field_id(self.g.field)?);
-                    return *self.fields.get(&(self.owner, field))?;
+                    return self.field_of(self.owner, field);
                 }
-                self.walk(base)
+                let held = self.value(base)?;
+                match self.own(held) {
+                    Some(own) => self.field_of(own, field),
+                    None => Some(held),
+                }
             }
             K::Call => self.walk_call(n),
             K::Closure => {
@@ -574,10 +693,12 @@ impl<'a> Pass<'a> {
                 Some(BUILTIN)
             }
             K::Let => {
-                let value = self.walk_field(n, self.g.value);
+                let value = n
+                    .child_by_field_id(self.g.value)
+                    .and_then(|v| self.value(v));
                 self.walk_field(n, self.g.alternative);
                 let made = match n.child_by_field_id(self.g.ty) {
-                    Some(t) => self.of_type(t),
+                    Some(t) => self.of_declared(t),
                     None => value,
                 };
                 if let Some(p) = n.child_by_field_id(self.g.pattern) {
@@ -598,14 +719,19 @@ impl<'a> Pass<'a> {
                         self.walk_tokens(t);
                     }
                 }
-                PLAIN_MACROS
-                    .contains(&self.field_text(n, "macro"))
-                    .then_some(BUILTIN)
+                let name = self.field_text(n, "macro");
+                if name == "vec" {
+                    return self.of_vec(n);
+                }
+                PLAIN_MACROS.contains(&name).then_some(BUILTIN)
             }
             K::Impl => {
                 let owner = self.owner_of(n);
                 let outer = std::mem::replace(&mut self.owner, owner);
+                let generics = self.generics.len();
+                self.open_generics(n);
                 self.walk_field(n, self.g.body);
+                self.generics.truncate(generics);
                 self.owner = outer;
                 None
             }
@@ -613,8 +739,11 @@ impl<'a> Pass<'a> {
             K::Function => {
                 let (mark, floor) = (self.env.len(), self.floor);
                 self.floor = mark;
+                let generics = self.generics.len();
+                self.open_generics(n);
                 self.bind_params(n, None);
                 self.walk_field(n, self.g.body);
+                self.generics.truncate(generics);
                 self.env.truncate(mark);
                 self.floor = floor;
                 Some(BUILTIN)
@@ -631,6 +760,29 @@ impl<'a> Pass<'a> {
                 }
             }
         }
+    }
+
+    /// What the field `field` of the tree's type `owner` holds, as this file
+    /// or the one declaring it says.
+    fn field_of(&mut self, owner: &str, field: &str) -> Option<Origin> {
+        match self.fields.get(&(owner, field)) {
+            Some(known) => *known,
+            None => self.declared(owner, RustDeclared::Field(owner.into(), field.into())),
+        }
+    }
+
+    fn result_of(&mut self, owner: &str, method: &str) -> Option<Origin> {
+        match self.returns.get(&(owner, method)) {
+            Some(known) => *known,
+            None => {
+                self.declared(owner, RustDeclared::Method(owner.into(), method.into()))
+            }
+        }
+    }
+
+    fn declared(&mut self, owner: &str, of: RustDeclared) -> Option<Origin> {
+        let known = !owner.is_empty() && !self.generics.contains(&owner);
+        known.then(|| self.origin(Made::Declared(of)))
     }
 
     fn scope_of(&self, name: &str) -> Option<Option<Origin>> {
@@ -676,9 +828,13 @@ impl<'a> Pass<'a> {
         let method = self.text(callee.child_by_field_id(self.g.field)?);
         if recv.kind() == "self" {
             self.walk_args(&args);
-            return *self.returns.get(&(self.owner, method))?;
+            return self.result_of(self.owner, method).filter(|_| !stated);
         }
-        let held = self.walk(recv);
+        let held = self.value(recv);
+        if let Some(own) = held.and_then(|o| self.own(o)) {
+            self.walk_args(&args);
+            return self.result_of(own, method).filter(|_| !stated);
+        }
         if let Some(o) = held {
             self.note(method, call.start_byte(), o);
         }
@@ -707,15 +863,55 @@ impl<'a> Pass<'a> {
         made.drain(..).next()?
     }
 
-    /// What a function of this file is declared to return.
-    fn of_function(&self, callee: Node) -> Option<Origin> {
+    /// What a function of the tree is declared to return.
+    fn of_function(&mut self, callee: Node) -> Option<Origin> {
         let text = self.text(callee);
         match text.rsplit_once("::") {
             None if self.scope_of(text).is_some() => None,
-            None => *self.returns.get(&("", text))?,
-            Some(("Self", name)) => *self.returns.get(&(self.owner, name))?,
-            Some(_) => None,
+            None => match self.returns.get(&("", text)) {
+                Some(known) => *known,
+                None => {
+                    let path = self.own_uses.get(text).or(self.imported.get(text))?;
+                    let of = RustDeclared::Function(path.clone());
+                    Some(self.origin(Made::Declared(of)))
+                }
+            },
+            Some(("Self", name)) => self.result_of(self.owner, name),
+            Some((path, _)) if path.contains(['<', ' ']) => None,
+            Some((path, name)) => {
+                let (head, rest) = path.split_once("::").unwrap_or((path, ""));
+                let last = path.rsplit("::").next().unwrap_or(path);
+                if last.starts_with(char::is_uppercase) {
+                    let outside = self.imported.contains_key(head);
+                    return (!outside).then(|| self.result_of(last, name)).flatten();
+                }
+                let uses = self.own_uses.get(head).or(self.imported.get(head));
+                let mut full = uses.map_or(head, String::as_str).to_string();
+                for part in [rest, name].into_iter().filter(|p| !p.is_empty()) {
+                    full.push_str("::");
+                    full.push_str(part);
+                }
+                Some(self.origin(Made::Declared(RustDeclared::Function(full))))
+            }
         }
+    }
+
+    /// `vec![a, b]` of plain names: they are of one type.
+    fn of_vec(&self, call: Node) -> Option<Origin> {
+        let tokens = named(call).into_iter().find(|t| t.kind() == "token_tree")?;
+        let inner = self.text(tokens);
+        let mut names = inner
+            .get(1..inner.len().checked_sub(1)?)?
+            .split(',')
+            .map(|n| n.trim().trim_start_matches('&'))
+            .filter(|n| !n.is_empty());
+        let of = |name: &str| {
+            let plain = name.chars().all(|c| c.is_alphanumeric() || c == '_');
+            let made = self.lookup(name).filter(|_| plain)?;
+            self.own(made).is_none().then_some(made)
+        };
+        let first = of(names.next()?)?;
+        names.all(|n| of(n).is_some()).then_some(first)
     }
 
     /// `matches!(n.kind(), "a" | "b")`: a macro's arguments are tokens, in
@@ -739,7 +935,8 @@ impl<'a> Pass<'a> {
                 continue;
             }
             let recv = self.text(kids[i - 2]);
-            let Some(o) = self.lookup(recv) else { continue };
+            let known = self.lookup(recv).filter(|o| self.own(*o).is_none());
+            let Some(o) = known else { continue };
             // A closure among the tokens may bind the name anew.
             let rebound = kids.windows(2).any(|w| {
                 w[0].kind() == "|"
@@ -757,7 +954,17 @@ impl<'a> Pass<'a> {
         if cgg_core::stdlib::stdlib_names("rust").is_some_and(|s| s.contains(method)) {
             return;
         }
-        let (mut types, mut via) = (Vec::new(), Vec::new());
+        let made = self.parts_of(origin);
+        self.out.push(OutsideReceiver {
+            site_byte: at as u32,
+            method: method.to_string(),
+            ..made
+        });
+    }
+
+    /// What `origin` is made of in the end.
+    fn parts_of(&self, origin: Origin) -> OutsideReceiver {
+        let mut made = OutsideReceiver::default();
         let mut seen: HashSet<Origin> = HashSet::new();
         let mut open = vec![origin];
         while let Some(o) = open.pop() {
@@ -765,25 +972,23 @@ impl<'a> Pass<'a> {
                 continue;
             }
             match &self.origins[o as usize] {
-                Made::Builtin => {}
-                Made::Type(path) => types.push(path.clone()),
+                Made::Builtin | Made::Own(_) => {}
+                Made::Type(path) => made.types.push(path.clone()),
+                Made::Declared(of) => made.from.push(of.clone()),
                 Made::Through(from, m) => {
-                    via.push((*m).to_string());
+                    made.via.push((*m).to_string());
                     open.push(*from);
                 }
                 Made::Both(a, b) => open.extend([*a, *b]),
             }
         }
-        for v in [&mut types, &mut via] {
+        for v in [&mut made.types, &mut made.via] {
             v.sort_unstable();
             v.dedup();
         }
-        self.out.push(OutsideReceiver {
-            site_byte: at as u32,
-            method: method.to_string(),
-            types,
-            via,
-        });
+        made.from.sort_unstable();
+        made.from.dedup();
+        made
     }
 }
 

@@ -309,7 +309,11 @@ fn handed(
 
 /// The constructor parameters the file's classes keep in a field, and the
 /// functions it may hand to constructors.
-pub(super) fn stored(root: Node, source: &[u8]) -> (Vec<JsStoredParam>, Vec<JsHanded>) {
+pub(super) fn stored(
+    root: Node,
+    source: &[u8],
+    grammar: &crate::Grammar,
+) -> (Vec<JsStoredParam>, Vec<JsHanded>) {
     // Neither `new X(…)` nor a constructor: nothing to read.
     if !holds(source, "new ") && !holds(source, "constructor") {
         return Default::default();
@@ -322,7 +326,8 @@ pub(super) fn stored(root: Node, source: &[u8]) -> (Vec<JsStoredParam>, Vec<JsHa
     let mut c = root.walk();
     let mut stack: Vec<(Node, Option<u32>, bool)> = vec![(root, None, false)];
     while let Some((n, mut this, in_class)) = stack.pop() {
-        match n.kind() {
+        let kind = grammar.kind(n);
+        match kind {
             "method_definition" => {
                 let start = n.start_byte() as u32;
                 let mut c = n.walk();
@@ -339,7 +344,11 @@ pub(super) fn stored(root: Node, source: &[u8]) -> (Vec<JsStoredParam>, Vec<JsHa
                 }
             }
             "class" | "class_declaration" | "abstract_class_declaration" => this = None,
-            _ if is_function(n) => this = None,
+            "function_declaration"
+            | "function_expression"
+            | "function"
+            | "generator_function"
+            | "generator_function_declaration" => this = None,
             // `this.check = check`, `this.check = check || noop`
             "assignment_expression" => {
                 if let (Some(method), Some(l), Some(r)) = (

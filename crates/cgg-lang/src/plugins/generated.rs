@@ -58,6 +58,7 @@ pub(crate) fn emit(
         })
         .map(|d| (d.start_byte, d.end_byte))
         .collect();
+    let spans = cgg_core::nesting::NestedSpans::new(spans);
     let newlines: Vec<u32> = source
         .iter()
         .enumerate()
@@ -82,8 +83,9 @@ pub(crate) fn emit(
             continue;
         }
         let inside_member = |b: u32| {
-            spans.iter().any(|&(s, e)| {
-                s <= b && b < e && s >= m.body.0 && e <= m.body.1 && (s, e) != m.body
+            spans.holding(b).into_iter().any(|i| {
+                let (s, e) = spans.span(i);
+                s >= m.body.0 && e <= m.body.1 && (s, e) != m.body
             })
         };
         let Some(b) = (m.near.0..m.near.1)
