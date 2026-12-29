@@ -2227,10 +2227,11 @@ impl Read {
                     });
                 }
             }
-            // JS/TS and Dart: a class without a member is recorded here only.
+            // JS/TS, Dart and Swift: a class without a member is recorded here
+            // only.
             for v in &f.view_refs {
                 if v.kind != cgg_lang::plugins::CLASS_BASES_KIND
-                    || space(&f.language) != Space::Module
+                    || space(&f.language) != Space::Module && f.language != "swift"
                 {
                     continue;
                 }

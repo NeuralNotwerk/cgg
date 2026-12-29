@@ -95,18 +95,32 @@ impl LanguagePlugin for SwiftPlugin {
         if path.file_name().is_some_and(|n| n == "Package.swift") {
             record_targets(tree.root_node(), source, &mut facts);
         }
+        facts.elements =
+            crate::element_values::collect(false, tree, source).map(Box::new);
         facts
     }
 }
 
 /// ``func `adds two numbers`()``: the spaces in a raw identifier the file
-/// declares, which the grammar takes for its end, as `_`.
+/// declares, which the grammar takes for its end, as `_`. So a `"` or `\` in
+/// the name of a function.
 fn joined_raw_identifiers(source: &[u8]) -> Option<Vec<u8>> {
     let mut spaced: Vec<(usize, usize)> = Vec::new();
     let mut declared: HashSet<&[u8]> = HashSet::new();
+    // A `"` ends the scan of any other name: a string may hold one backtick.
+    let quoted = quoted_functions(source);
+    declared.extend(&quoted);
     let mut at = 0;
     while let Some(open) = source[at..].iter().position(|b| *b == b'`') {
         let open = at + open;
+        if !quoted.is_empty()
+            && let Some(name) = in_backticks(source, open)
+            && quoted.contains(name)
+        {
+            at = open + name.len();
+            spaced.push((open, at));
+            continue;
+        }
         let inner = source[open + 1..]
             .iter()
             .take_while(|b| !matches!(b, b'`' | b'\n' | b'"' | b'\\'));
@@ -134,12 +148,38 @@ fn joined_raw_identifiers(source: &[u8]) -> Option<Vec<u8>> {
     let mut out = source.to_vec();
     for (open, close) in spaced {
         if declared.contains(&source[open..close]) {
-            for b in out[open..close].iter_mut().filter(|b| **b == b' ') {
+            let name = out[open..close].iter_mut();
+            for b in name.filter(|b| matches!(**b, b' ' | b'"' | b'\\')) {
                 *b = b'_';
             }
         }
     }
     Some(out)
+}
+
+/// The name that starts at the backtick `open`, up to the next one on its
+/// line.
+fn in_backticks(source: &[u8], open: usize) -> Option<&[u8]> {
+    let end = source[open + 1..]
+        .iter()
+        .position(|b| matches!(b, b'`' | b'\n'))?;
+    let name = &source[open..open + end + 2];
+    name.ends_with(b"`").then_some(name)
+}
+
+/// The functions declared under a name with a `"` or `\` in it.
+fn quoted_functions(source: &[u8]) -> HashSet<&[u8]> {
+    let mut out = HashSet::new();
+    let text = std::str::from_utf8(source).unwrap_or("");
+    for open in text.match_indices("func `").map(|(i, _)| i + 5) {
+        if let Some(name) = in_backticks(source, open)
+            && name.iter().any(|b| matches!(b, b'"' | b'\\'))
+            && matches!(source.get(open + name.len()), Some(b'(' | b'<'))
+        {
+            out.insert(name);
+        }
+    }
+    out
 }
 
 /// The targets a package manifest declares: each `.target(name: "Core",

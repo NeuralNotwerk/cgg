@@ -20,7 +20,7 @@ pub mod csharp;
 pub(crate) mod csharp_properties;
 pub mod dart;
 mod dart_flow;
-mod dart_headers;
+pub(crate) mod dart_headers;
 mod dart_properties;
 pub mod dynuse;
 pub mod elixir;

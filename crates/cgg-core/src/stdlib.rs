@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 pub mod csharp_types;
+pub mod element_types;
 pub mod python_types;
 pub mod sql_text;
 pub use sql_text::{
@@ -2691,6 +2692,145 @@ pub const OBJC_SAME_TYPE_SELECTORS: &[&str] = &[
     "self",
     "retain",
     "autorelease",
+];
+
+/// Whether the class message `[class selector]` of an Apple framework answers
+/// with an instance of the class, its shared or default one.
+pub fn objc_shared_instance(class: &str, selector: &str) -> bool {
+    SHARED_INSTANCES.binary_search(&(class, selector)).is_ok()
+}
+
+const SHARED_INSTANCES: &[(&str, &str)] = &[
+    ("NSApplication", "sharedApplication"),
+    ("NSBundle", "mainBundle"),
+    ("NSCalendar", "autoupdatingCurrentCalendar"),
+    ("NSCalendar", "currentCalendar"),
+    ("NSColorPanel", "sharedColorPanel"),
+    ("NSDistributedNotificationCenter", "defaultCenter"),
+    ("NSDocumentController", "sharedDocumentController"),
+    ("NSFileManager", "defaultManager"),
+    ("NSFontManager", "sharedFontManager"),
+    ("NSFontPanel", "sharedFontPanel"),
+    ("NSHTTPCookieStorage", "sharedHTTPCookieStorage"),
+    ("NSLocale", "autoupdatingCurrentLocale"),
+    ("NSLocale", "currentLocale"),
+    ("NSNotificationCenter", "defaultCenter"),
+    ("NSNotificationQueue", "defaultQueue"),
+    ("NSOperationQueue", "currentQueue"),
+    ("NSOperationQueue", "mainQueue"),
+    ("NSPasteboard", "generalPasteboard"),
+    ("NSProcessInfo", "processInfo"),
+    ("NSRunLoop", "currentRunLoop"),
+    ("NSRunLoop", "mainRunLoop"),
+    ("NSScreen", "mainScreen"),
+    ("NSSpellChecker", "sharedSpellChecker"),
+    ("NSThread", "currentThread"),
+    ("NSThread", "mainThread"),
+    ("NSTimeZone", "defaultTimeZone"),
+    ("NSTimeZone", "localTimeZone"),
+    ("NSTimeZone", "systemTimeZone"),
+    ("NSURLCache", "sharedURLCache"),
+    ("NSURLCredentialStorage", "sharedCredentialStorage"),
+    ("NSURLSession", "sharedSession"),
+    ("NSURLSessionConfiguration", "defaultSessionConfiguration"),
+    ("NSURLSessionConfiguration", "ephemeralSessionConfiguration"),
+    ("NSUserDefaults", "standardUserDefaults"),
+    ("NSUserNotificationCenter", "defaultUserNotificationCenter"),
+    ("NSWorkspace", "sharedWorkspace"),
+    ("UIApplication", "sharedApplication"),
+    ("UIDevice", "currentDevice"),
+    ("UIMenuController", "sharedMenuController"),
+    ("UIPasteboard", "generalPasteboard"),
+    ("UIScreen", "mainScreen"),
+    ("UNUserNotificationCenter", "currentNotificationCenter"),
+];
+
+/// The Objective-C name of a class of an Apple framework that Swift calls
+/// `swift`: `NSBundle` for `Bundle`.
+pub fn objc_class_name(swift: &str) -> String {
+    match swift {
+        "Process" => "NSTask".to_string(),
+        _ if UNPREFIXED_CLASSES.binary_search(&swift).is_ok() => format!("NS{swift}"),
+        _ => swift.to_string(),
+    }
+}
+
+/// Foundation's classes that Swift names without their `NS`.
+const UNPREFIXED_CLASSES: &[&str] = &[
+    "BlockOperation",
+    "Bundle",
+    "ByteCountFormatter",
+    "CachedURLResponse",
+    "DateComponentsFormatter",
+    "DateFormatter",
+    "DateIntervalFormatter",
+    "Dimension",
+    "DistributedNotificationCenter",
+    "EnergyFormatter",
+    "FileHandle",
+    "FileManager",
+    "FileWrapper",
+    "Formatter",
+    "HTTPCookie",
+    "HTTPCookieStorage",
+    "HTTPURLResponse",
+    "Host",
+    "ISO8601DateFormatter",
+    "InputStream",
+    "JSONSerialization",
+    "LengthFormatter",
+    "ListFormatter",
+    "MassFormatter",
+    "MeasurementFormatter",
+    "MessagePort",
+    "NetService",
+    "NetServiceBrowser",
+    "NotificationCenter",
+    "NotificationQueue",
+    "NumberFormatter",
+    "Operation",
+    "OperationQueue",
+    "OutputStream",
+    "PersonNameComponentsFormatter",
+    "Pipe",
+    "Port",
+    "PortMessage",
+    "ProcessInfo",
+    "Progress",
+    "PropertyListSerialization",
+    "RelativeDateTimeFormatter",
+    "RunLoop",
+    "Scanner",
+    "SocketPort",
+    "Stream",
+    "Thread",
+    "Timer",
+    "URLAuthenticationChallenge",
+    "URLCache",
+    "URLCredential",
+    "URLCredentialStorage",
+    "URLProtectionSpace",
+    "URLProtocol",
+    "URLResponse",
+    "URLSession",
+    "URLSessionConfiguration",
+    "URLSessionDataTask",
+    "URLSessionDownloadTask",
+    "URLSessionStreamTask",
+    "URLSessionTask",
+    "URLSessionUploadTask",
+    "URLSessionWebSocketTask",
+    "UndoManager",
+    "Unit",
+    "UnitConverter",
+    "UserDefaults",
+    "ValueTransformer",
+    "XMLDTD",
+    "XMLDTDNode",
+    "XMLDocument",
+    "XMLElement",
+    "XMLNode",
+    "XMLParser",
 ];
 
 /// Clojure forms whose first argument is a binding vector of

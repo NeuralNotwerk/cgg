@@ -53,6 +53,7 @@ impl LanguagePlugin for DartPlugin {
         w.walk(tree.root_node());
         w.facts.promotions = w.flow.finish();
         let entered = std::mem::take(&mut w.entered);
+        facts.elements = crate::element_values::collect(true, tree, source).map(Box::new);
         if ctx.deadcode_signals {
             facts.property_uses = super::dart_properties::collect(tree, source);
             super::dart_properties::constructors(&mut facts, entered);
@@ -75,6 +76,10 @@ impl LanguagePlugin for DartPlugin {
         facts
     }
 }
+
+/// The longest parameter list of a primary constructor read for its default
+/// values.
+const MAX_PRIMARY: usize = 32 * 1024;
 
 struct DartWalker<'a> {
     /// Record tear-offs as value references; see
@@ -378,7 +383,12 @@ impl<'a> DartWalker<'a> {
             "extension_declaration" => {
                 let around = self.extension_on.take();
                 self.extension_on = self.extension_target(node);
+                let first_def = self.facts.definitions.len();
                 self.walk_children(node);
+                if let Some(name) = declared_name(node) {
+                    let owner = self.text(name).to_string();
+                    self.record_field_initializers(node, &owner, first_def);
+                }
                 self.extension_on = around;
                 return;
             }
@@ -540,7 +550,11 @@ impl<'a> DartWalker<'a> {
                         .count() as u32;
             }
         }
+        if let Some(p) = &primary {
+            self.record_defaults(node, p);
+        }
         self.walk_children(node);
+        self.record_field_initializers(node, &name, first_def);
         self.record_fields(node, primary.as_ref(), first_def);
         if is_enum {
             self.record_enum_constants(node, &name);
@@ -556,6 +570,165 @@ impl<'a> DartWalker<'a> {
         self.scope.pop();
         self.bases.pop();
         self.types.pop();
+    }
+
+    /// `final db = Db();`, `static final all = load();` in the type `node`:
+    /// what a field's value calls belongs to the type's `<instance-init>` or
+    /// `<clinit>`, as in Java and Swift, and so does what an enum's constants
+    /// hand to its constructor.
+    fn record_field_initializers(&mut self, node: Node, owner: &str, first_def: usize) {
+        let Some(body) = node.child_by_field_name("body") else {
+            return;
+        };
+        let mut c = body.walk();
+        // Where a member stands that calls but has no node.
+        let mut breakers: Vec<u32> = Vec::new();
+        let mut found = 0;
+        for member in body.named_children(&mut c) {
+            if member.kind() == "enum_constant" {
+                let mut c = member.walk();
+                let args = member
+                    .named_children(&mut c)
+                    .find(|k| matches!(k.kind(), "arguments" | "argument_part"))
+                    .filter(|a| calls_anything(*a));
+                if let Some(args) = args {
+                    self.record_initializer(args, args, true, owner);
+                    found += 1;
+                }
+                continue;
+            }
+            let mut c = member.walk();
+            let parts: Vec<Node> = member.named_children(&mut c).collect();
+            // An extension's members are named without it.
+            let method = parts.iter().any(|p| p.kind() == "method_declaration");
+            if method && node.kind() == "extension_declaration" {
+                breakers.push(member.start_byte() as u32);
+            }
+            for decl in parts.into_iter().filter(|d| d.kind() == "declaration") {
+                let mut c = decl.walk();
+                let mut is_static = false;
+                let mut list = None;
+                for k in decl.children(&mut c) {
+                    match k.kind() {
+                        "static" => is_static = true,
+                        "initialized_identifier_list"
+                        | "static_final_declaration_list" => list = Some(k),
+                        // An enum's constructor has no node.
+                        k if k.ends_with("constructor_signature")
+                            && node.kind() == "enum_declaration" =>
+                        {
+                            breakers.push(decl.start_byte() as u32);
+                        }
+                        _ => {}
+                    }
+                }
+                let Some(list) = list.filter(|l| calls_anything(*l)) else {
+                    continue;
+                };
+                let mut c = list.walk();
+                let values: Vec<Node> = list
+                    .named_children(&mut c)
+                    .filter(|i| calls_anything(*i))
+                    .collect();
+                if let [first, .., last] | [first @ last] = values[..] {
+                    let first = first.child_by_field_name("value").unwrap_or(first);
+                    self.record_initializer(first, last, is_static, owner);
+                    found += 1;
+                }
+            }
+        }
+        if found > 1 {
+            super::merge_class_initializers(
+                self.facts,
+                first_def,
+                [
+                    &format!("{owner}::{}", cgg_core::STATIC_INITIALIZER_NAME),
+                    &format!("{owner}::{}", cgg_core::INSTANCE_INITIALIZER_NAME),
+                ],
+                &breakers,
+            );
+        }
+    }
+
+    fn record_initializer(
+        &mut self,
+        first: Node,
+        last: Node,
+        is_static: bool,
+        owner: &str,
+    ) {
+        let (name, variant) = if is_static {
+            (cgg_core::STATIC_INITIALIZER_NAME, DefVariant::StaticMethod)
+        } else {
+            (
+                cgg_core::INSTANCE_INITIALIZER_NAME,
+                DefVariant::InherentMethod,
+            )
+        };
+        let line = first.start_position().row as u32 + 1;
+        self.facts.definitions.push(DefRecord {
+            simple_name: name.to_string(),
+            qualified_name: format!("{owner}::{name}"),
+            variant,
+            start_line: line,
+            end_line: last.end_position().row as u32 + 1,
+            start_byte: first.start_byte() as u32,
+            end_byte: last.end_byte() as u32,
+            signature_hint: format!("{name} at line {line}"),
+            base_types: self.bases.last().cloned().unwrap_or_default(),
+            ..Default::default()
+        });
+    }
+
+    /// The calls in the default values of a primary constructor, whose
+    /// parameters the tree does not hold.
+    fn record_defaults(&mut self, class: Node, primary: &super::dart_headers::Primary) {
+        let at = primary.params.clone();
+        let params = &self.source[at.clone()];
+        // Text the grammar cannot read costs the square of its length.
+        if !params.contains(&b'=') || params.len() > MAX_PRIMARY {
+            return;
+        }
+        let head = b"class C { C";
+        let read = [head, params, b"; }"].concat();
+        let mut parser = tree_sitter::Parser::new();
+        if parser
+            .set_language(&tree_sitter_dart::LANGUAGE.into())
+            .is_err()
+        {
+            return;
+        }
+        let Some(tree) = parser.parse(&read, None) else {
+            return;
+        };
+        let mut facts = FileFacts::new(self.facts.file, self.facts.path.clone(), "dart");
+        let mut w = DartWalker {
+            reference_sites: false,
+            dead_code: false,
+            entered: Default::default(),
+            source: &read,
+            facts: &mut facts,
+            scope: Vec::new(),
+            bases: Vec::new(),
+            extension_on: None,
+            types: Vec::new(),
+            flow: Default::default(),
+            returns: Vec::new(),
+        };
+        w.walk(tree.root_node());
+        let shift = |byte: u32| byte + at.start as u32 - head.len() as u32;
+        let above = self.source[class.start_byte()..at.start]
+            .iter()
+            .filter(|b| **b == b'\n');
+        let line = (class.start_position().row + above.count()) as u32;
+        for mut r in facts.references {
+            r.site_byte = shift(r.site_byte);
+            r.site_line += line;
+            self.facts.references.push(r);
+        }
+        for (site, len, chain) in facts.receiver_chains {
+            self.facts.receiver_chains.push((shift(site), len, chain));
+        }
     }
 
     /// Notes, for a dead-code run, that the constructor `name` of `class`
@@ -795,9 +968,9 @@ impl<'a> DartWalker<'a> {
         }
         let mut c = n.walk();
         let kids: Vec<Node> = n.named_children(&mut c).collect();
-        let Some(name) = kids.iter().rfind(|k| k.kind() == "identifier") else {
-            return;
-        };
+        // `.new` holds no identifier.
+        let name = kids.iter().rfind(|k| k.kind() == "identifier");
+        let name = name.map_or("new", |k| self.text(*k)).to_string();
         // `const .of(1)` holds its arguments.
         if !called && !kids.iter().any(|k| k.kind() == "arguments") {
             return;
@@ -810,9 +983,9 @@ impl<'a> DartWalker<'a> {
         let Some(ty) = super::field_type("dart", ty, &[]) else {
             return;
         };
-        let (receiver, name) = match self.text(*name) {
+        let (receiver, name) = match name.as_str() {
             "new" => unnamed_constructor(&ty),
-            name => (ty, name.to_string()),
+            _ => (ty, name),
         };
         self.facts.references.push(RefRecord {
             name,
@@ -1306,38 +1479,25 @@ impl<'a> DartWalker<'a> {
     }
 
     fn record_import(&mut self, node: Node) {
-        // tree-sitter-dart: import_or_export -> library_import ->
-        // import_specification -> configurable_uri -> uri -> string_literal.
-        // The literal text we want sits inside template_chars_* under
-        // string_literal_*. Descend to find it.
-        fn find_uri_text<'a>(n: tree_sitter::Node<'a>, src: &[u8]) -> Option<String> {
-            let mut stack = vec![n];
-            while let Some(cur) = stack.pop() {
-                let kind = cur.kind();
-                if kind.starts_with("template_chars_") {
-                    return Some(cur.utf8_text(src).ok()?.to_string());
-                }
-                if kind == "uri" {
-                    // Grab text and strip outer quotes/braces.
-                    let raw = cur.utf8_text(src).ok()?.trim();
-                    let stripped = raw
-                        .trim_matches(|c: char| c == '\'' || c == '"' || c == '`')
-                        .to_string();
-                    if !stripped.is_empty() {
-                        return Some(stripped);
-                    }
-                }
-                let mut c = cur.walk();
-                if c.goto_first_child() {
-                    loop {
-                        stack.push(c.node());
-                        if !c.goto_next_sibling() {
-                            break;
-                        }
-                    }
-                }
+        // The library, then each `if (dart.library.io) 'io.dart'`: which one
+        // is built in depends on the platform, and each is the program's.
+        fn uris<'a>(n: tree_sitter::Node<'a>, src: &[u8], out: &mut Vec<String>) {
+            if n.kind() == "uri_test" || n.kind() == "combinator" {
+                return;
             }
-            None
+            if n.kind() == "uri" {
+                let raw = n.utf8_text(src).unwrap_or("").trim();
+                let raw = raw.strip_prefix('r').unwrap_or(raw);
+                let uri = raw.trim_matches(['\'', '"']);
+                if !uri.is_empty() && !out.iter().any(|u| u == uri) {
+                    out.push(uri.to_string());
+                }
+                return;
+            }
+            let mut c = n.walk();
+            for k in n.named_children(&mut c) {
+                uris(k, src, out);
+            }
         }
         // Find an `as <ident>` sibling for the alias.
         fn find_alias<'a>(n: tree_sitter::Node<'a>, src: &[u8]) -> String {
@@ -1365,10 +1525,8 @@ impl<'a> DartWalker<'a> {
             String::new()
         }
 
-        let uri = find_uri_text(node, self.source).unwrap_or_default();
-        if uri.is_empty() {
-            return;
-        }
+        let mut paths = Vec::new();
+        uris(node, self.source, &mut paths);
         let alias = find_alias(node, self.source);
         // `export 'x.dart'` re-exports a library's names; it brings none
         // into this file's own scope.
@@ -1377,14 +1535,6 @@ impl<'a> DartWalker<'a> {
             .is_some_and(|c| c.kind() == "library_export");
         let site_line = (node.start_position().row as u32) + 1;
         let site_byte = node.start_byte() as u32;
-        self.facts.imports.push(ImportRecord {
-            scope: None,
-            kind: if is_export { "export" } else { "import" }.into(),
-            path: uri.clone(),
-            alias,
-            site_line,
-            site_byte,
-        });
         // `show a, b` / `hide c`: one record each, keyed to the directive
         // by its URI and position.
         let mut stack = vec![node];
@@ -1400,6 +1550,7 @@ impl<'a> DartWalker<'a> {
             }
         }
         combinators.sort_by_key(|c| c.start_byte());
+        let mut shown: Vec<(&str, String)> = Vec::new();
         for comb in combinators {
             let mut c = comb.walk();
             let kids: Vec<Node> = comb.children(&mut c).collect();
@@ -1414,14 +1565,24 @@ impl<'a> DartWalker<'a> {
                 .filter(|k| k.kind() == "identifier")
                 .map(|k| self.text(*k))
                 .collect();
-            self.facts.imports.push(ImportRecord {
-                scope: None,
-                kind: kw.into(),
-                path: uri.clone(),
-                alias: names.join(","),
-                site_line,
-                site_byte,
-            });
+            shown.push((kw, names.join(",")));
+        }
+        let kind = if is_export { "export" } else { "import" };
+        for path in paths {
+            let mut record = |kind: &str, alias: &str| {
+                self.facts.imports.push(ImportRecord {
+                    scope: None,
+                    kind: kind.into(),
+                    path: path.clone(),
+                    alias: alias.to_string(),
+                    site_line,
+                    site_byte,
+                });
+            };
+            record(kind, &alias);
+            for (kw, names) in &shown {
+                record(kw, names);
+            }
         }
     }
 
@@ -1742,6 +1903,26 @@ impl<'a> DartWalker<'a> {
             ..Default::default()
         });
     }
+}
+
+/// Whether a call or a construction stands in `n`.
+fn calls_anything(n: Node) -> bool {
+    let mut stack = vec![n];
+    while let Some(n) = stack.pop() {
+        if matches!(
+            n.kind(),
+            "call_expression"
+                | "cascade_call_expression"
+                | "const_object_expression"
+                | "new_expression"
+                | "static_member_shorthand"
+        ) {
+            return true;
+        }
+        let mut c = n.walk();
+        stack.extend(n.named_children(&mut c));
+    }
+    false
 }
 
 /// The unnamed constructor of the class written `path` as a call names it:

@@ -22,6 +22,7 @@ pub mod audit;
 pub mod cpu;
 pub mod csharp;
 pub mod deadcode;
+pub mod elements;
 pub mod external;
 pub mod externals;
 pub mod facts;
