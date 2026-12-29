@@ -655,12 +655,6 @@ impl<'a> World<'a> {
             .is_some_and(|c| c.path.rsplit('.').next() == name.rsplit('.').next())
     }
 
-    /// Whether a receiver typed `written` is of a class by one name.
-    fn names_class(&self, written: &str) -> bool {
-        last(written).starts_with(|c: char| c.is_uppercase())
-            && !written.contains(|c: char| !c.is_alphanumeric() && c != '_' && c != '.')
-    }
-
     /// Whether `name`, as the module `m` writes it, is a class of the tree.
     fn declares(&self, m: u32, name: &str) -> bool {
         let bound = |m: u32, name: &str| {
@@ -837,7 +831,7 @@ impl<'w, 'a> Eval<'w, 'a> {
                     // A `Protocol` read off a guess is no nearer to what runs.
                     && (!typed.contains(&key)
                         // Typed as another: `x: Base = Derived()`.
-                        || !world.is_named(c, of) && world.names_class(of)
+                        || !world.is_named(c, of) && self.is_another(c, of)
                         || r.weak_receiver_type && world.is_protocol(c))
                     && !self.constructed(self.at, written, 0)
                 {
@@ -1619,6 +1613,12 @@ impl<'w, 'a> Eval<'w, 'a> {
             args.as_ref()?.get(i).cloned()
         };
         bounded(settle_parameters(&ty, &of))
+    }
+
+    /// Whether `written`, here, is a class of the tree that is not `c`.
+    fn is_another(&mut self, c: Class, written: &str) -> bool {
+        let ty = self.written(self.at, &PyType::Named(written.into(), Vec::new()));
+        matches!(ty, Ty::Instance(other, _) if other != c)
     }
 
     /// Whether a class is an `enum`, whose fields are its objects.

@@ -1759,7 +1759,7 @@ impl<'t> Walker<'t> {
                 if !self.is_tested(name, at.scope) || !self.is_held(name) {
                     return self.put(of);
                 }
-                return self.tested(r, name, 0, at, pos, false, |w, _| w.put(of));
+                return self.tested(r, name, 0, (at, pos), false, |w, _| w.put(of));
             }
             let skip = matches!(s.kind, ScopeKind::Class(_)) && scope != at.scope;
             if skip || !s.bound.contains_key(name) {
@@ -1777,7 +1777,7 @@ impl<'t> Walker<'t> {
                 let fresh = self
                     .reaching(bindings, at.block, pos, true)
                     .is_some_and(|b| !self.is_tested_since(name, at.scope, b.at, pos));
-                return self.tested(r, name, scope, at, pos, fresh, |w, r| {
+                return self.tested(r, name, scope, (at, pos), fresh, |w, r| {
                     w.held(r, name, scope, inline, at, pos)
                 });
             }
@@ -1794,8 +1794,7 @@ impl<'t> Walker<'t> {
         r: &mut Reader,
         path: &'t str,
         scope: u32,
-        at: At,
-        pos: u32,
+        (at, pos): (At, u32),
         fresh: bool,
         else_: impl FnOnce(&mut Self, &mut Reader) -> u32,
     ) -> u32 {
@@ -1964,7 +1963,7 @@ impl<'t> Walker<'t> {
                     let path = self.text(n);
                     let scope = self.binder(path.split('.').next().unwrap_or(path), at);
                     let pos = n.start_byte() as u32;
-                    return self.tested(r, path, scope, at, pos, false, |w, r| {
+                    return self.tested(r, path, scope, (at, pos), false, |w, r| {
                         let on = w.read(r, on, at);
                         w.off(on, |on| PyValue::Member(on, name))
                     });
