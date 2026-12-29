@@ -147,7 +147,13 @@ impl<'a> PhpWalker<'a> {
         }
         let owner = self.scope.join("::");
         super::record_member_fields(
-            self.facts, first_def, &owner, "::", "$this->", &fields,
+            self.facts,
+            self.source,
+            first_def,
+            &owner,
+            "::",
+            "$this->",
+            &fields,
         );
     }
 

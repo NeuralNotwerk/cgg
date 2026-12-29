@@ -764,6 +764,8 @@ struct Contracts<'a> {
     derived: std::collections::HashMap<(String, String), Vec<String>>,
     /// (language, bare owner, method) -> callables.
     members: std::collections::HashMap<(&'a str, &'a str, &'a str), Vec<CallableId>>,
+    /// (language, method) -> an owner in `members`, `None` for several.
+    only_owner: std::collections::HashMap<(&'a str, &'a str), Option<&'a str>>,
     /// (language, bare owner) of every declared callable — the types the
     /// graph knows, including Rust traits by their declarations.
     owners: std::collections::HashSet<(&'a str, &'a str)>,
@@ -804,6 +806,14 @@ impl<'a> Contracts<'a> {
                 owners.insert((c.language.as_str(), o));
             }
         }
+        let mut only_owner: std::collections::HashMap<(&str, &str), Option<&str>> =
+            std::collections::HashMap::new();
+        for (lang, owner, name) in members.keys() {
+            only_owner
+                .entry((lang, name))
+                .and_modify(|o| *o = None)
+                .or_insert(Some(owner));
+        }
         let trait_members = crate::crate_scope::rust_trait_members(facts);
         let rust_traits = graph
             .callables
@@ -823,6 +833,7 @@ impl<'a> Contracts<'a> {
         Contracts {
             hierarchy,
             derived,
+            only_owner,
             members,
             owners,
             rust_traits,
@@ -1076,6 +1087,12 @@ impl<'a> Contracts<'a> {
     /// The same-named members of the classes below `owner`, transitively
     /// (depth 8), sorted.
     fn overrides_below(&self, lang: &str, owner: &str, name: &str) -> Vec<CallableId> {
+        // Most names no other class declares: nothing to walk for.
+        match self.only_owner.get(&(lang, name)) {
+            None => return Vec::new(),
+            Some(Some(o)) if *o == owner => return Vec::new(),
+            Some(_) => {}
+        }
         let mut out: Vec<CallableId> = Vec::new();
         let mut seen: std::collections::BTreeSet<&str> =
             std::collections::BTreeSet::new();

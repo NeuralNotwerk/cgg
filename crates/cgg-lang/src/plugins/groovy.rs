@@ -283,8 +283,24 @@ impl<'a> GroovyWalker<'a> {
             }
         }
         let owner = self.scope.join(".");
-        super::record_method_fields(self.facts, first_def, &owner, ".", "this.", &built);
-        super::record_member_fields(self.facts, first_def, &owner, ".", "this.", &fields);
+        super::record_method_fields(
+            self.facts,
+            self.source,
+            first_def,
+            &owner,
+            ".",
+            "this.",
+            &built,
+        );
+        super::record_member_fields(
+            self.facts,
+            self.source,
+            first_def,
+            &owner,
+            ".",
+            "this.",
+            &fields,
+        );
     }
 
     /// The types whose members the type `node` has beside those it

@@ -444,7 +444,10 @@ impl FileNames {
         }
         self.namespaces
             .iter()
-            .filter(|ns| owner.starts_with(&format!("{ns}.")))
+            .filter(|ns| {
+                let rest = owner.strip_prefix(ns.as_str());
+                rest.is_some_and(|rest| rest.starts_with('.'))
+            })
             .max_by_key(|ns| ns.len())
             .cloned()
             .unwrap_or_default()
@@ -2261,6 +2264,12 @@ impl Read {
             } else {
                 Vec::new()
             };
+            let scala_bodies = cgg_core::nesting::NestedSpans::new(
+                scala_spans
+                    .iter()
+                    .map(|t| (t.start_byte, t.end_byte))
+                    .collect(),
+            );
             for t in &scala_spans {
                 if let Some(key) = owner_key(&names, &t.name, Some(&t.package)) {
                     declare(table, &key);
@@ -2298,11 +2307,10 @@ impl Read {
                 let php_namespace = (f.language == "php")
                     .then(|| dotted(crate::libscope::php_namespace_at(f, d.start_byte)));
                 let package = if f.language == "scala" {
-                    scala_spans
-                        .iter()
-                        .filter(|t| {
-                            t.start_byte <= d.start_byte && d.start_byte < t.end_byte
-                        })
+                    scala_bodies
+                        .holding(d.start_byte)
+                        .into_iter()
+                        .map(|i| scala_spans[i as usize])
                         .min_by_key(|t| t.end_byte - t.start_byte)
                         .map(|t| t.package.as_str())
                 } else {

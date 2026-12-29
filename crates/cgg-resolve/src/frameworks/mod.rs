@@ -5684,6 +5684,16 @@ fn match_base_types(
     // classes) one walk is wide, and repeating it per member was most of
     // the run. The walk depends on nothing else, so cache it per class.
     let mut walks: HashMap<(&[String], &str, FileId), Option<String>> = HashMap::new();
+    // The walks of many classes meet the same few bases.
+    let mut matched: HashMap<String, bool> = HashMap::new();
+    let mut named = |t: &str| match matched.get(t) {
+        Some(&hit) => hit,
+        None => {
+            let hit = base_type_matches(&rule.base_types, t);
+            matched.insert(t.to_string(), hit);
+            hit
+        }
+    };
 
     for (id, node) in &graph.callables {
         if node.language != rule.language || node.synthetic {
@@ -5707,14 +5717,8 @@ fn match_base_types(
         let walk = walks
             .entry((types.as_slice(), context, node.file))
             .or_insert_with(|| {
-                find_in_base_chain(
-                    types,
-                    context,
-                    node.file,
-                    by_owner,
-                    &rule.base_types,
-                    lexical,
-                    accept,
+                find_named_in_base_chain(
+                    types, context, node.file, by_owner, &mut named, lexical, accept,
                 )
             });
         let Some(hit) = walk.clone() else {
@@ -5860,6 +5864,21 @@ fn find_in_base_chain(
     lexical: bool,
     accept: &dyn Fn(&str, FileId) -> bool,
 ) -> Option<String> {
+    let mut named = |t: &str| base_type_matches(wanted, t);
+    find_named_in_base_chain(direct, context, file, by_owner, &mut named, lexical, accept)
+}
+
+/// [`find_in_base_chain`], with what tells whether a base has one of the
+/// names wanted.
+fn find_named_in_base_chain(
+    direct: &[String],
+    context: &str,
+    file: FileId,
+    by_owner: &HashMap<String, Vec<OwnerBases>>,
+    named: &mut dyn FnMut(&str) -> bool,
+    lexical: bool,
+    accept: &dyn Fn(&str, FileId) -> bool,
+) -> Option<String> {
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
     // Where constants do not resolve lexically, a base's in-tree
     // candidates depend on its name alone, never on the type that wrote
@@ -5890,7 +5909,7 @@ fn find_in_base_chain(
             if !seen.insert((t.clone(), ctx.clone())) {
                 continue;
             }
-            if base_type_matches(wanted, &t) {
+            if named(&t) {
                 if accept(&t, declared_in) {
                     return Some(t);
                 }

@@ -275,7 +275,15 @@ impl<'a> ScalaWalker<'a> {
                     .map(|(_, name, ty)| (name.clone(), ty.clone())),
             )
             .collect();
-        super::record_member_fields(self.facts, first_def, owner, "::", "this.", &fields);
+        super::record_member_fields(
+            self.facts,
+            self.source,
+            first_def,
+            owner,
+            "::",
+            "this.",
+            &fields,
+        );
     }
 
     /// `val Red = Value("red")` of an `object … extends Enumeration`: the

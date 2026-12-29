@@ -500,7 +500,15 @@ impl<'a> SolidityWalker<'a> {
             .filter_map(|n| self.declared_type(n))
             .collect();
         let owner = self.scope.join(".");
-        super::record_member_fields(self.facts, first_def, &owner, ".", "", &fields);
+        super::record_member_fields(
+            self.facts,
+            self.source,
+            first_def,
+            &owner,
+            ".",
+            "",
+            &fields,
+        );
     }
 
     /// `contract C is A, B(x)`: `["A", "B"]`, as written.
