@@ -594,7 +594,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(18430 callables, 64121 edges, 16340 cross-file, 4188ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(18430 callables, 64121 edges, 16340 cross-file, 4166ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -2511,7 +2511,7 @@ therefore exercise nothing:
 | [crates.io](https://github.com/rust-lang/crates.io) | Axum | 70 `network` |
 | [Ultralytics](https://github.com/ultralytics/ultralytics) | PyTorch | 159 `lifecycle` (root-marked, no nodes) |
 
-Measured before 0.19.0; these are not 0.23.3 figures. 0.19.0 changed
+Measured before 0.19.0; these are not 0.23.4 figures. 0.19.0 changed
 entry matching for several rules: Django's `register` verb takes only DRF
 `router.register`, and a registered call is entered as a factory only
 when it returns a function (NetBox's `get_model_urls` is no longer an
@@ -2806,8 +2806,10 @@ Objective-C, Objective-C++, Scala, Dart, Swift and Kotlin, and in VHDL trees wit
 components written in Verilog, for 0.23.1, which changes them in Assembly,
 Kivy, QL, Protobuf, GraphQL, Smithy, OpenAPI, AsyncAPI, C, C++ and
 Objective-C++, for 0.23.2, which changes them in JavaScript, TypeScript, Java,
-Go and C#, or for 0.23.3, which changes them in Python, TypeScript, Swift,
-Objective-C, Dart, Groovy and Scala**:
+Go and C#, for 0.23.3, which changes them in Python, TypeScript, Swift,
+Objective-C, Dart, Groovy and Scala, or for 0.23.4, which changes them in
+JavaScript, TypeScript, Python, Dart, Swift, C++ and Rust, and in Objective-C
+trees that hold Swift**:
 with 0.22.0, edges on the whole
 UVVM repository (VHDL) go from 896 to 41,138, and on Alamofire from 9,700
 to 7,517. The terraform-vpc row's 0 edges is no longer true:

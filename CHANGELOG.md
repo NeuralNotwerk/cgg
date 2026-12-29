@@ -8,6 +8,228 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.23.4] - 2026-12-29
+
+Bug fixes for JavaScript, TypeScript, Python, Dart, Swift, C++ and Rust. Calls
+are linked by declared types in more places: elements of collections, narrowed
+and generic types, chained results, module-level values and constructions. In
+Python, a variable that may hold one of several classes no longer gives a `high`
+edge to the last one.
+Files with thousands of classes no longer take quadratic time or memory.
+**Default graphs change in these languages** (see Compatibility).
+
+### Added
+
+- **`--dynamic-dispatch` (and `--dead-code`) links a Python `Protocol` to the
+  classes that have its methods without naming it.** `class Store(Protocol)`
+  with `save` and `load` now reaches `Disk.save` of a `Disk` that declares or
+  inherits both, at `low` (`dispatch:protocol`). A class with only some of the
+  methods gets no edge, nor does a test's class from a `Protocol` outside the
+  tests, and a `Protocol` more than 64 classes fit (`def run(self)`) gets none.
+
+### Changed
+
+- **Python extraction is no slower than in 0.23.3 although it reads more.** The
+  names a function binds are collected once instead of once per question. A
+  generated `__init__` with 1,000 `self.x = a` lines takes 0.04 s instead of
+  2.4 s.
+- **`--dead-code`: a C++ `override` of a member of a class outside the tree and
+  a Rust `impl` of an outside trait are `low`** (were `medium`), and what they
+  call is no longer reported, as for the other languages since 0.23.3
+  (`overrides-outside-member:<base>`). In C++ a base that may be a macro, a
+  template parameter or an Objective-C++ class proves nothing.
+
+### Fixed
+
+- TypeScript follows the type arguments a class or interface gives its base:
+  with `class ARepo extends Repo<A> {}`, `r.find()[0].run()` reaches `A.run`
+  at `high`, through several bases and with type-parameter defaults. It was a
+  `medium` edge to every `run`.
+- TypeScript reads unions and narrows them. `x: A | B` reaches the method of
+  each part at `medium`, and of one part at `high` where a test says so:
+  `instanceof`, a type guard (`x is A`, also in `filter`), `Array.isArray`,
+  `typeof`, and a property compared with a literal or an enum member, in `if`,
+  `else`, `?:`, `&&`, loops and `switch`, and after an early `return`,
+  `throw`, `break` or `continue`. The test ends where the value may be written
+  again, and in a function that runs later unless the name is never assigned.
+- A narrowed value is no longer read as its declared type. After
+  `if (x instanceof Sub)`, `x.run()` with `x: Base` reaches `Sub.run`; it had
+  a wrong `high` edge to `Base.run`.
+- TypeScript values read through `import * as ns` are typed
+  (`ns.list[0].run()`), as are the results of functions, methods and getters
+  that write no type but have a single `return`, and values of an
+  intersection type (`A & { k: number }`), whose calls had no edge.
+- An imported TypeScript name takes the type of the file it is imported from.
+  When that file gave it none, it took the type of a variable of the same
+  name in another file.
+- A TypeScript object literal passed to a call or a constructor implements the
+  parameter's type, so `--dead-code` no longer lists `go` in
+  `run({ go() { … } })` with `run(j: Job)`; also for literals nested in one,
+  and for the elements of `Array<Job>` and `ReadonlyArray<Job>`.
+- A TypeScript array element, field or call result whose type is imported from
+  outside the tree no longer binds an unrelated method by its name
+  (`ns[0].zorp()` with `ns: Node[]` and `import { Node } from 'ext'`). It
+  still does when the method's class may extend something outside the tree.
+- JavaScript and TypeScript: a bare name is read in its own scope. A name that
+  only other functions of the file bind no longer reaches another file's
+  function or class, and neither does a class declared inside a function of
+  another file unless the name is imported. This drops 275,244 `medium`
+  edges in one tree with bundled scripts, of 630,055.
+- JavaScript and TypeScript: `new C()` where the file has its own `C` without
+  a constructor no longer reaches the constructor of another file's `C`; it
+  reaches the one `C` inherits.
+- **A module-level Python name that holds a call's result is typed where it is
+  used.** `_t = get("a")` or `_t: T = get("a")`, then `def f(): _t.snap()`,
+  reaches `T.snap` at `high`, also through `from cfg import _t`, `cfg._t` and
+  a re-export. A name with several values (two branches, `global` in a
+  function, `cfg._t = …` in another file) reaches each of them at `medium`. A
+  test that sets it makes the call `medium`.
+- **Python generics, unions, enum members and more values have a type.**
+  `g.get().run()` with `class G(Generic[T])` or `class G[T]` and `g: G[A]`,
+  through base classes too; `x: A | B` (each class at `medium`); an `Enum`
+  member (`Color.RED.label()`); `case A() as z` and `case other`;
+  `(xs or [])[0]`, `[*xs][0]`; the parameter of a lambda given to `map`,
+  `filter`, `sorted`, `min`, `max` or `.sort`; and an `@overload`ed method,
+  which gives each of its declared results at `medium`.
+- **Python type checks are read in more forms**: `isinstance(self.x, A)`, until
+  the method assigns `self.x`; `match x: case A():`; `issubclass`; a function
+  of the tree that returns `TypeIs[A]` or `TypeGuard[A]`; and the side where a
+  check fails (`x: A | B` is a `B` after `if isinstance(x, A): return`).
+- **A Python variable given different classes in two branches is no longer
+  `high` for the last one.** `if c: x = A()`, `else: x = B()`, then `x.run()`
+  reached `B.run` alone at `high`. It now reaches both at `medium`; the same
+  holds for `try`/`except` and for a loop that assigns the name again.
+- **A Python value that is unknown on one way to the call is no longer `high`
+  for the class another way gives it.** `def f(c=None)`, `if c is None:
+  c = A()`, then `c.run()` reached `A.run` at `high`, although the caller may
+  pass anything. It is now `medium`, with the same target. The same holds for
+  `c = c or A()`, for a call nobody declares in the other branch, for
+  `try`/`except`, loops and `nonlocal`, for a module's name, and for a field
+  (`self.x = x` in `__init__`, `self.x = A()` in another method). It stays
+  `high` where the parameter is annotated, where the other value is `None`,
+  and where the other value never reaches the call (a branch that returns, a
+  later assignment). `if not isinstance(x, A): x = B()` reaches both classes.
+- **An awaited Python classmethod that returns `cls(…)` gives its class.**
+  `s = await S.open()`, then `s.put()`, is `high` without a declared result.
+- **A function stored by any Python method runs where the field is called.**
+  `def on(self, cb): self.cb = cb` with `k.on(hello)` links the class's
+  `self.cb()` to `hello` at `medium`. Before, only `__init__` was read.
+- **Elements of typed Dart and Swift collections have their type.** With
+  `List<A> xs` or `xs: [A]`, a call on `xs[0]`, `xs.first`, the variable of a
+  `for` loop, the parameter of a `forEach`, `map` or `where` closure (`$0`
+  included), a dictionary's value, `xs.where(…).toList().last` or an awaited
+  `Future<A>` reaches `A`'s method at `high`. It reached every method of the
+  name at `medium`; `xs.forEach { $0.run() }` in Swift reached none.
+- **A Swift or Dart value of a type from outside the tree binds nothing by
+  name.** `let k = n.kid(); k.zorp()`, `f().zorp()` with `f: () -> Node`,
+  `ns.first!.zorp()` and `n.zorp()` on a field, with `Node` imported, no longer
+  reach an unrelated in-tree `zorp`. This now holds in a file with several
+  imports, for a Swift type the tree extends (its own extension methods are
+  still reached) and for an inherited field.
+- **Calls in a Dart field initializer are recorded.**
+  `final Cfg c = Cfg();` calls from `<instance-init>`, a static field's
+  initializer and an enum constant's arguments from `<clinit>`. A primary
+  constructor's default values (`class P({final Cfg c = const Cfg()})`) are
+  calls of the constructor.
+- **Dart classes are built through a `typedef` or a mixin application.**
+  `typedef Al = A; Al(1)` reaches `A`'s constructor and
+  `class App = B with M; App()` reaches `B`'s.
+- **A Dart primary constructor with a body is a callable.** With
+  `class Y(int a) { this { go(); } }`, `Y(1)` reaches `Y` and `Y` reaches `go`.
+  The body was read as a method `Y::go`.
+- **Dart dot shorthand is read wherever its type is known.** `paint(.parse())`
+  with `void paint(Color c)` reaches `Color.parse`. So does one in a named
+  argument, an assignment, a comparison or a typed list.
+- **A Dart conditional import reaches every file it names.** With
+  `import 'stub.dart' if (dart.library.js_interop) 'web.dart'`, a call reaches
+  the function of both files at `medium` (it was `high` for the first alone), so
+  neither side reads as dead.
+- **An Objective-C message reaches a Swift extension of a framework class.**
+  `[NSBundle.mainBundle checkForNewWithIsFromMenuCheck:x]` and
+  `[[NSBundle mainBundle] …]` reach the `@objc` method that
+  `extension Bundle` declares.
+- **A Swift raw identifier may hold a `"` or a `\`** (``func `say "hi"`()``).
+- **`--dead-code` follows a Swift protocol that declares no members.** With
+  `protocol Ic: Re {}` and `class R: Ic`, `R.retry` is reached through a call of
+  `Re.retry`.
+- **C++: a base class named through a typedef or alias is searched for a bare
+  call.** With `typedef B TB; struct A : TB { void go() { hook(); } };` and a
+  free `hook` in the file, the call bound the free function at `high`; it now
+  binds `B::hook`. A member written in a `.mm` file still has the old answer.
+- **C++: what a method returns has a type on every receiver.** `x.mk()->f()`,
+  `auto p = x.mk(); p->f()`, `App::inst().win()->f()` and `auto z = &x.d;` are
+  read from their first name on, each step by the class it is asked of. Same
+  for `get()` of a standard smart pointer, `value()` of an `optional` and
+  `lock()` of a `weak_ptr`.
+- **C++: more constructions have an edge.** `return {5};`, the member objects
+  a constructor makes (from its initializer list, their own initializer, or
+  none), and the constructors a `using Base::Base;` inherits. A constant
+  argument (`T(3)`) no longer reaches the copy or move constructor.
+- **C++: copying an object is no call of a converting constructor.** `T b(a);`,
+  `new T(a)` and `T b{std::move(a)};`, where `a` is a parameter declared as a
+  `T`, bound the one constructor with one parameter (`T(State*)`) at `high`.
+  They now reach a copy or move constructor, or nothing when the class writes
+  none.
+- **Rust: a value of another crate's type reaches no method of the tree by
+  name when it comes from another file**: from a function, a method or a field
+  declared there, or through `vec![…]`. On cgg's own crates this removes 163
+  wrong `medium` edges.
+- **Rust: a call on a `HashMap` whose trait is implemented for
+  `HashMap<K, V>` has an edge** (`medium`), as for `Vec<T>` and `Option<T>`,
+  and so has one on any standard type the file imports or writes with its path.
+- **`--dead-code`: a Rust trait's method is no finding when a live call reaches
+  one of its implementations.**
+- **Files with thousands of classes no longer take quadratic time or memory.**
+  Mostly generated files. The graph is the same; only the cost changes.
+  - A member name that every class of a file declares (`go`, `run`) is looked up
+    by its class instead of compared with every definition of the name. 5,000
+    small classes in chains of 50 took over a minute in C#, Java, Kotlin,
+    Groovy, Dart, Swift, Scala and Ruby, and up to 1.5 GB; they take about a
+    second and 160 MB. Python, TypeScript, PHP, C++ and Rust took 9 to 31 s and
+    take 0.7 to 1.3 s. 20,000 classes take 3 to 6 s.
+  - `this.m()` in a class with thousands of subclasses reads the subclasses once
+    per class and method, not once per call. 20,000 calls with 5,000 subclasses
+    took 28 to 37 s, and over a minute where each subclass overrides `m`; they
+    take 2 to 3 s, in all twelve languages tried.
+  - A class of thousands of typed fields and methods (Groovy, Java, Scala, C#,
+    PHP, Swift, Dart, Solidity) no longer gives every method every field. 5,000
+    of each took over a minute and 4.5 GB in Groovy; they take 1 s and 145 MB.
+  - A Dart class with 5,000 mixins took over a minute and takes 1.2 s; 20,000
+    Swift types that each hold a syntax error, over a minute and now 7 s; 20,000
+    Scala classes and case classes, over a minute and now 7.5 s.
+  - 20,000 KV rules in one file take 3 s instead of 35, and 20,000 same-named
+    Verilog modules or functions 1 s instead of 34.
+- **`--dead-code` and `--dynamic-dispatch` read the overrides below a method
+  once.** Both walked every subclass again for each call or method of a base
+  class.
+
+### Performance
+
+PERFORMANCE_TBD
+
+### Compatibility
+
+- TypeScript graphs gain `high` edges and lose `medium` ones; JavaScript and
+  TypeScript trees with bundled or minified files lose many `medium` edges.
+  No flag, output field or node name changes.
+- **Default graphs change for Python.** On ten repositories no call site lost
+  a `high` edge without a replacement and no definition was lost. Between 0
+  and 394 more edges per repository are `high`. Up to 44 sites per repository
+  went from `high` to `medium`, where the value has several classes or may be
+  something unknown, and up to 20 lost by-name guesses.
+- **Default graphs change for Dart and Swift, and for Objective-C beside
+  Swift.** On 26 repositories no call site lost a `high` edge without a
+  replacement. Some `medium` by-name guesses on outside types are gone. Files
+  with field initializers have more callables (`<instance-init>`, `<clinit>`).
+  `--dead-code` can list more private constructors (`X._()`) at `medium`. Five
+  Dart and Swift repositories take 4 to 12% more instructions.
+- **C++ and Rust graphs change.** C++ gains `high` edges and loses `medium`
+  guesses. A few C++ `high` edges go: copies bound to a converting constructor.
+  A few become `medium`, where the class also declares a copy constructor.
+  Rust loses `medium` edges by name from values of other crates.
+- **`--dead-code` totals fall for C++ and Rust**, and findings move from
+  `medium` to `low`. A C++ method kept alive only by a wrong guess can appear.
+
 ## [0.23.3] - 2026-12-28
 
 Bug fixes for Python, TypeScript, Swift, Objective-C, Dart, Groovy and Scala.

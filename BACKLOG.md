@@ -5,25 +5,27 @@ Each bullet says only what is left; finished items are deleted, and their
 record is `CHANGELOG.md` and the git history. When an item ships, delete
 its bullet here and describe it in `CHANGELOG.md`.
 
-The last round (0.23.3, 2026-12-28, `integrate/0233`) worked through overrides
-and anonymous objects that read dead, Dart, Groovy, Scala, Swift, Python and
-typed TypeScript collections; the ones before it took JavaScript/TypeScript,
-Java, Go and C# (0.23.2), Assembly, Kivy, QL, the interface languages and
-leftovers in C, C++ and Objective-C++ (0.23.1), Verilog, HCL, Lean and members
-that hold functions (0.23.0), C and C++ calls into another library, foreign
-functions and fields that hold functions (0.22.13), Fortran, VHDL and Apex
-(0.22.12), CMake, Nix and Starlark (0.22.11), Clojure, Zig and Solidity
-(0.22.10), Perl, R and Julia (0.22.9), Haskell, F# and OCaml (0.22.8), Elixir,
-Lua and Erlang (0.22.7), Bash, SQL and Groovy (0.22.6), Ruby, Objective-C and
-PowerShell (0.22.5), Swift, Dart and Scala (0.22.4), Kotlin, Rust and PHP
-(0.22.3), C#, Go, C and C++ (0.22.2) and Python, JavaScript/TypeScript and
-Java (0.22.1). They closed most, narrowed the rest to what is written below,
-and added the gaps they found on the way. 0.22.0 did the same for every item
-then listed as P0 or P1. Bullets none of them touched rest on the audit of
-2026-12-21 against 0.20.2 (`330d1204`): code at HEAD plus a pinning test or a
-fixture run for each. "The P0 round" in a bullet means the one released in
-0.21.0. Within each section the older bullets come first, most impactful
-first; the additions of the 0.22 rounds follow them.
+The last round (0.23.4, 2026-12-29, `integrate/0234`) worked through values
+without a type in TypeScript, Python, Dart, Swift, C++ and Rust, and files
+that took quadratic time; the ones before it took overrides and anonymous
+objects that read dead, Dart, Groovy, Scala, Swift, Python and typed
+TypeScript collections (0.23.3), JavaScript/TypeScript, Java, Go and C#
+(0.23.2), Assembly, Kivy, QL, the interface languages and leftovers in C, C++
+and Objective-C++ (0.23.1), Verilog, HCL, Lean and members that hold functions
+(0.23.0), C and C++ calls into another library, foreign functions and fields
+that hold functions (0.22.13), Fortran, VHDL and Apex (0.22.12), CMake, Nix
+and Starlark (0.22.11), Clojure, Zig and Solidity (0.22.10), Perl, R and Julia
+(0.22.9), Haskell, F# and OCaml (0.22.8), Elixir, Lua and Erlang (0.22.7),
+Bash, SQL and Groovy (0.22.6), Ruby, Objective-C and PowerShell (0.22.5),
+Swift, Dart and Scala (0.22.4), Kotlin, Rust and PHP (0.22.3), C#, Go, C and
+C++ (0.22.2) and Python, JavaScript/TypeScript and Java (0.22.1). They closed
+most, narrowed the rest to what is written below, and added the gaps they
+found on the way. 0.22.0 did the same for every item then listed as P0 or P1.
+Bullets none of them touched rest on the audit of 2026-12-21 against 0.20.2
+(`330d1204`): code at HEAD plus a pinning test or a fixture run for each. "The
+P0 round" in a bullet means the one released in 0.21.0. Within each section
+the older bullets come first, most impactful first; the additions of the 0.22
+rounds follow them.
 
 Versioning: a new grammar, parse mechanism or language is a minor release
 (`0.x.0`); a fix to an existing parser or resolver is a patch.
@@ -84,8 +86,9 @@ output, P1 or P2. New framework rows, new readers and other features wait.
 | 0.23.1 | Assembly and Kivy; QL; the interface languages (Smithy, Protobuf, GraphQL, OpenAPI, AsyncAPI); C, C++ and Objective-C++ leftovers (done) |
 | 0.23.2 | JavaScript/TypeScript, Java, Go, C# (done) |
 | 0.23.3 | Overrides of library methods and anonymous objects that read dead, every language; Dart, Groovy and Swift; values of outside types in Python, Swift, Scala and Groovy; elements of typed TypeScript collections (done) |
-| next | Values still untyped in TypeScript, Python, Dart and Swift; overrides of outside bases in C++ and Rust; files with thousands of classes that take quadratic time |
-| later | Verilog, Lean and Assembly leftovers; the other T3 and T4 languages, two or three at a time |
+| 0.23.4 | Values still untyped in TypeScript, Python, Dart and Swift; C++ and Rust receivers, constructions and overrides of outside bases; files with thousands of classes that took quadratic time (done) |
+| next | Paused by the user on 2026-12-29. Then: Verilog, Lean and Assembly leftovers |
+| later | The other T3 and T4 languages, two or three at a time |
 
 A shared-code fix that also corrects another language ships with it. An
 analogue that needs its own work is written down for that language's group.
@@ -99,18 +102,15 @@ found; what is left of the C++ construction item is P1.
 
 #### Core resolution, T1 and T2
 
-- Python: A module-level Python name that holds a call's result is untyped
-- JS/TS: TypeScript base class type arguments are not followed; TypeScript
-  narrowing is not read; A TypeScript value read through a namespace import
-- C++: C++ method results have no type; C++ constructions still without an
-  edge; a base named through a typedef is not searched for a bare call (a
-  wrong `high`)
+- C++: a bare call in a member written in a `.mm` file is not looked up as C++
+  does (a wrong `high`); C++ constructions still without a certain edge; C++
+  receivers whose type is not followed
+- Python: A Python field that a base class gives something unknown is `high`
+  for the class a subclass gives it
 
 #### Core resolution, T3 and T4
 
-- Dart: Elements of a typed Dart collection are untyped; Calls in a Dart field
-  initializer are not recorded
-- Swift: Swift collections do not give their element's type
+None named; every item left is P2.
 
 #### Frameworks and test runners: false dead code and missing entries
 
@@ -127,8 +127,9 @@ found; what is left of the C++ construction item is P1.
 
 In this order:
 
-- Core resolution left in T1 and T2, wrong or `high` edges first: A
-  TypeScript value of an outside type binds an in-tree method by name
+- Core resolution left in T1 and T2, wrong or `high` edges first: `this`
+  in a TypeScript class with a base outside the tree binds an unrelated method
+  by name
 - Features over T1 and T2: Table read/write edges and SQL query files; the
   remaining `--externals`, SQL and channel gaps; library-caller requests;
   cgg-taint-trace cross-module calls and library-qualified selectors
@@ -385,10 +386,9 @@ first touch.
   `medium`**: those bases are left out of every hierarchy
   (`is_inheritable_base`). Java `class E extends Exception { @Override public
   String getMessage() { return gm(); } }` reports both; Kotlin and Scala too.
-- **Overrides of an outside base in C++, Rust, Apex, QL, F# and Solidity stay
-  `medium`**, and what they call is reported. C++ `override` needs the bases
-  in the hierarchy (app-files-roslyn: 239 findings); a Rust `impl` of an
-  outside trait proves as much as a marker does.
+- **Overrides of an outside base in Apex, QL, F# and Solidity stay
+  `medium`**, and what they call is reported. The other languages report such
+  members as `low`; these four do not go through the path that decides it.
 
 ### `cgg::analyze` as a library: externals gaps (2026-12-14, against `f884076b`)
 
@@ -681,23 +681,14 @@ Left for later releases:
 - **A Rust macro called inside another macro's arguments has no edge.**
   `vec![one!(1)]`, `println!("{}", one!(3))` and `crate::one!(4)` link nothing
   to `one`.
-- **A Rust trait's declaration reads `medium` dead when every call reaches an
-  impl.** `trait W { fn emit(&self); }` with `f(j: J) { j.emit(); }` reports
-  `W::emit` (0.22.2 too; more generic receivers reach their impl since
-  0.22.3, so `AuditWriter::emit` in cgg is now one).
 - **Rust extension-trait results on an outside type.** When two crates of a
   workspace both declare `get_db` on a trait for an outside `Context`,
   `let db = ctx.get_db().await; db.mute()` has no edge (app-robbb-serenity, 8
   sites); with one declaration it does.
-- **Rust: a call on a map whose trait is implemented for `HashMap<K, V>` has no
-  edge** (`self.m.gc()`), while `Vec<T>` and `Option<T>` reach their impl.
-  app-pydantic-core lists 14 `py_gc_traverse` impls as `medium` dead.
-- **An untyped Rust value of another crate still binds by name.** A
-  `tree_sitter::Node` returned by a function of another file, or held in a
-  field, still gets a `medium` edge to `cs_project::Using::kind` (439 such
-  edges on cgg itself, 2,491 before 0.22.3). Typed parameters, locals, what
-  their methods return, loops, patterns and closures are followed within a
-  file (`plugins/rust_outside.rs`).
+- **An untyped Rust value of another crate still binds by name** where it
+  comes out of a closure over an unknown value, `std::iter::successors`, a
+  re-export or a type of another crate of the workspace: 348 `medium` edges
+  to `cs_project::Using::kind` on cgg itself.
 
 ## Performance
 
@@ -709,10 +700,9 @@ Left for later releases:
   About half is extraction (`kotlin_values.rs`: a call's arguments, property
   initializers) and 1.8 s of the first is `kotlin_types::settle`.
   `KotlinNames::build` runs three times (about 0.3 s each) and could run once.
-- **`KindTable` in the other walkers.** 0.19.2 tests node kinds by kind
-  id in the hot walks (about 13% of instructions on deer-flow went to
-  `Node::kind`); the plugin extract walks and locals collectors still
-  call `Node::kind` per node.
+- **`KindTable` in the other walkers.** The hot walks and the JS/TS walkers
+  test node kinds by id. The other plugins' extract walks, `locals::collect`
+  and `js_objects::collect` still ask for the name of each node.
 - **Celery `s`/`si` defeat the channel verb gate.** One-letter client
   verbs appear in nearly every file, so the 0.19.2 gate (a table applies
   only where its verbs are written) saves nothing for Celery.
@@ -721,35 +711,34 @@ Left for later releases:
   still spend about 0.3 s each in `resolve::handler-factories`, re-parsing
   large vendored bundles. Keeping the parsed trees would fix it, which is
   more than a patch.
-- **`--dead-code` on `ql-codeql` runs past the 60 s cap** on a busy host, on
-  0.21.0 too (about 86 s of CPU). Find what the time goes to.
-- **C# is quadratic in the classes of one file.** 500, 1,000 and 2,000 classes
-  of one line each (`class C7 : C6 { protected override void Go7() { H(); }
-  void H() {} }`, a new chain every 50) take 2.3, 8.5 and 40 s; 5,000 pass
-  200 s and 2.9 GB. Already so in 0.23.2.
-- **A member name that thousands of classes in one file share is quadratic.**
-  5,000 classes in one Dart or Kotlin file, each with `go`, and a typed
-  `c.go()` for each take 7 to 13 s in `resolve::intra-file`, and 20,000 pass
-  60 s; Java takes 0.7 s for 5,000. A Dart class with 5,000 mixins declaring
-  one name also passes 60 s. All of it is in 0.23.2 too.
-- **A Groovy class of many typed fields and methods is cubic.** 500, 1,000 and
-  2,000 `S f = S.mk()` fields, each with a method, take 0.7, 6 and 47 s;
-  5,000 pass 60 s and 3 GB. The time is `types::pass3` in
-  `type_hints::propagate_types_with_fields`: each method lists every field's
-  type. The same class in Java takes under 1 s for 1,000. So in 0.23.2 too.
-- **Many classes in one Scala or Groovy file are quadratic.** 5,000 Scala
-  classes and case classes take 17 s, 5,000 Groovy classes with a static
-  method 13 s, and a pattern with 20,000 variables 16 s. So in 0.23.2 too.
-- **A tree of 20,000 Swift types each holding a syntax error takes over a
-  minute** (5,000 take 7 s, as in 0.23.2); quadratic, not found where.
+- **`--dead-code` on `ql-codeql` runs past the 60 s cap on a busy host.**
+  About 160 s of CPU and 90 to 120 s of wall time at `--jobs 4` under load,
+  110 s and 60 to 80 s without the flag. Nothing found in it is quadratic:
+  it is 35,000 files, of which the generated C# stubs (292 files, up to
+  2.9 MB) are about 40 s of one core and the Java test tree about 30 s. In
+  the C# stubs a fifth of the instructions build the class table
+  (`class_scope::Read::of`), which one run does five times
+  (`BaseLinks::read` three times, `inheritance_fanout_named` twice);
+  sharing one table would save most of that. In the Java tree the largest
+  single part is `frameworks::match-base-types`.
+- **A Scala pattern with thousands of variables on one line is quadratic.**
+  20,000 take 13 s, all of it in the grammar's scanner, which asks for the
+  column and so reads the line from its start at each token. The same
+  pattern over several lines takes 0.2 s. Needs a fix in
+  `tree-sitter-scala`.
+- **20,000 like statements in one TypeScript function are slow.** 20,000
+  `reg({ go() {} });` in one function take 28 s and 20,000 declared variables
+  each tested and called take 29 s (0.23.3: 30 and 42 s, on a loaded host).
+  2,000 of either take under a second.
+- **C++ `this->m()` with `--dynamic-dispatch` writes one edge per call and
+  override.** 5,000 calls to a virtual method that 1,250 subclasses override
+  give about 6.2 million edges, 140 MB of mermaid and 3 GB of memory, also under
+  `--dead-code`. By design, so a cap would change the graph.
 
 ## Languages and frameworks
 
 ### Python
 
-- **A Python value made by an awaited classmethod without a declared result is
-  a guess.** `s = await S.open()` with `async def open(cls): return cls()`
-  reaches `S.put` by name (`medium`); with `-> "S"` it is `high`.
 - **Cloud rule rows (Python).** azure-functions
   `generic_`/`kafka_`/`sql_`/`warm_up_`/dapr triggers; firebase v2 decorators;
   powertools `resolver`/`idempotent*`; dash `layout` in `register_page` modules.
@@ -813,38 +802,43 @@ Left for later releases:
 - **Small Python agent frameworks.** Burr `@action`, PocketFlow
   `Node.prep/exec/post`, Griptape `@activity`, Langroid `ToolMessage.handle`,
   Marvin `@marvin.fn`, Mirascope, Letta; Atomic Agents context providers.
-- **A Python callable stored outside `__init__` is external.**
-  `def on(self, cb): self.cb = cb`, then `self.cb()`, has no edge, and neither
-  has a field nobody in the tree passes a named function for; both read as
+- **A Python callable field nobody is seen to fill is external.** `self.cb()`
+  where no call in the tree passes a named function for `cb`, or where the
+  object `on` is called on has no known class, reads as
   `<external>::self::cb`.
-- **A module-level Python name that holds a call's result is untyped in the
-  functions that use it.** `_t = get("a")` or `_t: T = get("a")` at module
-  level, with `def get(name) -> T`, and `def f(): _t.snap()`: no edge where two
-  classes have a `snap`. The same lines inside `f`, and `_t = T()` at module
-  level, are right. app-tracecat-temporal's `_proxy_load_tracker` loses five
-  calls to it, so `--dead-code` lists live methods.
-- **Python values that are still unknown.** No edge, or by-name candidates:
-  `g.get().run()` with `class G(Generic[T])` and `g: G[A]`; `x: A | B`; an
-  `Enum` member (`Col.RED.run()`); `case A() as z`; `[*xs][0]`;
-  `(xs or [])[0]`; a lambda's parameter (`map(lambda x: x.run(), xs)`); the
-  result of an `@overload`ed method by its arguments.
+- **An `@overload`ed Python method's result does not follow its arguments.**
+  `k.g(1).run()` with `g(x: int) -> A` and `g(x: str) -> B` reaches `A.run`
+  and `B.run` at `medium`.
 - **An attribute of a Python object whose class only its constructor's caller
   knows is a guess.** `self.x = z` with an unannotated `z` stays by name.
-- **`--dynamic-dispatch` does not link a Python `Protocol` to the classes that
-  have its methods without naming it.** `def b(s: Store): s.save()` with
-  `class Store(Protocol)` reaches `Store.save` only, so `--dead-code` can
-  report the implementation. `py_values::implementations` finds them (up to
-  `--fanout-cap`) for calls type propagation leaves untyped;
-  `dispatch::fanout` could use the same test.
-- **Python `isinstance` is read for plain names only.** `if isinstance(self.x,
-  A): self.x.run()` and `match x: case A():` leave the value unknown, and a
-  type hint function (`def is_a(x) -> TypeIs[A]`) or `issubclass` tells
-  nothing. Where the check fails (`else:` after `if isinstance(x, A)` with
-  `x: A | B`) the other class is not derived.
 - **A call directly on a value of an outside type gets no edge to a derived
   class.** `def t6(c: Client): c.fetch()` with `from ext import Client` and
   `class Mine(Client)` defining `fetch` has no edge (as in 0.23.2);
   `c.parent().fetch()` keeps the by-name one.
+- **A Python field that a base class gives something unknown is `high` for
+  the class a subclass gives it.** `self.x = x` in `Base.__init__` and
+  `self.x = B()` in a method of `Sub(Base)` makes `self.x.run()` in `Sub` `high`
+  for `B.run`. Only the assignments of one class are compared. The reader does
+  not record which method assigns, and a subclass's `__init__` that does it
+  after `super().__init__(x)` is rightly certain.
+- **A Python field tested by `hasattr` just after it is set is a guess.**
+  `self.m = B()`, `if hasattr(self.m, "x"): …`, then `self.m.run()` is
+  `medium` when another method gives `self.m` something unknown. `high` would
+  be right.
+- **`elif isinstance(x, A): pass` does not tell that `x` is an `A` after
+  the chain.** Only `if not isinstance(x, A): x = …` does. The call after it is
+  `medium`.
+- **A Python class that `if TYPE_CHECKING:` binds to another type has two
+  values.** `class D: …` and, under the check, `D = datetime`: both are read
+  wherever `D` is, though a call only ever sees the class.
+- **A Python type guard is recognised by its declared result only.**
+  `def is_a(x): return isinstance(x, A)` without `-> TypeIs[A]` tells nothing.
+- **A Python module value replaced through a string is not seen.**
+  `monkeypatch.setattr(cfg, "x", …)`, `patch("cfg.x")` and
+  `globals()["x"] = …` leave `cfg.x.run()` `high` for the module's own value.
+- **A generated Python file with thousands of classes takes quadratic
+  time.** 20,000 small classes that each store a callback in one file take
+  about 41 s, as in 0.23.3; most of it is in extraction. 5,000 take 4.6 s.
 
 ### JavaScript and TypeScript
 
@@ -942,10 +936,9 @@ Left for later releases:
   other files write onto its prototype, or from a bundler's `x.default`,
   keeps the by-name reading, as do functions added with
   `Object.assign(E.prototype, {…})`.
-- **A TypeScript value of an outside type binds an in-tree method by name.**
-  `n.zorp()` and `n.parent().zorp()` with `n` an imported `Node` get a
-  `medium` edge to the tree's only `zorp` (`import { Node } from 'ext'` beside
-  `class Using { zorp() {} }`).
+- **`this` in a TypeScript class with a base outside the tree binds an
+  unrelated method by name.** `class Sub extends Node { t() { this.zorp(); } }`
+  with an imported `Node` has a `medium` edge to `Using.zorp`.
 - **A JS/TS default import of a base through a package or a `tsconfig` path
   alias stays unknown** (anything but a relative, `/`, `@/`, `~/` or `#`
   path), so the edges through it are `medium`. Fixture: `paths`
@@ -967,36 +960,26 @@ Left for later releases:
   are read nowhere. `/** @param {A[]} xs */ function f(xs) { xs[0].run(); }`
   reaches every `run` at `medium`. TypeScript is done
   (`cgg_lang::ts_values`).
-- **A JS/TS class expression in a minified file has no name.** Since 0.23.3
-  `const C = class { … }` names its members `C.…`, but not in a file with a line
-  over 2,000 bytes: `new O()` in one bundle reached every class held in an `O`
-  in the others (+212,000 `medium` edges in three corpus trees). A class held in
-  a variable should be reachable by its bare name only in its scope, or where
-  the file exports it; the same holds for a class declared in another file
-  that is not imported (`class P {}` in one file, `new P()` in another).
+- **A JS/TS class expression in a minified file has no name.** Naming them
+  after their variables, with bare names read by scope, still adds wrong
+  edges: `medium` +34,710 in app-coolify-livewire, +58,587 in
+  app-pelican-filament and +55,372 in app-relaticle-laravelmcp (`high` +710,
+  +340 and +374). 44,651 of those in app-pelican-filament are calls such as
+  `O(…)` of a parameter or local that reach a top-level `O` of another
+  bundle; most of the rest reach the several classes named `t` or `s` of one
+  file. It needs a class to be reached by the scope that declares it, in the
+  file's own calls too: 400 functions that each declare a `class K` and call
+  `new K()` make 160,000 `medium` edges in 0.23.3 and after.
 - **A JS/TS class expression that is assigned or returned has no name.**
   `let E: any; E = class { zip() {} }; new E().zip()` has no edge;
   `const E = class { … }` is read.
-- **A bare JS/TS call to a name only another scope binds keeps its by-name
-  edge.** With `export function param(ghost) {…}` in the file, `ghost()` in
-  another function still reaches a `ghost` of any file at `medium`: the names a
-  file binds are collected per file, not per scope (`js_scope.rs`). Reading them
-  by scope needs hoisting, blocks and `catch` as well.
-- **`this` calls in a class with thousands of subclasses are slow, in every
-  language.** `self_call_doubts` walks the derived classes again for each call
-  site. 20,000 `this.m()` calls in a class with 5,000 subclasses take 22 to 30 s
-  in 0.23.1, and over 60 s when each subclass overrides the one method. One list
-  per class and method, as `calls_left_below` keeps, would do.
-- **TypeScript base class type arguments are not followed.**
-  `class ARepo extends Repo<A> {}`, `r.find()[0].run()` reaches every `run` at
-  `medium`; `r: Repo<A>` is typed.
 - **A TypeScript function's own type arguments are not read or inferred.**
   `first<T>(xs: T[]): T`, `first(xs).run()` with `xs: A[]`.
-- **TypeScript narrowing is not read.** `x: A | B`,
-  `if (x instanceof B) x.run()` reaches both, as does a type predicate in
-  `filter((x): x is A => …)`.
-- **A TypeScript value read through a namespace import is untyped.**
-  `import * as ns from './lib'; ns.list[0].run()` with `list: A[]`.
+- **Some TypeScript narrowing is not read.** `asserts x is A`
+  (`isA(x); x.run()`) and `'a' in x` leave the union's parts at `medium`.
+- **Some TypeScript namespace imports stay untyped.** `export * as ns from
+  './a'` imported as `{ ns }`, and `import * as ns` through a `tsconfig`
+  path alias (`import { list }` through one is read).
 - **A call on a value of an intersection type has no edge.**
   `x: A & { k: number }`, `x.run()`.
 - **`this.m()` in a class expression whose base comes from a bundler wrapper
@@ -1005,12 +988,11 @@ Left for later releases:
   followed through the wrapper. Before 0.23.3 such a call reached a method of a
   unique name at `high`. 86 sites in the Yarn bundle of
   app-standardnotes-inversify.
-- **A TypeScript object literal passed straight to a call has no type.**
-  `run({ go() { h() } })` with `run(j: Job)`: `--dead-code` lists `go` and
-  `h`. The literal's type is the parameter's, which needs the callee
-  resolved first. Typed variables, fields, array elements, `as`,
-  `satisfies` and returned literals are read; `ReadonlyArray<Job>` and
-  `Array<Job>` elements are not.
+- **A TypeScript object literal given to some parameters has no type.**
+  `--dead-code` lists `go` in `reg({ go() {} })` when the parameter's type is
+  an alias of an object type (`type TJob = { go(): void }`) or a bounded type
+  parameter (`reg<T extends Job>(j: T)`), or when `reg` is imported from
+  outside the tree.
 
 ### Java
 
@@ -1468,8 +1450,6 @@ Left for later releases:
 - **UIKit, AppKit and WatchKit hooks.** Scene/view-controller hooks
   (`scene(_:willConnectTo:)`, `viewIsAppearing`, `prepare(for:sender:)`),
   WatchKit `awake`, delegate names (`windowWillClose`) in base-typed rows.
-- **A Swift raw identifier with a `"` or `\` in it is not read** as a function
-  name; one with spaces is.
 - **`vapor` route verbs.** `use:` handlers enter since 0.19.2; accept a
   trailing-closure route too (it is minted but not entered), and never a
   capitalised receiver (`Cache.get("k", use: f)` enters `f`; cache
@@ -1499,15 +1479,11 @@ Left for later releases:
   the `@Reducer` macro conformance and `var body` need more.
 - **P3 Swift rows.** GRDB record hooks, SwiftPM plugins and macro plugins.
 - **MCP Swift SDK.** Add an entries-only row (iMCP).
-- **Swift locals typed by an outside chain still bind by name.** `let k =
-  n.kid(); k.zorp()` and `func g(f: () -> Node) { f().zorp() }` beside
-  `class Using { func zorp() {} }`, with `Node` imported, get a `medium` edge
-  to `Using.zorp`; `n.kid().zorp()` gets none. The same for an element
-  (`ns.first!.zorp()` with `ns: [Node]`).
-- **Swift collections do not give their element's type.** `for x in xs {
-  x.run() }`, `xs[0].run()` and `xs.forEach { $0.run() }` with `xs: [Alpha]`
-  bind by name (`medium`, every `run`); the closure gets no edge. Python,
-  Java and C# read these.
+- **An outside Swift value handed something of the program's is a guess.**
+  `let k = n.pick(u); k.zorp()` with `n: Node` imported and `u` of the tree
+  reaches an unrelated `zorp` at `medium`, since `pick` may return `u`.
+- **A nested Swift type that shares its name is `medium`.** `x[0].go()` with
+  `x: [Out.Node]` beside `Oth.Node` reaches `Out.Node.go` alone, at `medium`.
 
 ### Objective-C
 
@@ -1559,13 +1535,6 @@ Left for later releases:
   candidates than `--fanout-cap` are refused before the whole selector narrows
   them.
 - **P3 ObjC rows.** Metal/SpriteKit, Mantle/YYModel/MJExtension/JSONModel hooks.
-- **An Objective-C message to a Foundation class does not reach the Swift
-  extension of its bridged name.** `[NSBundle.mainBundle
-  checkForNewVersionWithIsFromMenuCheck:x]` with `extension Bundle { @objc func
-  checkForNewVersion(isFromMenuCheck: Bool) }` gets no edge: `NSBundle` is
-  `Bundle` in Swift, and the receiver is a property read. In
-  app-sequelace-appkit this leaves live code (`GitHubReleaseManager.checkRelease`
-  and what it calls) among the `medium` dead findings.
 - **Objective-C `self` messages count Swift overrides in test targets.** A
   `[self queryString:]` in a class that only Swift test classes override is
   `medium` with the tests' methods beside it, as with Objective-C test
@@ -1578,12 +1547,14 @@ Left for later releases:
   (0.17.1 A/B); decide whether to recognise the pair or accept the loss.
 - **C++ classes behind contested aliases.** A type alias that two `#if`
   branches write differently (`memory_buf_t` in spdlog) types nothing.
-- **C++ constructions still without an edge.** Implicit constructors (there
-  is no node to point at), a class's members constructed by its own
-  constructor, and `return {5};`. A copy or move constructor stays among the
-  candidates of a one-argument construction whose argument is no constant, and
-  of `T(3)` and `new T(3)`, so those are `medium`. `explicit` constructors are
-  not ruled out for `T x = 3;`.
+- **C++ constructions still without a certain edge.** Implicit constructors
+  have no node. `f({5})` has no edge. `Base(1)` in an initializer list keeps
+  the copy constructor among its candidates, and so does any one-argument
+  construction whose argument is neither a constant nor a parameter, so
+  those are `medium`; for a local or a `new` of a class with one such
+  constructor and no copy constructor the edge is `high` though the argument
+  may be an object of the class (`T b{make()};`). `explicit` constructors
+  are not ruled out for `T x = 3;`.
 - **doctest `TEST_CASE_CLASS`** is not entered. It stands in a class body,
   where the grammar reads `MACRO("name") {…}` as no function, so the body's
   calls have no caller. No corpus repository uses it.
@@ -1615,12 +1586,10 @@ Left for later releases:
   `medium`). Refusing it loses true edges: a parse error files methods as
   free functions. A base named through a class (`Traits::Base`) is not
   placed.
-- **C++ method results have a type only on `this`.** `this->mk()->f()` and
-  `auto p = this->mk(); p->f()` are typed, but `x.mk()->f()` and
-  `auto p = x.mk(); p->f()` are not for a parameter, a field or a chain: the
-  call's receiver has to be typed first. A function template called with two
-  arguments (`cast<A, B>(x)`) is not followed either.
-- **C++ `auto z = &d;`** is not read as a pointer to the field `d`.
+- **C++ receivers whose type is not followed.** `cast<A, B>(x)->f()`,
+  `m[k]->f()` and `auto* t = m[k];`, `it->second.f()`, `(*h).f()` on a
+  field, `A{}.f()`, `(b ? p : q)->f()`, a lambda's result and the element of
+  a range `for` are untyped.
 - **C++ alias and class of one name are contested tree-wide.** An alias in a
   header the caller never includes still makes the class's calls `medium`;
   the include closure would settle it.
@@ -1648,11 +1617,13 @@ Left for later releases:
 - **`a.hook(1)` on a C++ data member is a `medium` guess at a free `hook`.**
   Only bare calls and `this->` read the member; a receiver of a declared type
   whose member holds a function should bind nothing.
-- **C++: a base named through a typedef is not searched for a bare call.**
-  With `typedef B TB; struct A : TB { void go() { hook(); } };`, where a header
-  declares `B::hook` with no body and the file has a free `hook`, the call
-  binds the free one at `high`. The same holds for a bare call in a member
-  written in a `.mm` file, whose bare calls are not looked up as C++ does.
+- **C++: a bare call in a member written in a `.mm` file is not looked up as
+  C++ does.** With `struct B { void hook(); };` in a header and
+  `static void hook() {} struct A : B { void go() { hook(); } };` in the
+  `.mm` file, the call binds the free one at `high`.
+- **C++: a Qt property's `READ` and `WRITE` methods are reported dead.**
+  `Q_PROPERTY(Port* port READ port WRITE setPort)`, used from QML only
+  (app-zrythm-cpm `MeterProcessor::port`, `ChordPadBankOperator::chordPadBank`).
 
 ### C
 
@@ -1874,27 +1845,36 @@ Left for later releases:
 - **`flutter_hooks` and Jaspr rows.** `HookWidget`/`HookState` and Jaspr's
   `StatelessComponent`/`State` (site-www) have no row, so their callbacks
   read as dead.
-- **Dart dot shorthand is read only beside a written type.**
-  `Color c = .parse()` has its edge; `paint(.parse())` with
-  `void paint(Color c)` has none and is not listed as unresolved.
-- **Elements of a typed Dart collection are untyped.** With `List<A> xs`,
-  `for (final x in xs) x.run()`, `xs.forEach((x) => x.run())`, `xs[0].run()`
-  and `xs.first.run()` reach every `run` at `medium`.
-- **Dart construction through a `typedef` or a mixin application has no edge.**
-  `typedef Al = A; Al(1)` and `class App = B with M; App()`; neither is listed
-  as unresolved.
-- **Calls in a Dart field initializer and in a primary constructor's default
-  values are not recorded.** `class E { final Cfg c = Cfg(); }` and
-  `class A(final Cfg c = const Cfg())` draw nothing (the header is blanked
-  before parsing, `dart_headers.rs`). The constructor can then be a
-  `--dead-code` finding, as app-lichess-riverpod's `EmojiPickerConfiguration`
-  is.
-- **The stub side of a Dart conditional import reads as dead.** With
-  `import 'stub.dart' if (dart.library.js_interop) 'web.dart'` only one file
-  is linked (app-dartpad-shelf, `EditorWidgetImpl` in `stub/editor.dart`).
-- **A Dart primary constructor with a body `this { … }` is not a callable.**
-  `class Y(int a) { this { go(); } }` parses with an error: the call `go()`
-  becomes a method `Y::go`, and `Y(1)` has no edge.
+- **A Dart alias written with an import prefix is not followed.** With
+  `import 'lib.dart' as l;` and `typedef Out = Thing;` in it, `l.Out()` has
+  no edge and `void f(l.Out o) { o.run(); }` reaches every `run` at `medium`.
+  Without the prefix both are read.
+- **The default values of a Dart primary constructor that also has a body are
+  not recorded.** `class Y(int a, {final Cfg c = const Cfg()}) { this { go();
+  } }` has no edge to `Cfg`: the callable starts at the body, after the
+  parameters.
+- **A field or result of a generic Dart or Swift class is a guess.** With
+  `class Gen<T> { T v; T get() => v; }` and `Gen<C> g`, `g.v.run()` and
+  `g.get().run()` reach every `run` at `medium`; `g.kept.first.run()` with
+  `List<T> kept` is read. `element_values` knows the type, but
+  `Elements::receivers` applies it only to values read out of a collection
+  (`ElSite::element`). A field named like a member of a built-in one (`value`)
+  is typed.
+- **Dart and Swift collection forms that are still a guess.** Swift
+  `zip(xs, ys)`, a labelled tuple element (`t.d.go()` with `t: (d: A, Int)`)
+  and `withTaskGroup(of: A.self)`; Dart a named record field (`r.d.run()` with
+  `({A d}) r`), `fold`'s accumulator and result, `o is List<A>`, a map
+  comprehension's keys, a getter that an extension of the tree adds to
+  `List<A>`, and the result of a function declared inside another.
+- **A Dart class with one copy per platform makes its calls `medium`.** An
+  `io` and a `web` file that both declare the receiver's class, chosen by a
+  conditional import (two sites on `GoldenFileComparator.getTestUri` in
+  dart-flutter).
+- **A private Dart constructor that only prevents instances is a dead
+  finding.** `class Icons { Icons._(); static const a = 1; }` lists `Icons._`
+  at `medium`. A call of any `X._(…)` with no caller used to hide all of them
+  in a tree (app-lichess-riverpod: 171 more findings since such calls have a
+  caller).
 
 ### F\#
 
@@ -2637,10 +2617,6 @@ Found writing `dev_docs/languages/apex.md` (2026-12-04).
   `constraint k { x < lim(); }` give no edge, so the callee is reported dead.
 - **DPI imports.** `import "DPI-C" function int cf(input int a);` and a C
   `int cf(int a)`: `cf(1)` in Verilog gives no edge to the C function.
-- **Thousands of same-named Verilog definitions are slow.** 5,000 copies of
-  `module m` in one file take 2 s and 20,000 over 10 s (as in 0.22.13); so do
-  as many nested `function f` or a chain of as many classes. Generated cell
-  libraries use distinct names and are not affected.
 - **Checkers and `config` units.** `checker ck(...)` is no callable, and its
   instances have no edge.
 - **Lean members of untyped receivers.** A `match`, `obtain` or `intro` name has
@@ -2685,8 +2661,6 @@ Found writing `dev_docs/languages/apex.md` (2026-12-04).
 - **Nested Python class with the name of a KV rule.** `<A>:` links to
   `A.f` and to `outer.A.f`, both `medium`; only a module-level class can be
   the rule's.
-- **Large KV files are quadratic.** 5,000 rules (0.4 MB) take 9 s, before and
-  after 0.23.1.
 
 ### QL
 
