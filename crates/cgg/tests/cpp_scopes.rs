@@ -811,3 +811,253 @@ fn a_constant_constructs_without_the_copy_constructor() {
         ]
     );
 }
+
+/// A base written through a typedef or `using` is the class it stands for: a
+/// bare call searches it before the namespace.
+#[test]
+fn a_base_named_through_an_alias_is_searched() {
+    assert_eq!(
+        edges(&[
+            (
+                "b.h",
+                "void hook();\nnamespace n { struct B { void hook(); }; typedef B TB; using UB = TB; }\ntemplate <class T> struct Tr { using Base = n::B; };\nstruct Own { void hook(); };\n"
+            ),
+            (
+                "a.cpp",
+                r#"
+#include "b.h"
+void hook() {}
+void n::B::hook() {}
+void Own::hook() {}
+struct A : n::TB { void go() { hook(); } };
+struct C : n::UB { void go() { hook(); } };
+namespace n { struct D : TB { void go() { hook(); } }; }
+struct E { void go() { hook(); } };
+typedef Own TB;
+struct F : TB { void go() { hook(); } };
+"#
+            )
+        ]),
+        [
+            "A::go:6 -> n::B::hook high",
+            "C::go:7 -> n::B::hook high",
+            "E::go:9 -> hook high",
+            "F::go:11 -> Own::hook high",
+            "n::D::go:8 -> n::B::hook high",
+        ]
+    );
+}
+
+const STORE: &str = r#"
+#include <memory>
+struct P { void f() {} }; struct Q { void f() {} };
+struct S {
+  P* mk(); P* mk(int); Q* other(); S& self(); std::shared_ptr<P> sp(); std::vector<P> all();
+  static S& inst(); template <class T> T* as(); Q d; P* p;
+};
+"#;
+
+/// A method's result is typed from any receiver whose type is known.
+#[test]
+fn a_method_result_has_its_declared_type() {
+    let got = edges(&[
+        ("s.h", STORE),
+        (
+            "a.cpp",
+            r#"
+#include "s.h"
+void a(S& x) { x.mk()->f(); }
+void b(S* x) { auto p = x->other(); p->f(); }
+void c() { S::inst().self().mk(1)->f(); }
+void d(S x) { x.sp()->f(); x.sp().get()->f(); }
+void e(S x) { auto q = &x.d; q->f(); x.p->f(); }
+void g(S x) { auto y = x.other(); { auto y = x.mk(); y->f(); } }
+struct T { S s; Q d; void h() { auto z = &d; z->f(); s.mk()->f(); } };
+"#,
+        ),
+    ]);
+    let to: Vec<&String> = got.iter().filter(|e| e.contains("::f ")).collect();
+    assert_eq!(
+        to,
+        [
+            "T::h:9 -> P::f high",
+            "T::h:9 -> Q::f high",
+            "a:3 -> P::f high",
+            "b:4 -> Q::f high",
+            "c:5 -> P::f high",
+            "d:6 -> P::f high",
+            "e:7 -> P::f high",
+            "e:7 -> Q::f high",
+            "g:8 -> P::f high",
+        ]
+    );
+}
+
+/// An unknown receiver, a container, and a result the declaration does not
+/// say settle nothing.
+#[test]
+fn a_result_that_is_not_known_is_not_typed() {
+    let got = edges(&[
+        ("s.h", STORE),
+        (
+            "a.cpp",
+            r#"
+#include "s.h"
+void a(Unknown& x) { x.mk()->f(); }
+void b(S x) { x.all().f(); }
+void c(S x) { x.gone()->f(); }
+template <class S> void d(S x) { x.mk()->f(); }
+"#,
+        ),
+    ]);
+    assert!(
+        !got.iter().any(|e| e.contains("::f high")),
+        "a guess is not certain: {got:?}"
+    );
+}
+
+/// `return {…}`, a constant argument and the member objects a constructor
+/// makes before its body construct what they name.
+#[test]
+fn members_returns_and_constants_construct() {
+    assert_eq!(
+        edges(&[(
+            "a.cpp",
+            r#"
+struct M { M() {} M(int a) {} M(const M& o) {} };
+struct H { H(); H(int); H(char* c); M a; M b{3}; M* q; static M s; };
+H::H() {}
+H::H(int x) : a(4) {}
+H::H(char* c) : H() {}
+struct D { D() = default; M m; };
+M r() { return {5}; }
+M* n() { return {}; }
+auto t() -> M { return {}; }
+void l() { auto z = [] { return 1; }; new M(3); }
+struct B { B(int, int) {} };
+struct K : B { using B::B; K(int, char) {} static K mk() { return {1, 2}; } };
+"#
+        )]),
+        [
+            "D::D:7 -> M::M high",
+            "H::H:4 -> M::M high",
+            "H::H:5 -> M::M high",
+            "H::H:6 -> H::H high",
+            "K::mk:13 -> B::B medium candidates",
+            "K::mk:13 -> K::K medium candidates",
+            "l:11 -> M::M high",
+            "r:8 -> M::M high",
+            "t:10 -> M::M high",
+        ]
+    );
+}
+
+/// A value of the class itself is copied or moved, by no constructor of the
+/// tree when the class writes none; what may be such a value is `medium`.
+#[test]
+fn an_object_of_the_class_is_copied_not_converted() {
+    let files = [
+        (
+            "s.h",
+            "struct State;\nstruct Snap { Snap(State* s); int x; };\nstruct Id { Id(); Id(const Id& o); };\nstruct View { View(std::string_view n); int n; };\nstruct Der : View { Der(); };\n",
+        ),
+        (
+            "s.cpp",
+            "#include \"s.h\"\nSnap::Snap(State* s) {}\nId::Id() {}\nId::Id(const Id& o) {}\nView::View(std::string_view n) {}\n",
+        ),
+        (
+            "m.cpp",
+            "#include \"s.h\"\nstruct A { Snap a;\n  A(const Snap& s) : a(s) {}\n  A(State* t) : a(t) {}\n  A(Snap&& s, int) : a(std::move(s)) {}\n  A(float f) : a(f.get()) {}\n};\nstruct B { View v;\n  B(const std::string& t) : v(t) {}\n  B(const Der& d) : v(d) {}\n};\nstruct C { Id id;\n  C(const Id& i) : id(i) {}\n};\nSnap ret(State* s) { return {s}; }\nSnap ret2(Snap s) { return {s}; }\nvoid loc(Snap s) { Snap a(s); }\nvoid loc2(Snap s) { auto* p = new Snap(s); }\nvoid loc3(State* t) { Snap b(t); }\n",
+        ),
+    ];
+    let got = edges(&files);
+    let of = |line: u32| -> Vec<&str> {
+        let at = format!(":{line} -> ");
+        got.iter()
+            .filter_map(|e| e.split_once(&at).map(|(_, to)| to))
+            .collect()
+    };
+    for copied in [3, 5, 16, 17, 18] {
+        assert!(of(copied).is_empty(), "{copied}: {got:?}");
+    }
+    assert_eq!(of(4), ["Snap::Snap high"], "{got:?}");
+    assert_eq!(of(6), ["Snap::Snap medium candidates"], "{got:?}");
+    assert_eq!(of(9), ["View::View high"], "{got:?}");
+    assert_eq!(of(10), ["View::View medium candidates"], "{got:?}");
+    assert_eq!(of(19), ["Snap::Snap high"], "{got:?}");
+}
+
+/// Where the edges of `caller` lead: `file:line confidence`, sorted.
+fn targets(files: &[(&str, &str)], caller: &str) -> Vec<String> {
+    let dir = TempDir::new().unwrap();
+    for (name, src) in files {
+        std::fs::write(dir.path().join(name), src).unwrap();
+    }
+    let out = cargo_bin_cmd!("cgg")
+        .args(["-t", "json", "--no-entry-nodes"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    let g: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let node = |id: &Value| &g["callables"][id.as_str().unwrap()];
+    let mut to: Vec<String> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| node(&e["src"])["qualified_name"] == caller)
+        .map(|e| {
+            let n = node(&e["dst"]);
+            let file = &g["files"][n["file"].as_str().unwrap()]["path"];
+            let file = file.as_str().unwrap().rsplit('/').next().unwrap();
+            format!(
+                "{file}:{} {}",
+                n["start_line"],
+                e["confidence"].as_str().unwrap()
+            )
+        })
+        .collect();
+    to.sort();
+    to
+}
+
+/// A construction reaches the body of its constructor, also where the body
+/// words its parameter differently and the class writes its copies out.
+#[test]
+fn a_constant_reaches_the_body_of_the_constructor() {
+    let files = [
+        (
+            "n.h",
+            "struct Name {\n  Name(const Name& a) = default;\n  Name(Name&& a) = default;\n  explicit Name(std::string_view content);\n};\n",
+        ),
+        (
+            "n.cpp",
+            "#include \"n.h\"\nstatic void parse() {}\nName::Name(const std::string_view sw) { parse(); }\n",
+        ),
+        (
+            "m.cpp",
+            "#include \"n.h\"\nvoid f() { use(Name(\"a\")); }\n",
+        ),
+    ];
+    assert_eq!(targets(&files, "f"), ["n.cpp:3 high"]);
+}
+
+/// A copy constructor is not the declaration of another with one parameter:
+/// that one's body stays a candidate beside it.
+#[test]
+fn a_declared_copy_constructor_hides_no_other() {
+    let files = [
+        (
+            "f.h",
+            "struct Par { int a; };\nclass Filter {\npublic:\n  Filter(Par p);\nprivate:\n  Filter(const Filter &);\n};\n",
+        ),
+        (
+            "f.cpp",
+            "#include \"f.h\"\nstatic void deep() {}\nFilter::Filter(Par p) { deep(); }\n",
+        ),
+        (
+            "m.cpp",
+            "#include \"f.h\"\nvoid a() { Par p; Filter f{p}; }\n",
+        ),
+    ];
+    assert_eq!(targets(&files, "a"), ["f.cpp:3 medium", "f.h:6 medium"]);
+}

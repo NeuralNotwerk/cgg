@@ -264,3 +264,68 @@ fn a_dead_caller_does_not_hide_an_outside_override() {
     assert!(got.contains("Hook.onZap low"), "{got:?}");
     assert!(!has(&got, "helper") && has(&got, "old"), "{got:?}");
 }
+
+/// C++: the class's bases are followed by path, through an alias and through
+/// classes of the tree; a template parameter or no base at all says nothing.
+#[test]
+fn a_cpp_override_of_an_outside_base_is_low() {
+    let got = dead(&[
+        (
+            "w.h",
+            "#include <Lib>\ntypedef LibThing Alias;\nclass W : public LibThing { protected: void onZap() override; void plain(); };\nclass V : public Alias { void onZip() override; };\nclass U : public W { void onZop() override; };\nstruct In { virtual void go(); };\nstruct K : In, LibThing { void go() override; };\ntemplate <class T> struct P : T { void onZep() override {} };\nstruct Z { void onZup() override; };\nstruct M : LIB_BASE { void onZyp() override; };\n",
+        ),
+        (
+            "w.cpp",
+            "#include \"w.h\"\nstatic void helper() {}\nstatic void inner() {}\nvoid W::onZap() { helper(); }\nvoid W::plain() {}\nvoid V::onZip() {}\nvoid U::onZop() {}\nvoid In::go() {}\nvoid K::go() { inner(); }\nvoid Z::onZup() {}\nvoid M::onZyp() {}\nstatic void a1() {}\nstatic void a2() {}\nstatic void a3() {}\nstatic void a4() {}\nint main() { a1(); a2(); a3(); a4(); return 0; }\n",
+        ),
+    ]);
+    for low in ["W.onZap", "V.onZip", "U.onZop"] {
+        assert!(got.contains(&format!("{low} low")), "{low}: {got:?}");
+    }
+    for medium in ["W.plain", "K.go", "P.onZep", "Z.onZup", "M.onZyp"] {
+        assert!(
+            got.contains(&format!("{medium} medium")),
+            "{medium}: {got:?}"
+        );
+    }
+    assert!(!has(&got, "helper"), "called from outside: {got:?}");
+    assert!(has(&got, "inner"), "{got:?}");
+}
+
+/// Rust: an implementation of a dependency's trait is low and keeps what it
+/// calls; one of a trait of the tree, or of one no manifest names, is not.
+#[test]
+fn a_rust_impl_of_an_outside_trait_is_low() {
+    let got = dead(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"k\"\nversion = \"0.1.0\"\n[dependencies]\nlib-x = \"1\"\n",
+        ),
+        (
+            "src/main.rs",
+            "mod own;\nuse lib_x::Zap;\nuse own::Mine;\nstruct J;\nfn h1() {}\nfn h2() {}\nfn h3() {}\nimpl Zap for J { fn on_zap(&self) { h1(); } }\nimpl lib_x::Zip for J { fn on_zip(&self) {} }\nimpl Mine for J { fn mine(&self) { h2(); } }\nimpl Globbed for J { fn glob(&self) { h3(); } }\nfn main() { a1(); a2(); a3(); a4(); }\nfn a1() {}\nfn a2() {}\nfn a3() {}\nfn a4() {}\n",
+        ),
+        ("src/own.rs", "pub trait Mine { fn mine(&self); }\n"),
+    ]);
+    let of = |name: &str| {
+        let mut hits = got.iter().filter(|f| f.contains(name));
+        hits.next()
+            .map(|f| f.rsplit(' ').next().unwrap().to_string())
+    };
+    assert_eq!(of("on_zap").as_deref(), Some("low"), "{got:?}");
+    assert_eq!(of("on_zip").as_deref(), Some("low"), "{got:?}");
+    assert_eq!(of("glob").as_deref(), Some("medium"), "{got:?}");
+    assert!(!has(&got, "h1"), "{got:?}");
+    assert!(has(&got, "h2") && has(&got, "h3"), "{got:?}");
+}
+
+/// Rust: a trait needs the item a call reaches an implementation of.
+#[test]
+fn a_trait_item_lives_with_its_called_implementation() {
+    let got = dead(&[(
+        "src/main.rs",
+        "trait W { fn emit(&self); fn never(&self); }\nstruct J;\nimpl W for J { fn emit(&self) {} fn never(&self) {} }\nfn f(j: J) { j.emit(); }\nfn main() { f(J); }\n",
+    )]);
+    assert!(!has(&got, "emit"), "{got:?}");
+    assert!(got.iter().any(|f| f.starts_with("W.never ")), "{got:?}");
+}

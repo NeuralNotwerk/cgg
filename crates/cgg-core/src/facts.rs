@@ -1590,6 +1590,29 @@ pub struct OutsideReceiver {
     /// The methods it was reached through. One a trait of the tree declares
     /// may have returned a type of the tree.
     pub via: Vec<String>,
+    /// The declarations of the tree it was read from, whose types have to be
+    /// other crates' too.
+    pub from: Vec<RustDeclared>,
+}
+
+/// A declaration of the tree a Rust value's type is read from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum RustDeclared {
+    /// A free function, by the path it is called by.
+    Function(String),
+    /// A method or associated function of a type or trait, by bare names.
+    Method(String, String),
+    Field(String, String),
+}
+
+/// What a Rust function returns or a field holds: `types` when it is made of
+/// other crates' types alone (see [`OutsideReceiver::types`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RustMade {
+    /// A free function goes by its name alone here.
+    pub of: RustDeclared,
+    pub start_byte: u32,
+    pub types: Option<Vec<String>>,
 }
 
 /// The two-phase AST pass output for a single file.
@@ -1789,6 +1812,16 @@ pub struct FileFacts {
     /// C++: the objects its declarations construct ([`Construction`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constructions: Vec<Construction>,
+    /// C++: the data members that are objects of a named class, by the path
+    /// of the class declaring them and their name, with what their own
+    /// initializer constructs (`M m{3};`), else a construction without
+    /// arguments.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpp_member_objects: Vec<(String, String, Construction)>,
+    /// C++: what each constructor's initializer list names (`: m(3)`), by
+    /// the start of the constructor. The construction has no type.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpp_member_inits: Vec<(u32, String, Construction)>,
     /// C-family declarations this file made that were merged into a body
     /// in another file ([`UnifiedDecl`]). The prototype is gone from
     /// `definitions`, but a file that `#include`s this one still sees the
@@ -2333,6 +2366,14 @@ pub struct FileFacts {
     /// another crate's path. In-memory only.
     #[serde(skip)]
     pub rust_outside_receivers: Vec<OutsideReceiver>,
+    /// Rust: what the file's functions return and its structs hold.
+    /// In-memory only.
+    #[serde(skip)]
+    pub rust_made: Vec<RustMade>,
+    /// Rust: the structs, enums, unions and aliases the file declares.
+    /// In-memory only.
+    #[serde(skip)]
+    pub rust_types: Vec<String>,
     /// The symbols the file uses by a literal name: looked up in a library
     /// loaded at run time, or called through cgo. In-memory only.
     #[serde(skip)]
@@ -3102,6 +3143,12 @@ pub struct Construction {
     /// or `nullptr`: no copy.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub literal: bool,
+    /// The type its one argument is declared with, a parameter of the
+    /// function around it: without qualifiers of the type and template
+    /// arguments, `T*` for a pointer. Empty where it must be known for a
+    /// certain answer and is not (a member's initializer, `return {x};`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argument: Option<String>,
 }
 
 /// The names one TypeScript scope declares: the body of a `namespace` (or
@@ -4052,6 +4099,8 @@ impl FileFacts {
             classes: Vec::new(),
             unified_decls: Vec::new(),
             constructions: Vec::new(),
+            cpp_member_objects: Vec::new(),
+            cpp_member_inits: Vec::new(),
             cpp_using: Vec::new(),
             cpp_scope_macros: Vec::new(),
             cpp_macro_lines: Vec::new(),
@@ -4162,6 +4211,8 @@ impl FileFacts {
             star_imports: Vec::new(),
             rust_declared_receivers: Vec::new(),
             rust_outside_receivers: Vec::new(),
+            rust_made: Vec::new(),
+            rust_types: Vec::new(),
             symbol_lookups: Vec::new(),
             foreign_decls: Vec::new(),
             c_linkage: None,

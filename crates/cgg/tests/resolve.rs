@@ -1058,7 +1058,7 @@ fn chained_call_dropped_at_the_cap_stays_in_the_audit_when_the_inner_call_resolv
     write(
         tmp.path(),
         "use.cc",
-        b"class Runners {\npublic:\n  R0* Get();\n};\nR0* Runners::Get() { return nullptr; }\nvoid go(Runners& runners) {\n  runners.Get()->Post(1);\n}\n",
+        b"class Runners {\npublic:\n  auto Get();\n};\nauto Runners::Get() { return make(); }\nvoid go(Runners& runners) {\n  runners.Get()->Post(1);\n}\n",
     );
     let out = tmp.path().join("g.json");
     cgg()
@@ -6048,7 +6048,7 @@ fn rust_paths_anchored_by_use_or_crate_are_high_duck_stays_medium() {
         b"use crate::util;\n\
           pub fn go() -> u32 { util::helper() }\n\
           pub fn abs() -> u32 { crate::util::other() }\n\
-          pub fn duck(xs: &[u8]) {\n    for x in xs {\n        x.only_here();\n    }\n}\n",
+          pub fn duck(xs: Unread) {\n    for x in xs {\n        x.only_here();\n    }\n}\n",
     );
     let edges = edge_confidences(tmp.path());
     assert_eq!(
@@ -11779,12 +11779,12 @@ fn rust_candidates_stay_inside_the_dependency_closure() {
         t,
         "store/src/lib.rs",
         b"pub struct Cache;\nimpl Cache {\n    pub fn peek(&self) -> u32 { 1 }\n}\n\
-          pub fn look(cs: Vec<u32>) {\n    for c in cs {\n        c.peek();\n    }\n}\n",
+          pub fn look(cs: Unread) {\n    for c in cs {\n        c.peek();\n    }\n}\n",
     );
     write(
         t,
         "store/tests/it.rs",
-        b"fn probe(ms: Vec<u32>) {\n    for m in ms {\n        m.peek();\n    }\n}\n",
+        b"fn probe(ms: Unread) {\n    for m in ms {\n        m.peek();\n    }\n}\n",
     );
     write(
         t,
@@ -11823,7 +11823,7 @@ fn rust_candidates_stay_inside_the_dependency_closure() {
     write(
         t,
         "app/src/main.rs",
-        b"fn main() {\n    let x = make();\n    x.peek();\n}\nfn make() -> u32 { 0 }\n",
+        b"fn main() {\n    let x = make();\n    x.peek();\n}\nfn make() -> Unread { 0 }\n",
     );
     let edges = edge_confidences(t);
     let callees = |src: &str| -> Vec<String> {
@@ -11895,7 +11895,7 @@ fn rust_method_call_never_binds_a_free_function() {
     write(
         t,
         "src/run.rs",
-        b"pub fn go(sts: Vec<u32>) {\n    for st in sts {\n        st.label();\n        st.fetch();\n        st.build();\n    }\n}\n",
+        b"pub fn go(sts: Unread) {\n    for st in sts {\n        st.label();\n        st.fetch();\n        st.build();\n    }\n}\n",
     );
     let edges = edge_confidences(t);
     let callees: std::collections::BTreeSet<&str> = edges

@@ -283,6 +283,16 @@ pub const CPP_SMART_POINTER_MAKERS: &[&str] = &[
     "reinterpret_pointer_cast",
 ];
 
+/// The members of a C++ smart pointer, span or container that give a raw
+/// pointer to what its first template argument names.
+pub const CPP_POINTER_ACCESSORS: &[&str] = &["get", "data"];
+
+/// `std::optional<T>::value()` and its kin give the `T`.
+pub const CPP_VALUE_ACCESSOR: &str = "value";
+
+/// `std::weak_ptr<T>::lock()` gives a smart pointer to the `T`.
+pub const CPP_WEAK_POINTER_LOCK: &str = "lock";
+
 /// What `std::enable_shared_from_this` gives a class: a smart pointer to
 /// the object itself.
 pub const CPP_SHARED_FROM_THIS: &str = "shared_from_this";

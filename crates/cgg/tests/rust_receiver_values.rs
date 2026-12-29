@@ -483,3 +483,116 @@ fn extern_crate_is_evidence_of_the_framework() {
     let own = main.replace("crate rocket", "crate self as rocket");
     check(&[("Cargo.toml", APP), ("src/main.rs", &own)], &[]);
 }
+
+/// What a function, method or field of another file hands out is another
+/// crate's too when its declaration says so.
+#[test]
+fn an_outside_value_from_another_file_reaches_no_method_by_name() {
+    const MANIFEST: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\ntree-sitter = \"1\"\n";
+    let files = [
+        ("Cargo.toml", MANIFEST),
+        (
+            "src/lib.rs",
+            r#"mod ty;
+use ty::{Holder, find, own};
+pub struct Using;
+impl Using { pub fn kind(&self) -> u32 { 1 } }
+fn a() { find().kind(); let n = ty::find(); n.kind(); }
+fn b(h: &Holder) { h.n.kind(); let n = h.get(); n.kind(); }
+fn c() { for n in ty::all() { n.kind(); } let mut s = vec![ty::find()]; }
+fn d(n: tree_sitter::Node) { let mut s = vec![n]; while let Some(n) = s.pop() { n.kind(); } }
+fn e() { let u = own(); u.kind(); }
+fn f(h: &Holder) { h.u.kind(); }
+fn g<Holder: Has>(h: Holder) { h.get().kind(); }
+fn i(h: Unknown) { h.get().kind(); }
+"#,
+        ),
+        (
+            "src/ty.rs",
+            r#"use tree_sitter::Node;
+use crate::Using;
+pub struct Holder { pub n: Node<'static>, pub u: Using }
+impl Holder { pub fn get(&self) -> Node<'static> { todo!() } }
+pub fn find() -> Node<'static> { todo!() }
+pub fn all() -> Vec<Node<'static>> { todo!() }
+pub fn own() -> Using { Using }
+"#,
+        ),
+    ];
+    let got = edges(&files, &[]);
+    let lines: Vec<&str> = got
+        .iter()
+        .filter(|e| e.contains("Using::kind"))
+        .map(|e| e.split(" -> ").next().unwrap())
+        .collect();
+    assert_eq!(
+        lines,
+        ["app::e:9", "app::f:10", "app::g:11", "app::i:12"],
+        "{got:?}"
+    );
+}
+
+/// A trait implemented for a standard map is reached through an imported or a
+/// spelled-out map type; another crate's map of that shape is not it.
+#[test]
+fn a_map_has_the_traits_implemented_for_it() {
+    let files = [
+        ("Cargo.toml", APP),
+        (
+            "src/lib.rs",
+            r#"use std::collections::HashMap;
+pub trait Gc { fn gc(&self); fn insert(&self, k: u8, v: u8); }
+impl<K, V> Gc for HashMap<K, V> { fn gc(&self) {} fn insert(&self, k: u8, v: u8) {} }
+impl<T> Gc for Vec<T> { fn gc(&self) {} fn insert(&self, k: u8, v: u8) {} }
+struct S { m: HashMap<u8, u8>, b: std::collections::BTreeMap<u8, u8>, x: other::HashMap<u8, u8> }
+impl S {
+    fn a(&self) { self.m.gc(); }
+    fn b(&self) { self.b.gc(); }
+    fn c(&self) { self.m.insert(1, 2); }
+    fn d(&self) { self.x.gc(); }
+}
+fn e(m: &std::collections::HashMap<u8, u8>) { m.gc(); }
+"#,
+        ),
+    ];
+    check(
+        &files,
+        &[
+            "app::S::a:7 -> app::<HashMap<K, V> as Gc>::gc@3 medium",
+            "app::e:12 -> app::<HashMap<K, V> as Gc>::gc@3 medium",
+        ],
+    );
+}
+
+/// `std::cell::Cell` is not the tree's own `Cell<T>`, whose trait impls stay
+/// its own.
+#[test]
+fn a_standard_type_is_not_the_trees_type_of_its_name() {
+    let files = [
+        ("Cargo.toml", APP),
+        (
+            "src/lib.rs",
+            r#"mod own;
+use std::cell::Cell;
+pub trait Peek { fn peek(&self); }
+struct S { c: Cell<u8>, o: own::Cell<u8>, p: std::cell::Cell<u8> }
+impl S {
+    fn a(&self) { self.c.peek(); }
+    fn b(&self) { self.o.peek(); }
+    fn c(&self) { self.p.peek(); }
+}
+"#,
+        ),
+        (
+            "src/own.rs",
+            r#"use crate::Peek;
+pub struct Cell<T> { v: T }
+impl<T> Peek for Cell<T> { fn peek(&self) {} }
+"#,
+        ),
+    ];
+    let got = edges(&files, &[]);
+    let from = |f: &str| got.iter().any(|e| e.starts_with(f) && e.contains("peek"));
+    assert!(!from("app::S::a") && !from("app::S::c"), "{got:?}");
+    assert!(from("app::S::b"), "{got:?}");
+}
