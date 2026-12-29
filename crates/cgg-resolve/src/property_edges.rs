@@ -337,6 +337,7 @@ pub fn emit(graph: &mut Graph, all_facts: &[FileFacts]) {
                 } else {
                     None
                 },
+                removed: false,
             });
         }
     }
@@ -582,6 +583,7 @@ mod tests {
             resolver: cgg_core::ids::ResolverId::new("intra-file"),
             weight: 1,
             uncertain: None,
+            removed: false,
         });
 
         let mut m = FileFacts::new(FileId::new(0), "m.py".into(), "python");

@@ -361,3 +361,30 @@ fn certain_pass_and_forced_certain_pass_flags() {
     assert!(help.contains("--certain-pass"));
     assert!(!help.contains("--force-certain-pass"));
 }
+
+/// What a `--since` diff deleted is in the graph and not in the tree: no data
+/// flows through it. (`mermaid::tests` has the same for a diagram.)
+#[test]
+fn a_flow_through_a_deleted_function_is_gone() {
+    let (dir, text) = fixture(OutputFormat::Json, false);
+    let mut graph: cgg::Graph = serde_json::from_str(&text).unwrap();
+    let find = graph
+        .callables
+        .values_mut()
+        .find(|c| c.simple_name == "find")
+        .unwrap();
+    find.deleted = true;
+    let id = find.id;
+    for e in &mut graph.edges {
+        e.removed = e.src == id || e.dst == id;
+    }
+    let text = emit::graph_to_string(&graph, OutputFormat::Json);
+    assert!(text.contains("\"deleted\""), "{text}");
+    let file = dir.path().join("graph.json");
+    fs::write(&file, text).unwrap();
+    tracer(dir.path())
+        .args(["-t", "json"])
+        .arg(&file)
+        .assert()
+        .code(0);
+}

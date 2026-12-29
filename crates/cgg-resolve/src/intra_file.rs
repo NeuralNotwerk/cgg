@@ -1991,6 +1991,7 @@ pub fn link_file_in(
                         resolver: resolver_id.clone(),
                         weight: 1,
                         uncertain: None,
+                        removed: false,
                     });
                 }
             }
@@ -2295,6 +2296,7 @@ pub fn link_file_in(
                     resolver: resolver_id.clone(),
                     weight: 1,
                     uncertain: (!exact).then_some(Uncertainty::GuessedType),
+                    removed: false,
                 });
                 continue;
             }
@@ -3758,6 +3760,7 @@ pub fn link_file_in(
                     resolver: resolver_id.clone(),
                     weight: 1,
                     uncertain: Some(Uncertainty::Candidates),
+                    removed: false,
                 });
             }
             continue;
@@ -3966,6 +3969,7 @@ pub fn link_file_in(
                     } else {
                         None
                     },
+                    removed: false,
                 });
             }
             // What C++ lookup leaves is one scope's overloads too, one of
@@ -4071,6 +4075,7 @@ pub fn link_file_in(
                         resolver: resolver_id.clone(),
                         weight: 1,
                         uncertain,
+                        removed: false,
                     });
                 }
             }
@@ -4131,6 +4136,7 @@ pub fn link_file_in(
                         resolver: resolver_id.clone(),
                         weight: 1,
                         uncertain: (!certain).then_some(Uncertainty::Preprocessor),
+                        removed: false,
                     });
                 }
             }
@@ -4153,6 +4159,7 @@ pub fn link_file_in(
                         resolver: resolver_id.clone(),
                         weight: 1,
                         uncertain: Some(Uncertainty::Candidates),
+                        removed: false,
                     });
                 }
             }
@@ -4215,6 +4222,7 @@ pub fn link_file_in(
             resolver: resolver_id.clone(),
             weight: 1,
             uncertain: None,
+            removed: false,
         });
     }
 

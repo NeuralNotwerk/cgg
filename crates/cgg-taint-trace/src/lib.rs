@@ -223,7 +223,7 @@ pub fn trace(opts: &TraceOptions) -> Result<TraceOutcome> {
                 .with_context(|| format!("reading taint rules {}", path.display()))?,
         )),
     };
-    let loaded = match &opts.graph {
+    let mut loaded = match &opts.graph {
         GraphSource::Graph(graph) => LoadedGraph {
             graph: (**graph).clone(),
             format: GraphFormat::InMemory,
@@ -237,6 +237,9 @@ pub fn trace(opts: &TraceOptions) -> Result<TraceOutcome> {
         }
         GraphSource::Text(text) => load_graph(text, &opts.root, opts.jobs)?,
     };
+    // A `--since` graph also holds what the diff deleted; data flows only
+    // through code that is there.
+    loaded.graph.drop_deleted();
     let report = analysis::analyze(
         &loaded.graph,
         &opts.root,

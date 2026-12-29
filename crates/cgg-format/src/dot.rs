@@ -32,6 +32,9 @@ fn via_dot(via: &Via) -> (&'static str, &'static str) {
     }
 }
 
+/// The look of a call a `--since` diff removed, whatever its kind.
+const REMOVED_STYLE: &str = ", style=dashed, color=\"#cc0000\"";
+
 #[derive(Debug)]
 pub struct DotFormatter {
     node_ids: NodeIds,
@@ -79,7 +82,16 @@ impl GraphFormatter for DotFormatter {
         let namer = NodeNamer::new(graph, self.node_ids, "n", "n");
         for (id, node) in &graph.callables {
             let label = dot_escape(&node.qualified_name);
-            if let Some(kind) = node.framework_entry {
+            if node.deleted {
+                writeln!(
+                    out,
+                    "  {} [label=\"{} (deleted)\", style=dashed, color=\"#cc0000\", \
+                     fontcolor=\"#cc0000\", tooltip=\"deleted: in the base revision \
+                     of --since, gone from the analyzed tree\"];",
+                    namer.name(*id),
+                    label
+                )?;
+            } else if let Some(kind) = node.framework_entry {
                 writeln!(
                     out,
                     "  {} [label=\"{}\", shape=invhouse, color=\"#aa22cc\", \
@@ -117,7 +129,10 @@ impl GraphFormatter for DotFormatter {
             SiteList,
         > = std::collections::HashMap::new();
         for edge in &graph.edges {
-            let (tag, style) = via_dot(&edge.via);
+            let (mut tag, mut style) = via_dot(&edge.via);
+            if edge.removed {
+                (tag, style) = (crate::removed_tag(tag), REMOVED_STYLE);
+            }
             let key = (edge.src, edge.dst, tag);
             // `weight`, not `1` — see the same loop in `mermaid.rs`. An
             // ordinary edge carries weight 1, so this is a no-op for
@@ -236,6 +251,7 @@ mod tests {
                 resolver: ResolverId::new("intra-file"),
                 weight: 1,
                 uncertain: None,
+                removed: false,
             });
         }
         g

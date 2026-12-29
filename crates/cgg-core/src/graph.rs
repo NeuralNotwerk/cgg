@@ -206,6 +206,14 @@ pub struct RollupMeta {
     /// `unreferenced` only when this equals `members` — see the note on
     /// [`CallableNode::unreferenced`].
     pub unreferenced_members: u32,
+    /// Members the diff deleted ([`CallableNode::deleted`]). The group is
+    /// `deleted` only when this equals `members`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub deleted_members: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// The first line and byte of a declaration's leading decorators,
@@ -331,6 +339,14 @@ pub struct CallableNode {
     /// whose span is `0`). `None` on every node that is not synthetic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub synthetic_kind: Option<SyntheticKind>,
+
+    /// The callable exists in the base revision of `--since` and no longer
+    /// in the analyzed tree. Its span is the base revision's, and `file` is
+    /// the record of the path it stood in there. Only a `--since` run adds
+    /// such nodes (`--no-deleted` leaves them out); on a rolled-up graph,
+    /// a group whose every member is deleted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
 }
 
 /// The two sorts of node `synthetic` marks, told apart
@@ -391,6 +407,11 @@ impl SyntheticKind {
 /// (`<external>`, `<stdlib>`, `<framework-entry>` …) belong to.
 pub const SENTINEL_PARSE_STATUS: &str = "synthetic";
 
+/// `parse_status` of the record of a file that stood in the base revision
+/// of `--since` and is gone from the analyzed tree; [`CallableNode::deleted`]
+/// callables belong to it.
+pub const DELETED_PARSE_STATUS: &str = "deleted";
+
 /// Attribute on the externals graph's per-file `<toplevel>::<path>` caller.
 pub const TOPLEVEL_ATTR: &str = "toplevel";
 
@@ -428,6 +449,12 @@ pub struct CallEdge {
     /// JSON when `None`, so a graph with none serializes as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uncertain: Option<Uncertainty>,
+
+    /// The call was made in the base revision of `--since`, by or to a
+    /// callable that is gone from the analyzed tree
+    /// ([`CallableNode::deleted`]). The site is the base revision's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
 }
 
 /// The weight of an edge that stands for exactly one call site.
@@ -456,6 +483,7 @@ impl Default for CallEdge {
             resolver: ResolverId::new(""),
             weight: 1,
             uncertain: None,
+            removed: false,
         }
     }
 }
@@ -598,6 +626,16 @@ impl Graph {
         id
     }
 
+    /// Drop what only the base revision of `--since` held: deleted
+    /// callables, removed calls, and the records of deleted files. What is
+    /// left is a graph of the analyzed tree alone.
+    pub fn drop_deleted(&mut self) {
+        self.edges.retain(|e| !e.removed);
+        self.callables.retain(|_, c| !c.deleted);
+        self.files
+            .retain(|_, f| f.parse_status != DELETED_PARSE_STATUS);
+    }
+
     /// Append an edge. No dedup — the caller is responsible for
     /// ensuring they are not emitting the same edge twice.
     pub fn add_edge(&mut self, edge: CallEdge) {
@@ -678,7 +716,9 @@ impl Graph {
                     None => !src.synthetic,
                     Some(kind) => kind == SyntheticKind::Closure,
                 };
-            if caller_has_span && e.site_byte > 0 {
+            // A removed call's site is the base revision's, which a caller
+            // that still exists has since moved from.
+            if caller_has_span && !e.removed && e.site_byte > 0 {
                 if e.site_byte < src.start_byte || e.site_byte >= src.end_byte {
                     out.push(format!(
                         "{}: site byte {} is outside the caller's bytes {}-{}",
@@ -791,6 +831,7 @@ mod tests {
             resolver: ResolverId::new("intra-file"),
             weight: 1,
             uncertain: None,
+            removed: false,
         });
         assert_eq!(g.size(), (2, 1));
         assert_eq!(g.files.len(), 1);
@@ -812,6 +853,7 @@ mod tests {
             resolver: ResolverId::new("t"),
             weight: 1,
             uncertain: None,
+            removed: false,
         };
         g.add_edge(edge(a, b, Via::Direct));
         assert!(g.invariant_violations().is_empty());
@@ -906,6 +948,7 @@ mod tests {
             languages: vec!["rust".into()],
             internal_calls: 0,
             unreferenced_members: 0,
+            deleted_members: 0,
         }));
         let r = g.add_callable(rolled);
         g.add_edge(edge(r, b, Via::Direct));
@@ -964,6 +1007,7 @@ mod tests {
             resolver: ResolverId::new("intra-file"),
             weight: 1,
             uncertain: Some(Uncertainty::GuessedType),
+            removed: false,
         });
         let s = serde_json::to_string(&g).unwrap();
         assert!(s.contains("\"uncertain\":\"guessed-type\""), "{s}");

@@ -117,8 +117,13 @@ pub struct AnalyzeOptions {
     /// the nearest `cgg-deadcode.toml` above the analyzed paths.
     pub roots: Option<String>,
     /// A git revspec; the callables it changed join `filter` (`--since`).
+    /// Those the diff deleted are in the graph too (`Callable.deleted`),
+    /// with the calls to and from them (`Edge.removed`).
     /// Default none.
     pub since: Option<String>,
+    /// Leave out what the `since` diff deleted (`--no-deleted`). Off by
+    /// default.
+    pub no_deleted: Option<bool>,
     /// Token budget for the rendered graph — `"100k"`, `"120000"`,
     /// `"1.5m"`. The graph is folded to a coarser granularity only if
     /// rendering it would exceed this; a graph that fits is untouched.
@@ -215,6 +220,10 @@ pub struct Callable {
     /// Set when this node is a rolled-up group rather than a callable.
     /// `undefined` on an ordinary graph.
     pub rollup: Option<RollupInfo>,
+    /// True for a callable the `since` diff deleted: it is in the base
+    /// revision, whose lines `startLine` and `endLine` are, and not in the
+    /// analyzed tree. On a rolled-up graph, a group of such callables only.
+    pub deleted: bool,
 }
 
 /// What a rolled-up group node stands for. See `Callable.rollup`.
@@ -233,6 +242,8 @@ pub struct RollupInfo {
     pub internal_calls: u32,
     /// Members the dead-code pass found no caller for.
     pub unreferenced_members: u32,
+    /// Members the `since` diff deleted.
+    pub deleted_members: u32,
 }
 
 /// One analyzed source file.
@@ -277,6 +288,9 @@ pub struct Edge {
     /// `"name-only"`, `"shared-include"`, `"out-of-scope"` or
     /// `"unreachable"`, or `"unknown"` for a cause written by a newer cgg.
     pub uncertain: Option<String>,
+    /// True for a call the `since` diff removed: made in the base revision,
+    /// by or to a `deleted` callable. Its site is the base revision's.
+    pub removed: bool,
 }
 
 /// Whole-run counters. Not the post-query subgraph, so these can exceed
@@ -440,6 +454,7 @@ fn build_options(
         },
         roots: o.roots.map(Into::into),
         since: o.since,
+        no_deleted: o.no_deleted.unwrap_or(false),
         rollup: match o.rollup.as_deref() {
             Some(b) => Some(
                 cgg::rollup::parse_budget(b)
@@ -552,6 +567,7 @@ impl Graph {
                     test_role: _,
                     framework_entry: _,
                     synthetic_kind,
+                    deleted,
                 } = c;
                 Callable {
                     id: id.as_u64() as i64,
@@ -576,7 +592,9 @@ impl Graph {
                         languages: r.languages.clone(),
                         internal_calls: r.internal_calls,
                         unreferenced_members: r.unreferenced_members,
+                        deleted_members: r.deleted_members,
                     }),
+                    deleted: *deleted,
                 }
             })
             .collect()
@@ -600,6 +618,7 @@ impl Graph {
                     via,
                     weight,
                     uncertain,
+                    removed,
                     // Provenance for debugging a surprising edge; it is in
                     // `toJson()` but costs an allocation per edge here.
                     resolver: _,
@@ -613,6 +632,7 @@ impl Graph {
                     via: via_str(via).to_string(),
                     weight: *weight,
                     uncertain: uncertain.map(|u| u.as_str().to_string()),
+                    removed: *removed,
                 }
             })
             .collect()

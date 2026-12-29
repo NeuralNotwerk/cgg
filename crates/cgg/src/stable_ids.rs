@@ -282,6 +282,36 @@ impl StableIds {
         ))
     }
 
+    /// The id of a file of another revision of the tree: the one it had
+    /// there, unless this run gave it to another file.
+    pub fn claim_file(
+        &mut self,
+        id: cgg_core::ids::FileId,
+        path: &str,
+    ) -> cgg_core::ids::FileId {
+        if self.seen_files.insert(id.as_u64()) {
+            return id;
+        }
+        self.file(&format!("<deleted>/{path}"))
+    }
+
+    /// The id of a callable of another revision of the tree: the one it
+    /// had there, unless this run gave it to another callable.
+    pub fn claim_callable(
+        &mut self,
+        id: cgg_core::ids::CallableId,
+        language: &str,
+        path: &str,
+        qualified_name: &str,
+        signature_hint: &str,
+    ) -> cgg_core::ids::CallableId {
+        if self.seen_callables.insert(id.as_u64()) {
+            return id;
+        }
+        let path = format!("<deleted>/{path}");
+        self.callable(language, &path, None, qualified_name, signature_hint)
+    }
+
     /// Allocate a `CallableId` keyed on `(language, file_path,
     /// owner_qualified_name, qualified_name, signature_hint)`.
     ///

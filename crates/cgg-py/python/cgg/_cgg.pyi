@@ -134,6 +134,13 @@ class Callable:
         graph; it exists only when the graph was rolled up (`rollup=` or
         `rollup_by=`).
         """
+    @property
+    def deleted(self) -> bool:
+        """True for a callable the `since=` diff deleted: it is in the base
+        revision, whose lines `start_line` and `end_line` are, and not in
+        the analyzed tree. On a rolled-up graph, a group of such callables
+        only.
+        """
 
 class RollupInfo:
     """What a rolled-up group node stands for. See `Callable.rollup`."""
@@ -157,6 +164,9 @@ class RollupInfo:
     @property
     def unreferenced_members(self) -> int:
         """Members the dead-code pass found no caller for."""
+    @property
+    def deleted_members(self) -> int:
+        """Members the `since=` diff deleted."""
 
 class Edge:
     """A call edge between two callables."""
@@ -198,6 +208,12 @@ class Edge:
         `"name-only"`, `"shared-include"`, `"out-of-scope"` or
         `"unreachable"`, or `"unknown"` for a cause written by a
         newer cgg — else `None`.
+        """
+    @property
+    def removed(self) -> bool:
+        """True for a call the `since=` diff removed: made in the base
+        revision, by or to a `deleted` callable. Its site is the base
+        revision's.
         """
 
 class File:
@@ -436,6 +452,7 @@ def analyze(
     ignore_attributes: Sequence[str] | None = ...,
     roots: str | os.PathLike[str] | None = ...,
     since: str | None = ...,
+    no_deleted: bool = ...,
     rollup: str | None = ...,
     rollup_by: str | None = ...,
     rollup_format: OutputFormat = ...,
@@ -500,6 +517,9 @@ def analyze(
       lowest band marked, and `include_tests`, `ignore_names`,
       `ignore_attributes` and `roots` shape the findings.
     - `since` (none): a git revspec whose changed callables join `filter`.
+      Those the diff deleted are in the graph too, `Callable.deleted`, with
+      the calls to and from them `Edge.removed`.
+    - `no_deleted` (`False`): leave out what the `since` diff deleted.
     - `rollup` (none), `rollup_by` (none), `rollup_format` (`"mermaid"`),
       `node_ids` (none), `locations` (`False`): see above; `node_ids` and
       `locations` matter here only for the rollup budget, and the renderers

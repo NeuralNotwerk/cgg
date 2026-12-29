@@ -349,6 +349,7 @@ pub fn link_descriptors(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                 resolver: resolver.clone(),
                 weight: 1,
                 uncertain: None,
+                removed: false,
             });
         }
     }
@@ -482,6 +483,7 @@ fn link_smithy_handlers(
                     resolver: resolver.clone(),
                     weight: 1,
                     uncertain: None,
+                    removed: false,
                 });
             }
         }
@@ -537,6 +539,7 @@ fn link_openapi_operation(
             resolver: resolver.clone(),
             weight: 1,
             uncertain: None,
+            removed: false,
         });
     }
 }

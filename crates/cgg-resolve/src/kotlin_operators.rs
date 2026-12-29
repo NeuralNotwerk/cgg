@@ -163,6 +163,7 @@ pub(crate) fn link(
                     } else {
                         Some(Uncertainty::Candidates)
                     },
+                    removed: false,
                 });
             }
         }

@@ -57,6 +57,10 @@ fn parse(text: &str) -> Diagram {
                 },
                 None => ("", rest.trim()),
             };
+            let kind = label.trim_start_matches(['"', '?', ' ']);
+            if kind == "removed" || kind.starts_with("removed ") {
+                continue;
+            }
             d.arrows.push(Arrow {
                 src: src.trim().to_string(),
                 dst: dst.to_string(),
@@ -73,6 +77,11 @@ fn parse(text: &str) -> Diagram {
             let mut label = &line[open + 2..line.len() - 2];
             if let Some(i) = label.find(" ⟨") {
                 let tag = &label[i..];
+                // Deleted by the `--since` diff: not in the tree to trace.
+                // Its arrows are labelled `removed`.
+                if tag.ends_with("deleted⟩") && !tag.contains(" fn") {
+                    continue;
+                }
                 if tag.contains(" fn") || tag.contains("framework entries") {
                     d.rolled_up = true;
                 }
@@ -257,6 +266,18 @@ mod tests {
         assert!(d.arrows[1].lines.is_empty());
         assert!(d.arrows[2].lines.is_empty());
         assert!(!d.rolled_up);
+    }
+
+    #[test]
+    fn what_a_since_diff_deleted_is_not_read() {
+        let d = parse(
+            "flowchart LR\n  N0[\"a.f\"]\n  N1[\"a.g ⟨deleted⟩\"]\n  \
+             N2[\"x ⟨framework entry callback, deleted⟩\"]\n  classDef deleted x;\n  \
+             class N1,N2 deleted;\n  N0 -->|removed| N1\n  N0 -->|?removed 2x| N1\n  \
+             N2 -->|\"removed entry a.py:3\"| N1\n  N0 -->|\"removed.py:3\"| N0\n",
+        );
+        assert_eq!(d.nodes.keys().collect::<Vec<_>>(), ["N0"]);
+        assert_eq!(d.arrows.len(), 1, "{:?}", d.arrows);
     }
 
     #[test]

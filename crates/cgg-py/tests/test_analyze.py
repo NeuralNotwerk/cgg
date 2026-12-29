@@ -676,3 +676,25 @@ def test_fanout_cap_zero_never_guesses(tree: Path) -> None:
             capture_output=True,
         ).stdout.decode()
     )
+
+
+def test_since_shows_what_the_diff_deleted(tmp_path: Path) -> None:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=tmp_path, env=env, check=True)
+
+    source = tmp_path / "a.py"
+    git("init", "-q", ".")
+    source.write_text("def f():\n    pass\ndef g():\n    f()\n")
+    git("add", "-A")
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "one")
+    source.write_text("def g():\n    pass\n")
+
+    on = cgg.analyze([tmp_path], since="HEAD")
+    gone = [c for c in on.callables if c.deleted]
+    assert [c.qualified_name for c in gone] == ["a.f"]
+    assert [(e.dst, e.removed) for e in on.edges] == [(gone[0].id, True)]
+    off = cgg.analyze([tmp_path], since="HEAD", no_deleted=True)
+    assert not any(c.deleted for c in off.callables)
+    assert not off.edges

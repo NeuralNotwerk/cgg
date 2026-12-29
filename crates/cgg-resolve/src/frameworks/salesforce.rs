@@ -265,6 +265,7 @@ pub fn aura_edges(graph: &Graph, docs: &[MarkupDoc]) -> Vec<CallEdge> {
                     weight: 1,
                     uncertain: (dsts.len() > 1)
                         .then_some(cgg_core::graph::Uncertainty::Candidates),
+                    removed: false,
                 });
             }
         }

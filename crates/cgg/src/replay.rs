@@ -165,7 +165,10 @@ pub fn replay(opts: &RunOptions) -> Result<RunOutcome> {
     let mut transcript: Vec<Emission> = Vec::new();
     let mut events: Vec<AuditEvent> = Vec::new();
 
-    let graph = load(path, &mut transcript, &mut events)?;
+    let mut graph = load(path, &mut transcript, &mut events)?;
+    if opts.no_deleted {
+        graph.drop_deleted();
+    }
     // The run's own: a saved graph's counts are the document's, the run's
     // beside them when a query had narrowed it.
     let metrics = graph

@@ -458,8 +458,10 @@ fn apply_counted(
     // Pass 2: fold edges. Self-edges become a per-group counter instead
     // of an arrow that points at its own box.
     let mut internal: Vec<u32> = vec![0; order.len()];
-    let mut edge_order: Vec<(usize, usize, cgg_core::graph::Via)> = Vec::new();
-    let mut edge_index: HashMap<(usize, usize, cgg_core::graph::Via), usize> =
+    // The last part of a key is `CallEdge::removed`: a call the diff removed
+    // never adds to the count of those still made.
+    let mut edge_order: Vec<(usize, usize, cgg_core::graph::Via, bool)> = Vec::new();
+    let mut edge_index: HashMap<(usize, usize, cgg_core::graph::Via, bool), usize> =
         HashMap::new();
     let mut folded: Vec<(
         u32,
@@ -474,10 +476,12 @@ fn apply_counted(
             continue;
         };
         if s == d {
-            internal[s] = internal[s].saturating_add(e.weight);
+            if !e.removed {
+                internal[s] = internal[s].saturating_add(e.weight);
+            }
             continue;
         }
-        let key = (s, d, e.via.clone());
+        let key = (s, d, e.via.clone(), e.removed);
         let slot = *edge_index.entry(key.clone()).or_insert_with(|| {
             edge_order.push(key);
             folded.push((0, Confidence::Low, None));
@@ -561,6 +565,9 @@ fn apply_counted(
             None
         };
 
+        let deleted_members =
+            ms.iter().filter(|m| graph.callables[*m].deleted).count() as u32;
+
         let id = ids.rollup_group(&level_name, key);
         // A framework with one entry folds nothing, so its group keeps
         // the entry's own name — its route — rather than a key that says
@@ -614,7 +621,9 @@ fn apply_counted(
                 languages: langs,
                 internal_calls: internal[g],
                 unreferenced_members: unref.len() as u32,
+                deleted_members,
             })),
+            deleted: deleted_members as usize == ms.len(),
             synthetic_kind: Some(cgg_core::SyntheticKind::Rollup),
             ..Default::default()
         });
@@ -624,7 +633,7 @@ fn apply_counted(
 
     // Pass 4: emit the folded edges, in first-occurrence order.
     let resolver = ResolverId::new("rollup");
-    for (slot, (s, d, via)) in edge_order.into_iter().enumerate() {
+    for (slot, (s, d, via, removed)) in edge_order.into_iter().enumerate() {
         let (weight, confidence, cause) = folded[slot];
         out.add_edge(CallEdge {
             src: group_ids[s],
@@ -643,6 +652,7 @@ fn apply_counted(
             uncertain: (confidence != Confidence::High)
                 .then(|| cause.flatten())
                 .flatten(),
+            removed,
         });
     }
 

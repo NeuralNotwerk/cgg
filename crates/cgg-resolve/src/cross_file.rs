@@ -4438,6 +4438,7 @@ pub fn resolve(
                             resolver: ResolverId::new("cross-file:construction"),
                             weight: 1,
                             uncertain,
+                            removed: false,
                         });
                     }
                 }
@@ -4494,6 +4495,7 @@ pub fn resolve(
                             resolver: ResolverId::new("cross-file:construction"),
                             weight: 1,
                             uncertain,
+                            removed: false,
                         });
                     }
                 }
@@ -4627,6 +4629,7 @@ pub fn resolve(
                         resolver: resolver_id.clone(),
                         weight: 1,
                         uncertain,
+                        removed: false,
                     }));
                     continue;
                 }
@@ -4957,6 +4960,7 @@ pub fn resolve(
                             resolver: resolver_id.clone(),
                             weight: 1,
                             uncertain: None,
+                            removed: false,
                         });
                     }
                     continue;
@@ -5030,6 +5034,7 @@ pub fn resolve(
                                     weight: 1,
                                     // The local's type was inferred.
                                     uncertain: Some(Uncertainty::GuessedType),
+                                    removed: false,
                                 });
                             }
                         }
@@ -5059,6 +5064,7 @@ pub fn resolve(
                                         resolver: resolver_id.clone(),
                                         weight: 1,
                                         uncertain,
+                                        removed: false,
                                     });
                                 }
                             }
@@ -6816,6 +6822,7 @@ pub fn resolve(
                             resolver: ResolverId::new("c-macro-body"),
                             weight: 1,
                             uncertain: Some(Uncertainty::Preprocessor),
+                            removed: false,
                         });
                     }
                     continue;
@@ -7049,6 +7056,7 @@ pub fn resolve(
                                 },
                                 weight: 1,
                                 uncertain,
+                                removed: false,
                             });
                         }
                     }
@@ -7474,6 +7482,7 @@ pub fn resolve(
                     resolver: resolver.clone(),
                     weight: 1,
                     uncertain: Some(cgg_core::graph::Uncertainty::Candidates),
+                    removed: false,
                 });
             }
         }
@@ -7564,6 +7573,7 @@ pub fn resolve(
                     resolver: resolver.clone(),
                     weight: 1,
                     uncertain: Some(cgg_core::graph::Uncertainty::Candidates),
+                    removed: false,
                 });
             }
         }
@@ -8466,6 +8476,7 @@ fn cpp_virtual_dispatch(
                         resolver: resolver.clone(),
                         weight: 1,
                         uncertain: None,
+                        removed: false,
                     });
                 }
             }
@@ -8525,6 +8536,7 @@ fn cpp_virtual_dispatch(
                 resolver: resolver.clone(),
                 weight: 1,
                 uncertain: None,
+                removed: false,
             });
         }
     }
@@ -20938,6 +20950,7 @@ mod tests {
             resolver: ResolverId::new("intra-file"),
             weight: 1,
             uncertain: None,
+            removed: false,
         });
         let staging = facts_for(
             0,
@@ -21026,6 +21039,7 @@ mod tests {
             resolver: ResolverId::new("intra-file"),
             weight: 1,
             uncertain: None,
+            removed: false,
         });
         let worker = facts_for(
             1,
@@ -21895,6 +21909,7 @@ mod tests {
             resolver: ResolverId::new("intra-file"),
             weight: 1,
             uncertain: None,
+            removed: false,
         });
 
         let main_facts = facts_for(
@@ -23210,6 +23225,7 @@ mod tests {
             resolver: ResolverId::new("intra-file"),
             weight: 1,
             uncertain: None,
+            removed: false,
         });
 
         let main_facts = facts_for(

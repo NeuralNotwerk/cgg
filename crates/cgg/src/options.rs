@@ -51,6 +51,10 @@ pub struct RunOptions {
     pub path_to: Option<String>,
     /// Git revspec whose changed callables are appended to `filter`.
     pub since: Option<String>,
+    /// Leave out what `since` deleted. By default the callables the diff
+    /// removed join the graph, marked `deleted`, with the calls to and from
+    /// them marked `removed`.
+    pub no_deleted: bool,
     /// Drop callables whose qualified name contains this substring.
     pub exclude_partial: Vec<String>,
     /// Drop callables whose qualified name matches this glob.
@@ -223,6 +227,7 @@ impl Default for RunOptions {
             path_from: None,
             path_to: None,
             since: None,
+            no_deleted: false,
             exclude_partial: Vec::new(),
             exclude_glob: Vec::new(),
             exclude_regex: Vec::new(),
@@ -352,6 +357,7 @@ impl From<&crate::cli::Cli> for RunOptions {
             path_from,
             path_to,
             since,
+            no_deleted,
             exclude_partial,
             exclude_glob,
             exclude_regex,
@@ -430,6 +436,7 @@ impl From<&crate::cli::Cli> for RunOptions {
             path_from: path_from.clone(),
             path_to: path_to.clone(),
             since: since.clone(),
+            no_deleted: *no_deleted,
             exclude_partial: exclude_partial.clone(),
             exclude_glob: exclude_glob.clone(),
             exclude_regex: exclude_regex.clone(),

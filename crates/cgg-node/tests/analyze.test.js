@@ -443,3 +443,27 @@ test("integer options refuse negative, fractional and out-of-range numbers", () 
   // In range still works, including hops -1 (the default).
   assert.ok(cgg.analyzeSync(MULTI, { fanoutCap: 0, hops: -1, jobs: 1 }).callables.length > 0);
 });
+
+test("since shows what the diff deleted, and noDeleted leaves it out", () => {
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "cgg-since-test-"));
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k.startsWith("GIT_")) delete env[k];
+  const git = (...args) => execFileSync("git", args, { cwd: dir, env });
+  const file = path.join(dir, "a.py");
+  try {
+    git("init", "-q", ".");
+    fs.writeFileSync(file, "def f():\n    pass\ndef g():\n    f()\n");
+    git("add", "-A");
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "one");
+    fs.writeFileSync(file, "def g():\n    pass\n");
+    const on = cgg.analyzeSync(dir, { since: "HEAD" });
+    const gone = on.callables.filter((c) => c.deleted);
+    assert.deepEqual(gone.map((c) => c.qualifiedName), ["a.f"]);
+    assert.deepEqual(on.edges.map((e) => [e.dst, e.removed]), [[gone[0].id, true]]);
+    const off = cgg.analyzeSync(dir, { since: "HEAD", noDeleted: true });
+    assert.ok(off.callables.every((c) => !c.deleted));
+    assert.equal(off.edges.length, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true });
+  }
+});

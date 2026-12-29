@@ -522,6 +522,7 @@ pub fn protocol_fanout(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
             resolver: resolver.clone(),
             weight: 1,
             uncertain: None,
+            removed: false,
         })
     });
     edges.collect()

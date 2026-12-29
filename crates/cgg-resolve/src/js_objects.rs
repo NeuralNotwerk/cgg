@@ -387,6 +387,7 @@ pub(crate) fn other_values(
                         resolver: ResolverId::new("cross-file:imports"),
                         weight: 1,
                         uncertain: Some(Uncertainty::Candidates),
+                        removed: false,
                     });
                 }
             }

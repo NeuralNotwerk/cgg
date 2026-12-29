@@ -1387,6 +1387,7 @@ pub fn read_edges(
                     resolver: ResolverId::new("ocaml:value-read"),
                     weight: 1,
                     uncertain: None,
+                    removed: false,
                 }),
                 None => top_level.push(TopLevelBinding {
                     file: f.file,

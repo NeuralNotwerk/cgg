@@ -190,6 +190,7 @@ pub mod scala_values;
 pub mod scope_fixes_0192;
 pub mod scoped_imports;
 pub mod shared_state;
+pub mod since_deleted;
 pub mod since_security;
 pub mod skip_minified;
 pub mod solidity_types;

@@ -43,11 +43,13 @@ blake3 = { workspace = true }
 anyhow             = { workspace = true }
 clap               = { workspace = true }
 glob               = { workspace = true }
+indexmap           = { workspace = true }
 rayon              = { workspace = true }
 mimalloc           = { workspace = true }
 regex              = { workspace = true }
 serde              = { workspace = true }
 serde_json         = { workspace = true }
+tempfile           = { workspace = true }
 toml               = { workspace = true }
 tracing            = { workspace = true }
 tracing-subscriber = { workspace = true }
@@ -57,4 +59,3 @@ thiserror          = { workspace = true }
 assert_cmd = { workspace = true }
 predicates = { workspace = true }
 insta      = { workspace = true }
-tempfile   = { workspace = true }

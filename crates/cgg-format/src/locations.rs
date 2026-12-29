@@ -130,6 +130,7 @@ mod tests {
             resolver: ResolverId::new("intra-file"),
             weight,
             uncertain: None,
+            removed: false,
         }
     }
 

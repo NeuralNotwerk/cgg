@@ -431,7 +431,8 @@ fn resolve_endpoint(
 }
 
 fn is_invocation(e: &cgg_core::graph::CallEdge) -> bool {
-    !matches!(e.via, Via::Reference | Via::Descriptor(_))
+    // A call the `--since` diff removed is no longer made.
+    !e.removed && !matches!(e.via, Via::Reference | Via::Descriptor(_))
 }
 
 fn conf_rank(c: Confidence) -> u8 {
@@ -586,11 +587,13 @@ fn paths_through(
         Default::default();
     let mut in_degree: std::collections::HashMap<CallableId, u32> = Default::default();
     let mut out_degree: std::collections::HashMap<CallableId, u32> = Default::default();
-    for c in graph.callables.keys() {
-        in_degree.entry(*c).or_insert(0);
-        out_degree.entry(*c).or_insert(0);
+    // Paths run through the analyzed tree alone, so what a `--since` diff
+    // deleted neither changes them nor takes from `--max-paths`.
+    for c in graph.callables.values().filter(|c| !c.deleted) {
+        in_degree.entry(c.id).or_insert(0);
+        out_degree.entry(c.id).or_insert(0);
     }
-    for e in &graph.edges {
+    for e in graph.edges.iter().filter(|e| !e.removed) {
         fwd.entry(e.src).or_default().push(e.dst);
         *in_degree.entry(e.dst).or_insert(0) += 1;
         *out_degree.entry(e.src).or_insert(0) += 1;
@@ -642,6 +645,16 @@ fn paths_through(
             &mut truncated,
             0,
         );
+    }
+
+    // A deleted match is on no path any more: it comes with the callables
+    // that called it and those it called, however many paths there are.
+    let is_deleted = |id: &CallableId| seeds.contains(id) && graph.callables[id].deleted;
+    on_path.extend(seeds.iter().filter(|id| graph.callables[*id].deleted));
+    for e in graph.edges.iter().filter(|e| e.removed) {
+        if is_deleted(&e.src) || is_deleted(&e.dst) {
+            on_path.extend([e.src, e.dst]);
+        }
     }
 
     (
@@ -830,6 +843,7 @@ mod tests {
                 resolver: ResolverId::new("test"),
                 weight: 1,
                 uncertain: None,
+                removed: false,
             });
         }
         g
@@ -908,6 +922,7 @@ mod tests {
             resolver: ResolverId::new("test"),
             weight: 1,
             uncertain: None,
+            removed: false,
         });
 
         let (_, stats) = apply_query(&g, &["glob:fn_*".into()], 0, 1).unwrap();
@@ -974,6 +989,7 @@ mod tests {
             resolver: ResolverId::new("test"),
             weight: 1,
             uncertain: None,
+            removed: false,
         });
     }
 

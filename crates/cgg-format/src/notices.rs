@@ -65,6 +65,22 @@ pub fn notices(graph: &Graph, json: bool) -> Vec<Vec<String>> {
             );
         }
     }
+    if graph.callables.values().any(|n| n.deleted)
+        || graph.edges.iter().any(|e| e.removed)
+    {
+        out.push(vec![
+            if json {
+                "cgg: nodes marked `deleted` and edges marked `removed` are NOT in the"
+                    .into()
+            } else {
+                "cgg: nodes tagged `deleted` and arrows labelled `removed` are NOT in the"
+                    .into()
+            },
+            "analyzed tree: they were in the base revision of `--since`, whose line"
+                .into(),
+            "numbers they carry.".into(),
+        ]);
+    }
     if graph.callables.values().any(|n| n.unreferenced.is_some()) {
         out.push(vec![
             "cgg: nodes tagged `unreferenced` are BEST-EFFORT findings —".into(),

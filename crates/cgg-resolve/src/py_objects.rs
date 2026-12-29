@@ -1371,6 +1371,7 @@ pub fn emit(
             resolver: resolver.clone(),
             weight: 1,
             uncertain: Some(Uncertainty::GuessedType),
+            removed: false,
         });
     }
     drop(bound);

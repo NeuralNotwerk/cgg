@@ -129,6 +129,7 @@ pub fn fanout(graph: &Graph) -> Vec<CallEdge> {
                 resolver: resolver.clone(),
                 weight: 1,
                 uncertain: None,
+                removed: false,
             });
         }
     }
@@ -597,6 +598,7 @@ pub fn inheritance_fanout_named(
                         resolver: resolver.clone(),
                         weight: 1,
                         uncertain: None,
+                        removed: false,
                     });
                 }
             }
@@ -1936,6 +1938,7 @@ pub fn kotlin_expect_actual(graph: &Graph) -> Vec<CallEdge> {
                     resolver: resolver.clone(),
                     weight: 1,
                     uncertain: None,
+                    removed: false,
                 });
             }
         }

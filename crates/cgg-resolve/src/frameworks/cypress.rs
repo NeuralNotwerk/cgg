@@ -238,6 +238,7 @@ pub fn command_edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                         resolver: resolver.clone(),
                         weight: 1,
                         uncertain: None,
+                        removed: false,
                     });
                 }
             }

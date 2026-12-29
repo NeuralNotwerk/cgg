@@ -53,6 +53,7 @@ pub(crate) fn link(
                     resolver: ResolverId::new("c-macro-body"),
                     weight: 1,
                     uncertain: Some(Uncertainty::Preprocessor),
+                    removed: false,
                 });
             }
         }

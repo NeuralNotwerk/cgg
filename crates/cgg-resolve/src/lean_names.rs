@@ -881,6 +881,7 @@ pub(crate) fn resolve_file(
                     resolver: ResolverId::new("lean"),
                     weight: 1,
                     uncertain,
+                    removed: false,
                 })),
                 None => out.top_level.push(live(&found, s, byte, confidence)),
             }

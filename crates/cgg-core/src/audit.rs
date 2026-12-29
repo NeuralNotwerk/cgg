@@ -502,6 +502,14 @@ pub enum AuditEvent {
         files_changed: u64,
         matched_seeds: Vec<String>,
         unmatched_files: Vec<PathBuf>,
+        /// Qualified names of the callables the diff deleted, which are
+        /// seeds too (not under `--no-deleted`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        deleted_callables: Vec<String>,
+        /// Why deleted callables could not be looked for, when they could
+        /// not: the graph then says nothing about them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deleted_unavailable: Option<String>,
     },
     /// Which frameworks the run recognised, which it saw but could not
     /// enumerate, and which languages have no rules at all.

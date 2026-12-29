@@ -8,6 +8,73 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.24.0] - 2026-12-29
+
+**`--since` shows the functions the diff deleted**, marked `deleted`, with the
+calls to and from them marked `removed`. On by default; `--no-deleted` turns it
+off. **Graphs made with `--since` change** (see Compatibility); without it the
+default graph is the same as in 0.23.4.
+
+### Added
+
+- **Deleted functions in a `--since` graph.** They used to leave no trace: a diff
+  that only removed code gave an empty answer. Now each is a node with its old
+  callers and callees, read from the base revision by the same resolver:
+  - mermaid tags the node `⟨deleted⟩` and labels the arrows `removed`
+    (`removed dyn`, `removed entry` and so on for the other kinds), in red with
+    dashes, and explains both in a comment at the head;
+  - `-t json` has `"deleted": true` on the node and `"removed": true` on the
+    edge, both absent otherwise; dot and graphml mark them too;
+  - a `--rollup` group says how many of its members were deleted
+    (`⟨12 fns, 3 deleted⟩`), and removed calls between groups are arrows of
+    their own.
+- A function counts as deleted when the diff removes the line that declares it
+  and the tree has fewer functions of its qualified name. One that moved within
+  what names it (another file of a Go package), whose file or class was renamed,
+  or whose `impl` only changed its type parameters is not deleted. A renamed
+  function is, under its old name. Of several overloads, the one the diff removed
+  is marked.
+- **`--no-deleted`** leaves them out, and with `--from-graph` drops them from a
+  saved graph. Python `no_deleted=`, Node `noDeleted`, C ABI `no_deleted`.
+- Python `Callable.deleted`, `Edge.removed` and `RollupInfo.deleted_members`,
+  Node the same in camel case, and `deleted_callables` in the audit log's
+  `since_resolved`.
+
+### Fixed
+
+- `--since` reads a changed file whose path has a non-ASCII letter, a quote or a
+  backslash. Git escapes such names, and the file was reported as unmatched.
+- `--since` works whatever `diff.noprefix` and `diff.mnemonicPrefix` say in the
+  user's git configuration.
+- `--since` no longer takes an added line that starts with `++` for a file name
+  and gives the rest of the file's changes to it.
+
+### Compatibility
+
+- A `--since` graph has extra nodes and edges when the diff deleted functions.
+  A program that reads `-t json` and wants the current tree alone passes
+  `--no-deleted` or skips `deleted` nodes and `removed` edges.
+- When something was deleted, the base revision is analyzed too, so the run
+  takes about twice as long, or a little more. Its files are written to a private
+  temporary directory that is removed at the end. No other run is affected.
+- `--dead-code`, `--externals`, `--path-from`/`--path-to` and cgg-taint-trace
+  look at the current tree alone, as before.
+- Rust: `CallableNode`, `CallEdge`, `RollupMeta`, `RunOptions` and
+  `AuditEvent::SinceResolved` have new fields.
+
+### Performance
+
+Without `--since` nothing new runs (CORPUS-TODO).
+
+With `--since`, 24 diffs of 30 and 300 commits in 12 public repositories (C,
+C++, C#, Go, Java, JavaScript, Kotlin, PHP, Python, Ruby, Swift, TypeScript)
+take 182.5 s in all, and 78.9 s with `--no-deleted`: 2.3 times as long. A diff
+that deleted nothing costs little more than its changed files.
+
+On the same 24 diffs, everything marked `deleted` was checked against a separate
+analysis of a checkout of the base revision: each one is there and its name is
+gone from the current tree.
+
 ## [0.23.4] - 2026-12-29
 
 Bug fixes for JavaScript, TypeScript, Python, Dart, Swift, C++ and Rust. Calls

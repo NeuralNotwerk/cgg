@@ -1198,6 +1198,7 @@ pub(crate) fn resolve_file(
         resolver: ResolverId::new("vhdl"),
         weight: 1,
         uncertain,
+        removed: false,
     };
     for d in &facts.definitions {
         let Some((all, e)) = ix.entities.get(d.qualified_name.as_str()).and_then(|es| {

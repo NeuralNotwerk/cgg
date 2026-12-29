@@ -326,6 +326,7 @@ pub(crate) fn link(
                 resolver: ResolverId::new("cross-file:vuex"),
                 weight: 1,
                 uncertain,
+                removed: false,
             }));
         }
     }

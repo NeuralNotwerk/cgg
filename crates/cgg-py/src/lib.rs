@@ -121,6 +121,12 @@ pub struct Callable {
     /// `rollup_by=`).
     #[pyo3(get)]
     rollup: Option<RollupInfo>,
+    /// True for a callable the `since=` diff deleted: it is in the base
+    /// revision, whose lines `start_line` and `end_line` are, and not in
+    /// the analyzed tree. On a rolled-up graph, a group of such callables
+    /// only.
+    #[pyo3(get)]
+    deleted: bool,
 }
 
 /// What a rolled-up group node stands for. See `Callable.rollup`.
@@ -146,6 +152,9 @@ pub struct RollupInfo {
     /// Members the dead-code pass found no caller for.
     #[pyo3(get)]
     unreferenced_members: u32,
+    /// Members the `since=` diff deleted.
+    #[pyo3(get)]
+    deleted_members: u32,
 }
 
 #[pymethods]
@@ -187,6 +196,7 @@ impl Callable {
             framework_entry: _,
             rollup,
             synthetic_kind,
+            deleted,
         } = n;
         Self {
             id: id.as_u64(),
@@ -216,7 +226,9 @@ impl Callable {
                 languages: r.languages.clone(),
                 internal_calls: r.internal_calls,
                 unreferenced_members: r.unreferenced_members,
+                deleted_members: r.deleted_members,
             }),
+            deleted: *deleted,
         }
     }
 }
@@ -296,6 +308,11 @@ pub struct Edge {
     /// newer cgg — else `None`.
     #[pyo3(get)]
     uncertain: Option<&'static str>,
+    /// True for a call the `since=` diff removed: made in the base
+    /// revision, by or to a `deleted` callable. Its site is the base
+    /// revision's.
+    #[pyo3(get)]
+    removed: bool,
 }
 
 impl Edge {
@@ -313,6 +330,7 @@ impl Edge {
             resolver: _,
             weight,
             uncertain,
+            removed,
         } = e;
         Self {
             src: src.as_u64(),
@@ -323,6 +341,7 @@ impl Edge {
             via: via_kind(via),
             weight: *weight,
             uncertain: uncertain.map(cgg_core::graph::Uncertainty::as_str),
+            removed: *removed,
         }
     }
 }
@@ -1061,6 +1080,9 @@ fn confidence_from_str(s: &str) -> PyResult<cgg_core::graph::Confidence> {
 ///   lowest band marked, and `include_tests`, `ignore_names`,
 ///   `ignore_attributes` and `roots` shape the findings.
 /// - `since` (none): a git revspec whose changed callables join `filter`.
+///   Those the diff deleted are in the graph too, `Callable.deleted`, with
+///   the calls to and from them `Edge.removed`.
+/// - `no_deleted` (`False`): leave out what the `since` diff deleted.
 /// - `rollup` (none), `rollup_by` (none), `rollup_format` (`"mermaid"`),
 ///   `node_ids` (none), `locations` (`False`): see above; `node_ids` and
 ///   `locations` matter here only for the rollup budget, and the renderers
@@ -1104,6 +1126,7 @@ fn confidence_from_str(s: &str) -> PyResult<cgg_core::graph::Confidence> {
     ignore_attributes = None,
     roots = None,
     since = None,
+    no_deleted = false,
     rollup = None,
     rollup_by = None,
     rollup_format = "mermaid",
@@ -1148,6 +1171,7 @@ fn analyze(
     ignore_attributes: Option<Vec<String>>,
     roots: Option<PathBuf>,
     since: Option<String>,
+    no_deleted: bool,
     rollup: Option<&str>,
     rollup_by: Option<&str>,
     rollup_format: &str,
@@ -1181,6 +1205,7 @@ fn analyze(
         path_from,
         path_to,
         since,
+        no_deleted,
         exclude_partial: exclude_partial.unwrap_or_default(),
         exclude_glob: exclude_glob.unwrap_or_default(),
         exclude_regex: exclude_regex.unwrap_or_default(),

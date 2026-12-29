@@ -437,6 +437,7 @@ pub(crate) fn resolve_file(
                         }),
                         weight: 1,
                         uncertain,
+                        removed: false,
                     });
                 }
             }

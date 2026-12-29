@@ -106,6 +106,19 @@ impl GraphFormatter for GraphmlFormatter {
                 r#"  <key id="weight" for="edge" attr.name="weight" attr.type="int"/>"#
             )?;
         }
+        // Only a `--since` graph has them.
+        if graph.callables.values().any(|n| n.deleted) {
+            writeln!(
+                out,
+                r#"  <key id="deleted" for="node" attr.name="deleted" attr.type="boolean"/>"#
+            )?;
+        }
+        if graph.edges.iter().any(|e| e.removed) {
+            writeln!(
+                out,
+                r#"  <key id="removed" for="edge" attr.name="removed" attr.type="boolean"/>"#
+            )?;
+        }
         // Declared only when an edge will carry them. An ordinary graph,
         // and a locations run whose every edge is an aggregate, stay free
         // of keys nothing uses.
@@ -159,6 +172,9 @@ impl GraphFormatter for GraphmlFormatter {
                     }
                 )?;
             }
+            if node.deleted {
+                writeln!(out, r#"      <data key="deleted">true</data>"#)?;
+            }
             writeln!(out, r#"    </node>"#)?;
         }
         for (i, edge) in graph.edges.iter().enumerate() {
@@ -188,7 +204,16 @@ impl GraphFormatter for GraphmlFormatter {
                 ),
                 None => String::new(),
             };
-            if via.is_empty() && weight.is_empty() && site_data.is_empty() {
+            let removed = if edge.removed {
+                r#"<data key="removed">true</data>"#
+            } else {
+                ""
+            };
+            if via.is_empty()
+                && weight.is_empty()
+                && site_data.is_empty()
+                && removed.is_empty()
+            {
                 writeln!(
                     out,
                     r#"    <edge id="e{}" source="{}" target="{}"/>"#,
@@ -204,13 +229,14 @@ impl GraphFormatter for GraphmlFormatter {
                 };
                 writeln!(
                     out,
-                    r#"    <edge id="e{}" source="{}" target="{}">{}{}{}</edge>"#,
+                    r#"    <edge id="e{}" source="{}" target="{}">{}{}{}{}</edge>"#,
                     i,
                     namer.name(edge.src),
                     namer.name(edge.dst),
                     via_data,
                     weight,
-                    site_data
+                    site_data,
+                    removed
                 )?;
             }
         }
@@ -337,6 +363,7 @@ mod tests {
             resolver: ResolverId::new("intra-file"),
             weight: 1,
             uncertain: None,
+            removed: false,
         });
         let mut buf = Vec::new();
         GraphmlFormatter::new()

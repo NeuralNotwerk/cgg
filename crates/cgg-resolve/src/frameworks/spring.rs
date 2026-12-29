@@ -123,6 +123,7 @@ pub fn dispatch_edges(
                 resolver: resolver.clone(),
                 weight: 1,
                 uncertain: None,
+                removed: false,
             });
         }
     };

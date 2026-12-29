@@ -188,7 +188,7 @@ leaving you to find out: a saved graph is the *post-query* graph, so
 replaying a filtered document only narrows it further; and options
 needing analysis facts the document lacks (`--dead-code`/`--why-live`,
 `--externals`, `--include-external`, `--dynamic-dispatch`,
-`--reference-edges`, `--since`, `--lang`, `--report-unreferenced`,
+`--reference-edges`, `--since`, `--no-deleted`, `--lang`, `--report-unreferenced`,
 `--no-entry-nodes`, `--property-edges`, `--module-scope-calls`,
 `--fanout-cap`, `--allow-dir`, …) are refused with a reason.
 
@@ -283,6 +283,14 @@ Seeds `--filter` with every callable whose lines the revspec changed
 (added to any explicit `--filter`); stderr reports
 `N file(s) changed, M callable seed(s)`. A bare ref (`HEAD~5`) compares
 against the working tree, uncommitted edits included. Needs `git`.
+
+Functions the diff **deleted** are in the graph too: nodes tagged
+`⟨deleted⟩`, with the calls to and from them on arrows labelled `removed`
+(`"deleted"`/`"removed": true` in `-t json`). They are not in the current
+tree: their line numbers are the base revision's, so do not open the file at
+that line; `git show BASE:path` has it. A renamed function is deleted under
+its old name. `--no-deleted` leaves them out and saves analyzing the base
+revision.
 
 ### Which files get analyzed
 

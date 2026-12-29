@@ -779,6 +779,7 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                     resolver: resolver.clone(),
                     weight: 1,
                     uncertain,
+                    removed: false,
                 });
             }
         }

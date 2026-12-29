@@ -160,8 +160,21 @@ pub struct Cli {
     ///
     /// Requires `git` on PATH and the analysis path to be inside a
     /// repository.
+    ///
+    /// Functions the diff deleted are in the graph too, tagged `deleted`,
+    /// with the calls to and from them labelled `removed`; see
+    /// `--no-deleted`.
     #[arg(long = "since", value_name = "REVSPEC")]
     pub since: Option<String>,
+
+    /// Leave out the functions a `--since` diff deleted.
+    ///
+    /// By default they are shown, tagged `deleted`, with the calls to and
+    /// from them labelled `removed`. Finding them analyzes the base
+    /// revision as well, when the diff deleted any. With `--from-graph`,
+    /// drops them from the saved graph.
+    #[arg(long = "no-deleted")]
+    pub no_deleted: bool,
 
     /// Exclude callables whose qualified name contains SUBSTRING.
     /// Repeatable. Applied after --filter.

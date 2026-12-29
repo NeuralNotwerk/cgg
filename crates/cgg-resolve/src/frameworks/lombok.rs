@@ -91,6 +91,7 @@ pub fn delegate_edges(graph: &Graph) -> Vec<CallEdge> {
                 resolver: resolver.clone(),
                 weight: 1,
                 uncertain,
+                removed: false,
             });
         }
     }

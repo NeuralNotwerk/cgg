@@ -946,6 +946,7 @@ pub fn settle(
                 resolver: resolver.clone(),
                 weight: 1,
                 uncertain: (!sure).then_some(Uncertainty::Candidates),
+                removed: false,
             });
         }
     }
@@ -1151,6 +1152,7 @@ fn add_swift_calls(graph: &mut Graph, facts: &[FileFacts], calls: Vec<SwiftCall>
             resolver: resolver.clone(),
             weight: 1,
             uncertain: (!c.sure).then_some(Uncertainty::Candidates),
+            removed: false,
         });
     }
 }

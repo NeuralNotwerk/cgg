@@ -98,6 +98,24 @@ pub trait GraphFormatter: Send + Sync + fmt::Debug {
     fn render(&self, graph: &Graph, out: &mut dyn io::Write) -> io::Result<()>;
 }
 
+/// The label tag of an edge a `--since` diff removed
+/// ([`cgg_core::graph::CallEdge::removed`]), from its kind's tag. One table
+/// for mermaid and dot, whose tags are the same.
+fn removed_tag(via: &str) -> &'static str {
+    match via {
+        "dyn" => "removed dyn",
+        "ref" => "removed ref",
+        "prop" => "removed prop",
+        "ext" => "removed ext",
+        "std" => "removed std",
+        "ffi" => "removed ffi",
+        "desc" => "removed desc",
+        "dispatch" => "removed dispatch",
+        "entry" => "removed entry",
+        _ => "removed",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

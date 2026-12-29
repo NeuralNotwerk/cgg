@@ -250,9 +250,16 @@ export interface AnalyzeOptions {
   roots?: string
   /**
    * A git revspec; the callables it changed join `filter` (`--since`).
+   * Those the diff deleted are in the graph too (`Callable.deleted`),
+   * with the calls to and from them (`Edge.removed`).
    * Default none.
    */
   since?: string
+  /**
+   * Leave out what the `since` diff deleted (`--no-deleted`). Off by
+   * default.
+   */
+  noDeleted?: boolean
   /**
    * Token budget for the rendered graph — `"100k"`, `"120000"`,
    * `"1.5m"`. The graph is folded to a coarser granularity only if
@@ -396,6 +403,12 @@ export interface Callable {
    * `undefined` on an ordinary graph.
    */
   rollup?: RollupInfo
+  /**
+   * True for a callable the `since` diff deleted: it is in the base
+   * revision, whose lines `startLine` and `endLine` are, and not in the
+   * analyzed tree. On a rolled-up graph, a group of such callables only.
+   */
+  deleted: boolean
 }
 
 /**
@@ -441,6 +454,11 @@ export interface Edge {
    * `"unreachable"`, or `"unknown"` for a cause written by a newer cgg.
    */
   uncertain?: string
+  /**
+   * True for a call the `since` diff removed: made in the base revision,
+   * by or to a `deleted` callable. Its site is the base revision's.
+   */
+  removed: boolean
 }
 
 /** One analyzed source file. */
@@ -510,6 +528,8 @@ export interface RollupInfo {
   internalCalls: number
   /** Members the dead-code pass found no caller for. */
   unreferencedMembers: number
+  /** Members the `since` diff deleted. */
+  deletedMembers: number
 }
 
 /**

@@ -209,6 +209,7 @@ pub fn partial_edges(
                     },
                     weight: 1,
                     uncertain: None,
+                    removed: false,
                 });
             }
         }

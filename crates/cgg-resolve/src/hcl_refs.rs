@@ -260,6 +260,7 @@ pub(crate) fn resolve_file(
                 resolver: ResolverId::new("hcl"),
                 weight: 1,
                 uncertain,
+                removed: false,
             }));
     }
 }

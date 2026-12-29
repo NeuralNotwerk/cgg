@@ -32,6 +32,7 @@ pub mod rollup;
 // the modules themselves have no out-of-crate callers.
 mod annotation_routes;
 mod deadcode;
+mod deleted;
 pub mod externals_report;
 mod options;
 mod outcome;
@@ -2904,6 +2905,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // `--since` augments `--filter` with the qualified names of every
     // callable whose body overlaps a changed line range from the diff.
     let mut effective_filters = opts.filter.clone();
+    let mut since_diff: Option<since::SinceDiff> = None;
     if let Some(revspec) = opts.since.as_deref() {
         // Anchor the revspec on the tree being analyzed, not on wherever
         // the shell happens to be. Resolving against the process cwd meant
@@ -2920,14 +2922,18 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 .unwrap_or_else(|| PathBuf::from(".")),
             None => std::env::current_dir().context("getting current dir for --since")?,
         };
-        let ranges = since::resolve_since(revspec, &anchor)
+        let diff = since::resolve_since(revspec, &anchor)
             .with_context(|| format!("resolving --since {revspec}"))?;
-        let (seeds, unmatched) = since_seeds(&graph, &ranges);
+        let ranges = &diff.changed;
+        let (seeds, unmatched) = since_seeds(&graph, ranges);
         events.push(AuditEvent::SinceResolved {
             revspec: revspec.to_string(),
             files_changed: ranges.len() as u64,
             matched_seeds: seeds.clone(),
             unmatched_files: unmatched.clone(),
+            // Filled in once the base revision has been read, below.
+            deleted_callables: Vec::new(),
+            deleted_unavailable: None,
         });
         // `always`: never gated on `--quiet`, verified against 0.5.0.
         transcript.push(Emission::always(format!(
@@ -2941,6 +2947,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             // qualified name, not anything containing it.
             effective_filters.push(format!("^{}$", regex::escape(name)));
         }
+        since_diff = Some(diff);
     }
 
     // --- Dead-code analysis (pre-query) ------------------------------------
@@ -3133,6 +3140,60 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         let mut m = std::mem::take(&mut graph.metrics);
         edge_metrics(&mut m, &graph);
         graph.metrics = m;
+    }
+
+    // What `--since` deleted, from the base revision. After dead code and
+    // `--externals`, which report on the analyzed tree alone; before the
+    // query, whose seeds the deleted callables join.
+    if let (Some(revspec), Some(diff), false) =
+        (opts.since.as_deref(), &since_diff, opts.no_deleted)
+    {
+        let _s = cgg_core::profile::span("post::since::deleted");
+        let found = deleted::find(
+            opts,
+            config_path.as_deref(),
+            revspec,
+            diff,
+            &graph,
+            &mut stable_ids,
+        );
+        let (names, unavailable) = match found {
+            Ok(gone) => {
+                let names = gone.names();
+                gone.add_to(&mut graph);
+                (names, None)
+            }
+            // The rest of the answer stands, so it is given; what it lacks
+            // is said, `-q` or not.
+            Err(e) => {
+                let why = format!("{e:#}");
+                transcript.push(Emission::always(format!(
+                    "cgg: --since {revspec}: deleted functions are NOT shown: {why}\n"
+                )));
+                (Vec::new(), Some(why))
+            }
+        };
+        if !names.is_empty() {
+            transcript.push(Emission::always(format!(
+                "cgg: --since {revspec}: {} deleted callable(s), marked in the graph \
+                 (--no-deleted leaves them out)\n",
+                names.len()
+            )));
+        }
+        for name in &names {
+            effective_filters.push(format!("^{}$", regex::escape(name)));
+        }
+        for ev in &mut events {
+            if let AuditEvent::SinceResolved {
+                deleted_callables,
+                deleted_unavailable,
+                ..
+            } = ev
+            {
+                deleted_callables.clone_from(&names);
+                deleted_unavailable.clone_from(&unavailable);
+            }
+        }
     }
 
     let total_callables = graph.callables.len();
@@ -4581,6 +4642,7 @@ fn synthesize_exit_nodes(
                     resolver: resolver.clone(),
                     weight: 1,
                     uncertain: None,
+                    removed: false,
                 });
             }
         }
@@ -4700,6 +4762,7 @@ fn add_external_leaves(
             resolver: resolver.clone(),
             weight: 1,
             uncertain: None,
+            removed: false,
         });
     }
     for e in edges {
@@ -5201,6 +5264,7 @@ fn synthesize_entry_nodes(
                 },
                 weight: 1,
                 uncertain: None,
+                removed: false,
             });
         }
     }

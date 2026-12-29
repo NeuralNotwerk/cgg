@@ -1180,6 +1180,7 @@ pub fn override_fanout(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                 resolver: ResolverId::new("dispatch:inheritance"),
                 weight: 1,
                 uncertain: None,
+                removed: false,
             })
         })
         .collect();
@@ -1224,6 +1225,7 @@ pub(crate) fn resolve_file(
         resolver: ResolverId::new("verilog"),
         weight: 1,
         uncertain,
+        removed: false,
     };
     let mut refs = facts.references.iter().peekable();
     for site in &unit.facts.sites {

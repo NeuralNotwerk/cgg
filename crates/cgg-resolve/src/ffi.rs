@@ -186,6 +186,7 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
                 resolver: resolver.clone(),
                 weight: 1,
                 uncertain: Some(Uncertainty::NameOnly),
+                removed: false,
             });
         }
     }
@@ -358,6 +359,7 @@ fn link_symbols(
                         resolver: ResolverId::new("ffi-linker"),
                         weight: 1,
                         uncertain,
+                        removed: false,
                     });
                 }
             }
@@ -667,6 +669,7 @@ fn link_vhdl_foreign(
                         resolver: resolver.clone(),
                         weight: 1,
                         uncertain: Some(Uncertainty::NameOnly),
+                        removed: false,
                     });
                 }
             }
@@ -760,6 +763,7 @@ fn link_lwc_apex(
                     resolver: resolver.clone(),
                     weight: 1,
                     uncertain: crate::cross_file::cause_of(confidence, targets.len()),
+                    removed: false,
                 });
             }
         }
@@ -915,6 +919,7 @@ fn link_embedded_sql(
                 resolver: resolver.clone(),
                 weight: 1,
                 uncertain,
+                removed: false,
             });
         }
     }
@@ -1157,6 +1162,7 @@ fn link_asm(
                     resolver: resolver.clone(),
                     weight: 1,
                     uncertain: Some(Uncertainty::NameOnly),
+                    removed: false,
                 });
             }
         }
@@ -1418,6 +1424,7 @@ fn link_kivy_python(
                         resolver: resolver.clone(),
                         weight: 1,
                         uncertain,
+                        removed: false,
                     });
                 }
             }

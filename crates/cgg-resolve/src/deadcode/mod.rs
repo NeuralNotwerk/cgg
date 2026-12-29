@@ -704,6 +704,7 @@ pub fn sibling_override_edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdg
                 resolver: cgg_core::ResolverId::new("dispatch:inheritance"),
                 weight: 1,
                 uncertain: None,
+                removed: false,
             });
         }
     }

@@ -2,11 +2,11 @@
 //!
 //! One flat `flowchart LR`: a node per callable (or rolled-up group),
 //! labelled with its qualified name and a `⟨…⟩` tag for synthesized,
-//! grouped or unreferenced nodes; a name that repeats in the document is
+//! grouped, unreferenced or deleted nodes; a name that repeats in the document is
 //! followed by ` @ ` and the path tail that tells it apart
 //! ([`crate::labels`]). One arrow per caller, callee and `via` kind, its
-//! label carrying the call count (`Nx`), the `via` tag, the `?` mark of
-//! an arrow with no `high` call, and under `--locations` the call sites.
+//! label carrying the call count (`Nx`), the `via` tag (after `removed` for
+//! a call a `--since` diff removed), the `?` mark of an arrow with no `high` call, and under `--locations` the call sites.
 //! The caveats the document needs ride at its head as `%%` comments
 //! ([`crate::notices`]). Labels are escaped for mermaid
 //! ([`mermaid_escape`]); comments are not rendered and are written raw.
@@ -15,7 +15,7 @@ use std::io;
 
 use cgg_core::Graph;
 use cgg_core::frameworks::TrustKind;
-use cgg_core::graph::{Confidence, Via};
+use cgg_core::graph::{CallEdge, CallableNode, Confidence, Via};
 use cgg_core::ids::CallableId;
 
 use crate::locations::SiteList;
@@ -26,6 +26,21 @@ use crate::{GraphFormatter, OutputFormat};
 /// `high` confidence (see `render`). One character, one token, and it
 /// never appears in a `high` arrow, so `|?` is a reliable test for it.
 pub const CONFIDENCE_MARK: &str = "?";
+
+/// An arrow of the diagram: the call sites with one caller, one callee and
+/// one tag.
+type ArrowKey = (CallableId, CallableId, &'static str);
+
+/// The tag of an edge's arrow: its kind, led by `removed` for a call the
+/// `--since` diff removed.
+fn edge_tag(e: &CallEdge) -> &'static str {
+    let tag = via_tag(&e.via);
+    if e.removed {
+        crate::removed_tag(tag)
+    } else {
+        tag
+    }
+}
 
 /// Short label prefix distinguishing an edge's `via` kind in the
 /// mermaid label slot (mermaid has no native per-edge styling). Direct
@@ -102,7 +117,6 @@ impl GraphFormatter for MermaidFormatter {
                 writeln!(out, "%% {line}")?;
             }
         }
-        let any_unreferenced = graph.callables.values().any(|n| n.unreferenced.is_some());
         writeln!(out, "flowchart LR")?;
 
         // Nodes. Mermaid ids need to be word-safe, so the id is never
@@ -168,14 +182,27 @@ impl GraphFormatter for MermaidFormatter {
                 } else {
                     ""
                 };
+                let gone = match r.deleted_members {
+                    0 => String::new(),
+                    n if n == r.members => ", all deleted".into(),
+                    n => format!(", {n} deleted"),
+                };
                 let noun = if r.members == 1 { "fn" } else { "fns" };
                 match r.internal_calls {
-                    0 => format!(" ⟨{} {noun}{unref}⟩", r.members),
-                    n => format!(" ⟨{} {noun}, {n} internal{unref}⟩", r.members),
+                    0 => format!(" ⟨{} {noun}{unref}{gone}⟩", r.members),
+                    n => {
+                        format!(" ⟨{} {noun}, {n} internal{unref}{gone}⟩", r.members)
+                    }
                 }
             });
             let tag: &str = if let Some(t) = rollup_tag.as_deref() {
                 t
+            } else if node.deleted {
+                if node.framework_entry.is_some() {
+                    " ⟨framework entry callback, deleted⟩"
+                } else {
+                    " ⟨deleted⟩"
+                }
             } else if node.framework_entry.is_some() {
                 " ⟨framework entry callback⟩"
             } else if node.unreferenced.is_some() {
@@ -185,18 +212,34 @@ impl GraphFormatter for MermaidFormatter {
             };
             writeln!(out, "  {}[\"{label}{tag}\"]", namer.name(*id))?;
         }
-        if any_unreferenced {
-            writeln!(out, "  classDef unreferenced stroke-dasharray: 4 3;")?;
-            let marked: Vec<String> = graph
+        let mut style = |class: &str, look: &str, marked: Vec<String>| {
+            if marked.is_empty() {
+                return Ok(());
+            }
+            writeln!(out, "  classDef {class} {look};")?;
+            for chunk in marked.chunks(32) {
+                writeln!(out, "  class {} {class};", chunk.join(","))?;
+            }
+            Ok::<(), io::Error>(())
+        };
+        let marked = |is: &dyn Fn(&CallableNode) -> bool| -> Vec<String> {
+            graph
                 .callables
                 .iter()
-                .filter(|(_, n)| n.unreferenced.is_some())
+                .filter(|(_, n)| is(n))
                 .map(|(id, _)| namer.name(*id))
-                .collect();
-            for chunk in marked.chunks(32) {
-                writeln!(out, "  class {} unreferenced;", chunk.join(","))?;
-            }
-        }
+                .collect()
+        };
+        style(
+            "unreferenced",
+            "stroke-dasharray: 4 3",
+            marked(&|n| n.unreferenced.is_some()),
+        )?;
+        style(
+            "deleted",
+            "stroke:#c00,stroke-dasharray: 4 3",
+            marked(&|n| n.deleted),
+        )?;
 
         // Edges. The internal graph keeps one edge per call site (per
         // distinct `site_byte`), which makes JSON/GraphML faithful to
@@ -212,15 +255,13 @@ impl GraphFormatter for MermaidFormatter {
         // base36 token is rendered only at write time. Keying on the
         // rendered `String` instead costs two allocations per edge plus
         // two more per lookup, on graphs that reach millions of edges.
-        let mut order: Vec<(CallableId, CallableId, &str)> = Vec::new();
-        let mut counts: std::collections::HashMap<(CallableId, CallableId, &str), u32> =
+        let mut order: Vec<ArrowKey> = Vec::new();
+        let mut counts: std::collections::HashMap<ArrowKey, u32> =
             std::collections::HashMap::new();
         // `HashMap::new` does not allocate. Entries are inserted only
         // when `--locations` is on, so the default diagram pays nothing.
-        let mut sites: std::collections::HashMap<
-            (CallableId, CallableId, &str),
-            SiteList,
-        > = std::collections::HashMap::new();
+        let mut sites: std::collections::HashMap<ArrowKey, SiteList> =
+            std::collections::HashMap::new();
         // An arrow stands for every call site it collapsed, so it is as
         // certain as its best site: one `high` site settles that the call
         // happens. Holds the arrows with no `high` site. Arrows whose tag
@@ -228,10 +269,10 @@ impl GraphFormatter for MermaidFormatter {
         // mark is never a constant: a framework entry and a dispatch
         // fan-out edge are minted at `low` every time, and an exit node
         // (`ext`/`std`) is a leaf standing for code outside the tree.
-        let mut unsure: std::collections::HashSet<(CallableId, CallableId, &str)> =
+        let mut unsure: std::collections::HashSet<ArrowKey> =
             std::collections::HashSet::new();
         for edge in &graph.edges {
-            let key = (edge.src, edge.dst, via_tag(&edge.via));
+            let key = (edge.src, edge.dst, edge_tag(edge));
             // `weight`, not `1`: an ordinary edge stands for one call
             // site and carries weight 1, so this is unchanged for every
             // graph that was not rolled up — but a folded edge already
@@ -448,6 +489,7 @@ mod tests {
             resolver: ResolverId::new("intra-file"),
             weight: 1,
             uncertain: None,
+            removed: false,
         });
         g
     }
@@ -566,6 +608,7 @@ mod tests {
             resolver: ResolverId::new("cross-file"),
             weight: 1,
             uncertain: None,
+            removed: false,
         }
     }
 
@@ -653,6 +696,7 @@ mod tests {
                 resolver: ResolverId::new("intra-file"),
                 weight: 1,
                 uncertain: None,
+                removed: false,
             });
         }
         let mut buf = Vec::new();
@@ -683,6 +727,7 @@ mod tests {
             resolver: ResolverId::new("intra-file"),
             weight: 1,
             uncertain: None,
+            removed: false,
         });
         let mut buf = Vec::new();
         MermaidFormatter::new()
@@ -715,6 +760,7 @@ mod tests {
             resolver: ResolverId::new("intra-file"),
             weight: 4,
             uncertain: None,
+            removed: false,
         });
         let mut buf = Vec::new();
         MermaidFormatter::new()
@@ -741,6 +787,7 @@ mod tests {
             resolver: ResolverId::new("framework-entry"),
             weight: 1,
             uncertain: None,
+            removed: false,
         });
         let mut buf = Vec::new();
         MermaidFormatter::new()
@@ -855,6 +902,7 @@ mod tests {
             resolver: ResolverId::new("intra-file"),
             weight: 1,
             uncertain: None,
+            removed: false,
         });
         g.add_edge(CallEdge {
             src: CallableId::new(0),
@@ -866,6 +914,7 @@ mod tests {
             resolver: ResolverId::new("intra-file"),
             weight: 1,
             uncertain: None,
+            removed: false,
         });
         g.add_edge(CallEdge {
             src: CallableId::new(0),
@@ -877,6 +926,7 @@ mod tests {
             resolver: ResolverId::new("intra-file"),
             weight: 1,
             uncertain: None,
+            removed: false,
         });
         let mut buf = Vec::new();
         MermaidFormatter::new().render(&g, &mut buf).unwrap();
