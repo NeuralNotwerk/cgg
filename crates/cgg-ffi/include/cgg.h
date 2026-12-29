@@ -101,6 +101,7 @@ const char *cgg_version(void);
  *     "no_test_entries":   false,
  *     "dead_code":         false, "dead_code_confidence": "high",
  *     "since":             "main..HEAD",
+ *     "timeout_ms":        null,               // stop with an error after this long
  *     "ignore_file": null, "roots": null,
  *     "ignore_names": [], "ignore_attributes": [],
  *     "externals":         true,               // or "all", or ["process", "native"]

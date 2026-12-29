@@ -137,6 +137,11 @@ pub struct RunOutcome {
     /// `metrics.edges`.
     pub cross_file_edges: u64,
 
+    /// How many qualified names `since` added to the filter: the callables
+    /// the diff changed, and those it deleted unless `no_deleted`. `None`
+    /// when the run had no `since`.
+    pub since_seeds: Option<usize>,
+
     /// Worker threads actually used, read inside the pool rather than
     /// echoed back from [`crate::RunOptions::jobs`]. A knob that cannot be
     /// observed cannot be tested.

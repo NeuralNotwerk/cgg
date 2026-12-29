@@ -192,7 +192,11 @@ impl Drop for Span {
 /// a vDSO call a per-file span would otherwise pay twice per file for
 /// nothing.
 #[inline(always)]
+///
+/// The start of a phase is also where a run with a time limit may stop
+/// ([`crate::deadline::check`]).
 pub fn span(name: &'static str) -> Option<Span> {
+    crate::deadline::check();
     {
         enabled().then(|| Span {
             counters: counters(name),

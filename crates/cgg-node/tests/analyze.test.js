@@ -467,3 +467,35 @@ test("since shows what the diff deleted, and noDeleted leaves it out", () => {
     fs.rmSync(dir, { recursive: true });
   }
 });
+
+// With mimalloc as the module's allocator, a worker that loaded the module
+// and exited left the next one a freed heap, and the process died. Its own
+// process: this one has loaded the module on a thread that stays.
+test("a worker thread that loaded the module may exit", () => {
+  const work = `require(${JSON.stringify(path.resolve(__dirname, "../index.js"))})
+    .analyzeSync(${JSON.stringify(TREE)});`;
+  const script = `
+    const { Worker } = require("node:worker_threads");
+    (async () => {
+      for (let i = 0; i < 20; i++) {
+        await new Promise((ok, no) => {
+          const w = new Worker(${JSON.stringify(work)}, { eval: true });
+          w.on("error", no);
+          w.on("exit", ok);
+        });
+      }
+      console.log("done");
+    })();`;
+  assert.strictEqual(execFileSync(process.execPath, ["-e", script]).toString(), "done\n");
+});
+
+test("timeoutMs stops a run", async () => {
+  await assert.rejects(
+    cgg.analyze(path.join(REPO, "crates"), { timeoutMs: 1 }),
+    /time limit of 1 ms/,
+  );
+  const g = await cgg.analyze(TREE, { timeoutMs: 600000 });
+  assert.ok(g.callableCount > 0);
+  assert.strictEqual(g.sinceSeeds, null);
+  await assert.rejects(cgg.analyze(TREE, { timeoutMs: 0 }), /timeoutMs/);
+});

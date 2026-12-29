@@ -85,6 +85,7 @@ g.files               # tuple[File, ...]
 g.metrics             # run counters
 g.notices             # what the CLI would print to stderr
 g.jobs                # worker threads the run actually used
+g.since_seeds         # int | None — callables `since=` selected; 0 = empty graph
 g.externals           # dict | None — the `cgg.externals.v1` document (externals=…)
 g.externals_text()    # str | None — the ranked text report
 g.unreferenced        # dict | None — `cgg.unreferenced.v1` (report_unreferenced=True)
@@ -108,6 +109,23 @@ for c in g.callables:
 **BEST EFFORT.** Every finding is a hypothesis. It means cgg could not
 find a caller, not that none exists — reflection, FFI, a framework cgg has
 no rules for, and dynamic dispatch all produce callers it cannot see.
+
+### The functions near a diff, and the libraries they call
+
+```python
+g = cgg.analyze("./src", since="main", hops=2, externals=True, timeout=60)
+near = {c.id for c in g.callables}
+for lib in g.externals["libraries"]:
+    for c in lib["callers"]:
+        # "C<base 36>" there, an integer on `Callable`; None at top level.
+        if c["callable"] and int(c["callable"][1:], 36) in near:
+            print(c["qualified_name"], "->", lib["name"])
+```
+
+One run is enough: `g.externals` covers the whole tree whatever `since` and
+`filter` keep. `timeout` is in seconds. A run that passes it stops, frees its
+threads and raises `CggError`; it is checked between files and steps, so a run
+can go over by the one it is in.
 
 ### Filtering by trust
 

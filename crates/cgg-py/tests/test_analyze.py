@@ -12,6 +12,8 @@ import json
 import os
 import re
 import subprocess
+import sys
+import textwrap
 import threading
 from pathlib import Path
 
@@ -21,6 +23,7 @@ import pytest
 # --- fixtures ----------------------------------------------------------
 
 REPO = Path(__file__).resolve().parents[3]
+TREE = REPO / "crates" / "cgg-walk"
 
 
 def _cli() -> Path:
@@ -698,3 +701,100 @@ def test_since_shows_what_the_diff_deleted(tmp_path: Path) -> None:
     off = cgg.analyze([tmp_path], since="HEAD", no_deleted=True)
     assert not any(c.deleted for c in off.callables)
     assert not off.edges
+
+
+# --- Embedding: threads, time limit, hops ---------------------------------
+
+
+def test_first_import_on_a_thread_that_exits() -> None:
+    """The thread that loaded the module may end before the next call.
+
+    With mimalloc as the module's allocator this ended the process with a
+    segmentation fault within a few rounds. It needs its own interpreter:
+    here the main thread has imported `cgg` already, which hides it.
+    """
+    script = textwrap.dedent(
+        """
+        import pathlib, tempfile, threading
+
+        with tempfile.TemporaryDirectory() as root:
+            pathlib.Path(root, "a.py").write_text("def f():\\n    g()\\n\\ndef g():\\n    pass\\n")
+
+            def work():
+                import cgg
+
+                assert len(cgg.analyze([root]).callables) == 2
+
+            for _ in range(40):
+                t = threading.Thread(target=work)
+                t.start()
+                t.join()
+        print("done")
+        """
+    )
+    for _ in range(3):
+        out = subprocess.run(
+            [sys.executable, "-c", script],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert out.returncode == 0 and out.stdout == "done\n", (
+            out.returncode,
+            out.stderr,
+        )
+
+
+def test_timeout_raises() -> None:
+    with pytest.raises(cgg.CggError, match="time limit of 1 ms"):
+        cgg.analyze([REPO / "crates"], timeout=0.001)
+    assert cgg.analyze([TREE], timeout=600).callables
+    for bad in (0, -1, float("nan")):
+        with pytest.raises(ValueError, match="timeout"):
+            cgg.analyze([TREE], timeout=bad)
+
+
+def _git(d: Path, *args: str) -> None:
+    ident = ["-c", "user.email=t@example.com", "-c", "user.name=t"]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    subprocess.run(["git", *ident, *args], cwd=d, check=True, env=env)
+
+
+def test_since_neighbourhood_and_its_external_calls(tmp_path: Path) -> None:
+    """One run gives the functions near a diff and the libraries they call."""
+    (tmp_path / "a.py").write_text(
+        "import requests\n\ndef changed():\n    near()\n\n"
+        "def near():\n    requests.get('x')\n\ndef far():\n    requests.get('y')\n"
+    )
+    (tmp_path / "test_a.py").write_text(
+        "import pytest\nfrom a import changed, far\n\ndef test_changed():\n    changed()\n\n"
+        "def test_far():\n    far()\n"
+    )
+    (tmp_path / "c.toml").write_text("a = 1\n")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "one")
+
+    (tmp_path / "c.toml").write_text("a = 2\n")
+    none = cgg.analyze([tmp_path], since="HEAD", hops=2)
+    assert (len(none), none.since_seeds) == (0, 0)
+    assert cgg.analyze([tmp_path]).since_seeds is None
+
+    text = (tmp_path / "a.py").read_text()
+    (tmp_path / "a.py").write_text(text.replace("    near()", "    near()  # !"))
+    g = cgg.analyze([tmp_path], since="HEAD", hops=5, externals=True)
+    assert g.since_seeds == 1
+    # The harness and `requests.get` are shown; `far` is not behind them.
+    code = {c.simple_name for c in g.callables if c.synthetic_kind is None}
+    assert code == {"changed", "near", "test_changed"}
+    assert {c.synthetic_kind for c in g.callables} == {None, "entry", "exit"}
+
+    kept = {c.id for c in g.callables}
+    calls = {
+        c["qualified_name"]
+        for lib in g.externals["libraries"]
+        for c in lib["callers"]
+        if c["callable"] and int(c["callable"][1:], 36) in kept
+    }
+    assert calls == {"a.near"}

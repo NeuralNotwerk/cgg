@@ -121,7 +121,7 @@ all of `./crates`, where 0.6.0 lost 161 bytes in 28 blocks. Forty
 back-to-back `cgg_analyze` / `cgg_graph_free` cycles on this build plateau
 at ~15 MB RSS rather than climbing.
 
-If you profile this library for leaks yourself, note that **`mimalloc`
-hides them from valgrind**: build with the `#[global_allocator]` removed,
-or valgrind will report nothing at all. That is exactly how the original
-leak escaped notice.
+The library allocates with the system allocator, so valgrind sees its
+allocations, and any thread may load it, whether or not that thread
+outlives the calls. Through 0.23.4 it used `mimalloc`, which hid leaks
+from valgrind and crashed the host once the loading thread had exited.

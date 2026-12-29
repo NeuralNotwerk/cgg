@@ -721,3 +721,61 @@ fn the_output_does_not_depend_on_the_worker_count() {
     };
     assert_eq!(at(1), at(4));
 }
+
+/// A diff that changed no callable selects nothing. An empty filter list
+/// would mean the whole graph.
+#[test]
+fn a_diff_without_callables_gives_an_empty_graph() {
+    let code = ("a.py", "def f():\n    g()\n\ndef g():\n    pass\n");
+    let tmp = repo(
+        &[code, ("c.toml", "a = 1\n")],
+        &[code, ("c.toml", "a = 2\n")],
+    );
+    for hops in [-1, 0, 2] {
+        let out = run(&RunOptions {
+            since: Some("HEAD".into()),
+            hops,
+            ..RunOptions::new(vec![tmp.path().to_path_buf()])
+        });
+        assert!(out.graph.callables.is_empty(), "hops {hops}");
+        assert!(out.graph.edges.is_empty(), "hops {hops}");
+        assert_eq!(out.since_seeds, Some(0));
+        assert!(
+            out.notices()
+                .any(|n| n.contains("--since HEAD matched no callable")),
+            "{:?}",
+            out.notices().collect::<Vec<_>>()
+        );
+    }
+    // `--filter` still selects, and dead code reports nothing.
+    let out = run(&RunOptions {
+        since: Some("HEAD".into()),
+        filter: vec!["g$".into()],
+        ..RunOptions::new(vec![tmp.path().to_path_buf()])
+    });
+    assert_eq!(out.graph.callables.len(), 2);
+    let out = run(&RunOptions {
+        since: Some("HEAD".into()),
+        dead_code: true,
+        dead_code_confidence: cgg::Confidence::Low,
+        ..RunOptions::new(vec![tmp.path().to_path_buf()])
+    });
+    assert!(out.dead_code.unwrap().findings.is_empty());
+}
+
+#[test]
+fn since_seeds_counts_changed_and_deleted() {
+    let tmp = repo(
+        &[("a.py", "def f():\n    pass\n\ndef old():\n    pass\n")],
+        &[("a.py", "def f():\n    return 1\n")],
+    );
+    let mut opts = RunOptions {
+        since: Some("HEAD".into()),
+        ..RunOptions::new(vec![tmp.path().to_path_buf()])
+    };
+    assert_eq!(run(&opts).since_seeds, Some(2));
+    opts.no_deleted = true;
+    assert_eq!(run(&opts).since_seeds, Some(1));
+    opts.since = None;
+    assert_eq!(run(&opts).since_seeds, None);
+}

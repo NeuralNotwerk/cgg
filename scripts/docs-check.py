@@ -704,6 +704,9 @@ def check_python_option_parity() -> None:
     # Likewise `--no-test-entries` as `test_entries`.
     if "test_entries" in kwargs:
         kwargs.add("no_test_entries")
+    # `timeout_ms` as `timeout`, in seconds as Python writes it.
+    if "timeout" in kwargs:
+        kwargs.add("timeout_ms")
 
     missing = sorted(fields - kwargs - set(PY_DEFERRED_OPTIONS))
     if missing:

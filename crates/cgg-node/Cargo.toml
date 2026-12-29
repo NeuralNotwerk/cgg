@@ -30,9 +30,11 @@ serde_json = { workspace = true }
 napi        = { workspace = true }
 napi-derive = { workspace = true }
 
-# Mirrors main.rs, cgg-py and cgg-ffi. Extraction is allocation-heavy and
-# the system allocator serialises under it.
-mimalloc   = { workspace = true }
+# No mimalloc here, unlike the CLI. It takes the thread
+# that loads this library for the process's main thread and frees that
+# thread's heap when it exits. The system may give a later thread the same
+# id, and mimalloc then allocates from the freed heap and crashes the host.
+# Any host may load a library from a thread that ends.
 
 [build-dependencies]
 napi-build  = { workspace = true }

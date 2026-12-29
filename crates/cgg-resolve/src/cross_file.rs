@@ -3255,6 +3255,7 @@ pub fn resolve(
     let jvm_scope = crate::jvm_calls::JvmScope::build(facts);
     let jvm_members = jvm_members(graph);
     let resolve_file = |facts: &FileFacts, file_has_scoped: bool| -> CrossFileOutput {
+        cgg_core::deadline::check();
         if facts.language == "sql" {
             return crate::sql_names::resolve_file(
                 graph,

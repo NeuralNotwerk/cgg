@@ -324,6 +324,12 @@ class Graph:
         without their trailing newlines.
         """
     @property
+    def since_seeds(self) -> int | None:
+        """How many qualified names `since=` selected: the callables the diff
+        changed, and those it deleted unless `no_deleted`. `None` without
+        `since=`.
+        """
+    @property
     def jobs(self) -> int:
         """Worker threads the analysis actually ran on."""
     @property
@@ -464,6 +470,7 @@ def analyze(
     module_scope_calls: bool = ...,
     property_edges: bool = ...,
     shared_state_edges: bool = ...,
+    timeout: float | None = ...,
 ) -> Graph:
     """Analyze one or more source trees and return the call graph.
 
@@ -489,7 +496,8 @@ def analyze(
       callables, its own query; refused alongside `filter`, `since`,
       `hops`, `max_paths` or `report_unreferenced`.
     - `hops` (`-n`, `-1`): neighbourhood depth around each match; `-1`
-      keeps the whole graph, `0` enumerates full call paths.
+      keeps the whole graph, `0` enumerates full call paths. Entry and
+      exit nodes near a match are shown but not walked through.
     - `max_paths` (`1000`): path cap per match when `hops=0`.
     - `fanout_cap` (`5`): most same-named candidates a duck-typed call may
       fan out to before it is dropped; `0` never guesses.
@@ -501,6 +509,9 @@ def analyze(
       callables whose qualified name matches.
     - `lang` (all): language ids to analyze.
     - `jobs` (`0`): worker threads; `0` is half the physical cores.
+    - `timeout` (none; no CLI flag): seconds after which the run stops,
+      frees its threads and raises `CggError`. Checked between files and
+      steps, so it can overshoot by the one it is in.
     - `ignore_file` (none): an extra gitignore-syntax file.
     - `skip_minified` (`False`): skip minified JS/CSS.
     - `allow_dirs` (none): names to take off the built-in deny list
@@ -517,6 +528,8 @@ def analyze(
       lowest band marked, and `include_tests`, `ignore_names`,
       `ignore_attributes` and `roots` shape the findings.
     - `since` (none): a git revspec whose changed callables join `filter`.
+      The graph is empty when it changed none and `filter` is not given;
+      `Graph.since_seeds` counts them.
       Those the diff deleted are in the graph too, `Callable.deleted`, with
       the calls to and from them `Edge.removed`.
     - `no_deleted` (`False`): leave out what the `since` diff deleted.
@@ -526,7 +539,9 @@ def analyze(
       take them again.
     - `from_graph` (none): see above.
     - `externals` (none): `True`, `"all"`, `"process,native"` or a list of
-      kinds; read the inventory with `Graph.externals`.
+      kinds; read the inventory with `Graph.externals`. It covers the
+      whole tree whatever `filter` or `since` keep, and names each
+      library's callers by callable id, written `"C"` and the id in base 36.
     """
 
 def languages() -> list[str]:

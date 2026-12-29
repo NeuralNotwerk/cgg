@@ -65,6 +65,7 @@ g.files;                 // [{ id, path }] — match `callable.file` by id, not 
 g.metrics;               // whole-run counters
 g.notices;               // what the CLI would print to stderr
 g.jobs;                  // worker threads actually used
+g.sinceSeeds;            // number | null: callables `since` selected; 0 = empty graph
 g.externalsJson();       // string | null: the cgg.externals.v1 document (externals: …)
 g.externalsText();       // string | null: the ranked text report
 g.unreferencedJson();    // string | null: cgg.unreferenced.v1 (reportUnreferenced: true)
@@ -94,7 +95,7 @@ negative.
 {
   filter, hops, maxPaths, pathFrom, pathTo, fanoutCap, reportUnreferenced,
   excludePartial, excludeGlob, excludeRegex,
-  lang, jobs, ignoreFile, allowDirs, since, roots,
+  lang, jobs, timeoutMs, ignoreFile, allowDirs, since, roots,
   skipMinified, includeExternal, includeStdlib, dynamicDispatch, referenceEdges,
   guessUniqueNames, moduleScopeCalls, propertyEdges, sharedStateEdges,
   entryNodes, testEntries, includeTests,
@@ -109,6 +110,10 @@ negative.
 as the CLI's repeatable `--ignore-attributes` does. `reportUnreferenced:
 true` leaves the graph alone and adds the list of callables nothing points
 at, read with `unreferencedText()` or `unreferencedJson()`.
+
+`timeoutMs` has no CLI flag. A run that passes it stops, frees its threads and
+fails; it is checked between files and steps, so a run can go over by the one
+it is in.
 
 An out-of-range *value* is an error naming what was expected —
 `deadCodeConfidence: "nope"` fails with `must be "high", "medium" or

@@ -36,12 +36,31 @@ default graph is the same as in 0.23.4.
   is marked.
 - **`--no-deleted`** leaves them out, and with `--from-graph` drops them from a
   saved graph. Python `no_deleted=`, Node `noDeleted`, C ABI `no_deleted`.
+- **A time limit for library callers**: Python `timeout=` (seconds), Node
+  `timeoutMs`, C ABI and Rust `timeout_ms`. A run that passes it stops, frees its
+  threads and raises an error. It is checked between files and steps, so a run
+  can go over by the one it is in. The CLI has no flag; use `timeout(1)`.
+- Python `Graph.since_seeds`, Node `sinceSeeds`, `since_seeds` in the C ABI's
+  metadata: how many callables `since` selected.
 - Python `Callable.deleted`, `Edge.removed` and `RollupInfo.deleted_members`,
   Node the same in camel case, and `deleted_callables` in the audit log's
   `since_resolved`.
 
 ### Fixed
 
+- **The Python, Node and C libraries crashed the host process (segmentation
+  fault) once the thread that loaded them had exited**, as with a lazy import in
+  a thread pool or a Node worker. Seen in 0.17.1 and 0.23.4; the cause, the
+  `mimalloc` allocator, has been in them since their first releases. They now use
+  the system allocator, and the CLI is unchanged. Until you upgrade, load the
+  module on a thread that stays, such as the main one.
+- **`--since` with a diff that changed no callable gives an empty graph**, not the
+  whole one. `--dead-code --since` likewise reports no findings then.
+- **`-n N` no longer spreads through entry and external nodes.** They are shown
+  next to the functions they touch, but the walk stops there. Reaching one test
+  used to bring in every test of the tree through the shared harness node, and
+  calling one library function brought in all its other callers. Two hops around
+  one test: 2,670 nodes before and 248 now in Scrapy, 2,916 and 115 in OkHttp.
 - `--since` reads a changed file whose path has a non-ASCII letter, a quote or a
   backslash. Git escapes such names, and the file was reported as unmatched.
 - `--since` works whatever `diff.noprefix` and `diff.mnemonicPrefix` say in the
@@ -59,12 +78,20 @@ default graph is the same as in 0.23.4.
   temporary directory that is removed at the end. No other run is affected.
 - `--dead-code`, `--externals`, `--path-from`/`--path-to` and cgg-taint-trace
   look at the current tree alone, as before.
-- Rust: `CallableNode`, `CallEdge`, `RollupMeta`, `RunOptions` and
+- `--filter` or `--since` with `-n 2` or more gives a smaller graph where the walk
+  used to pass through an entry or external node. To walk from such a node, name
+  it in `--filter`.
+- Rust: `CallableNode`, `CallEdge`, `RollupMeta`, `RunOptions`, `RunOutcome` and
   `AuditEvent::SinceResolved` have new fields.
 
 ### Performance
 
 Without `--since` nothing new runs (CORPUS-TODO).
+
+The Python, Node and C libraries are slower without `mimalloc`, and use less
+memory. The Python module on Flask, Scrapy, OkHttp and ntex (best of five or six
+runs, on a busy host): 3% to 13% more time on one worker, 5% to 35% on eight, at
+17% to 62% lower peak memory. The CLI keeps `mimalloc`.
 
 With `--since`, 24 diffs of 30 and 300 commits in 12 public repositories (C,
 C++, C#, Go, Java, JavaScript, Kotlin, PHP, Python, Ruby, Swift, TypeScript)

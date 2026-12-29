@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use cgg_core::graph::{Confidence, Graph, Via};
+use cgg_core::graph::{Confidence, Graph, SyntheticKind, Via};
 use cgg_core::ids::CallableId;
 use regex::Regex;
 
@@ -343,7 +343,7 @@ pub fn path_note(stats: &PathStats, from: &str, to: &str) -> String {
     note
 }
 
-/// The line saying that `--filter` or the exclusions left no callable of a
+/// The line saying that `--filter`, `--since` or the exclusions left no callable of a
 /// graph that had some; `None` when any is left. `total`, `selected` and
 /// `left` count the callables of the graph, of what the filters kept, and of
 /// what the exclusions kept of that.
@@ -363,7 +363,17 @@ pub(crate) fn nothing_selected_note(
         return None;
     }
     let what = if selected == 0 {
-        format!("{} matched no callable", named("--filter", &opts.filter)?)
+        let by: Vec<String> = [
+            named("--filter", &opts.filter),
+            opts.since.as_ref().map(|r| format!("--since {r}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if by.is_empty() {
+            return None;
+        }
+        format!("{} matched no callable", by.join(" and "))
     } else {
         let by: Vec<String> = [
             named("--exclude-partial", &opts.exclude_partial),
@@ -541,6 +551,11 @@ fn find_seeds(graph: &Graph, filters: &[String]) -> Result<HashSet<CallableId>, 
     Ok(seeds)
 }
 
+/// Everything within `depth` steps of a seed, either way along an edge.
+///
+/// An entry or exit node is shown but not walked through: what one test
+/// harness runs, or what calls one library function, is not near each other
+/// in the code. A seed is walked from whatever it is.
 fn neighborhood(graph: &Graph, seeds: &HashSet<CallableId>, depth: u32) -> Graph {
     // BFS in both directions from seeds.
     let mut visited: HashSet<CallableId> = seeds.clone();
@@ -558,7 +573,7 @@ fn neighborhood(graph: &Graph, seeds: &HashSet<CallableId>, depth: u32) -> Graph
     }
 
     while let Some((node, d)) = frontier.pop_front() {
-        if d >= depth {
+        if d >= depth || (d > 0 && is_hub(graph, node)) {
             continue;
         }
         for &next in fwd.get(&node).unwrap_or(&Vec::new()) {
@@ -574,6 +589,16 @@ fn neighborhood(graph: &Graph, seeds: &HashSet<CallableId>, depth: u32) -> Graph
     }
 
     prune(graph, &visited)
+}
+
+/// Whether a node stands for the outside world rather than for code.
+fn is_hub(graph: &Graph, id: CallableId) -> bool {
+    graph.callables.get(&id).is_some_and(|c| {
+        matches!(
+            c.synthetic_kind,
+            Some(SyntheticKind::Entry | SyntheticKind::Exit)
+        )
+    })
 }
 
 fn paths_through(
@@ -679,6 +704,7 @@ fn dfs_paths(
     truncated: &mut bool,
     depth: u32,
 ) {
+    cgg_core::deadline::check();
     if *count >= max {
         // This node was reached and the cap refused to explore it.
         *truncated = true;
@@ -1296,5 +1322,41 @@ mod tests {
         assert!(note.contains("no path"), "{note}");
         assert!(note.contains("THIS graph"), "{note}");
         assert!(note.contains("not invocation"), "{note}");
+    }
+
+    /// fn_1 and fn_2 share only an entry (4) and an exit (5).
+    #[test]
+    fn hops_stop_at_entry_and_exit_nodes() {
+        let mut g = Graph::new();
+        for id in 0..6 {
+            let mut c = mk_graph().callables[0].clone();
+            c.id = CallableId::new(id);
+            c.qualified_name = format!("n_{id}");
+            c.synthetic_kind = match id {
+                4 => Some(SyntheticKind::Entry),
+                5 => Some(SyntheticKind::Exit),
+                // Real code: walked through.
+                0 => Some(SyntheticKind::Closure),
+                _ => None,
+            };
+            c.synthetic = c.synthetic_kind.is_some();
+            g.callables.insert(c.id, c);
+        }
+        for (i, (src, dst)) in [(4, 1), (4, 2), (1, 5), (2, 5), (1, 0), (0, 3)]
+            .into_iter()
+            .enumerate()
+        {
+            set_edge(&mut g, src, dst, i as u32, Confidence::High, Via::Direct);
+        }
+        let near = |filter: &str, hops| {
+            let (out, _) = apply_query(&g, &[filter.into()], hops, 10).unwrap();
+            out.callables
+                .values()
+                .map(|c| c.qualified_name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(near("^n_1$", 5), ["n_0", "n_1", "n_3", "n_4", "n_5"]);
+        // A seed is walked from, whatever it is.
+        assert_eq!(near("^n_4$", 1), ["n_1", "n_2", "n_4"]);
     }
 }

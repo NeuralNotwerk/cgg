@@ -274,6 +274,7 @@ pub fn replay(opts: &RunOptions) -> Result<RunOutcome> {
         dead_code_marked: 0,
         dead_code_threshold: opts.dead_code_confidence,
         cross_file_edges: 0,
+        since_seeds: None,
         jobs: 0,
     })
 }

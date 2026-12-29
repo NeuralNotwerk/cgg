@@ -20,10 +20,11 @@ use napi_derive::napi;
 
 use cgg_format::{NodeIds, OutputFormat};
 
-/// See `crates/cgg/src/main.rs` — extraction is allocation-heavy and the
-/// system allocator serialises under it.
-#[global_allocator]
-static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+// No `#[global_allocator]` here, unlike the CLI. mimalloc takes the thread
+// that loads this library for the process's main thread and frees that
+// thread's heap when it exits. The system may give a later thread the same
+// id, and mimalloc then allocates from the freed heap and crashes the host.
+// Any host may load a library from a thread that ends.
 
 /// Options that change the graph.
 ///
@@ -46,7 +47,8 @@ pub struct AnalyzeOptions {
     /// End of a single shortest call path; requires `pathFrom`.
     pub path_to: Option<String>,
     /// Neighbourhood depth around each `filter` match (`-n`). Default `-1`,
-    /// no query; `0` enumerates full call paths.
+    /// no query; `0` enumerates full call paths. Entry and exit nodes near a
+    /// match are shown but not walked through.
     pub hops: Option<f64>,
     /// Path cap per match when `hops` is `0` (`--max-paths`). Default `1000`.
     pub max_paths: Option<f64>,
@@ -73,6 +75,10 @@ pub struct AnalyzeOptions {
     pub lang: Option<Vec<String>>,
     /// Worker threads (`--jobs`). Default `0`: half the physical cores.
     pub jobs: Option<f64>,
+    /// Milliseconds after which the run stops, frees its threads and fails.
+    /// No CLI flag. Checked between files and steps, so it can overshoot by
+    /// the one it is in. Default none.
+    pub timeout_ms: Option<f64>,
     /// An extra gitignore-syntax ignore file (`--ignore-file`). Default none.
     pub ignore_file: Option<String>,
     /// Skip minified JS/CSS at walk time. `false` (the default)
@@ -118,7 +124,9 @@ pub struct AnalyzeOptions {
     pub roots: Option<String>,
     /// A git revspec; the callables it changed join `filter` (`--since`).
     /// Those the diff deleted are in the graph too (`Callable.deleted`),
-    /// with the calls to and from them (`Edge.removed`).
+    /// with the calls to and from them (`Edge.removed`). The graph is empty
+    /// when it changed none and `filter` is not given; `Graph.sinceSeeds`
+    /// counts them.
     /// Default none.
     pub since: Option<String>,
     /// Leave out what the `since` diff deleted (`--no-deleted`). Off by
@@ -362,6 +370,9 @@ fn kind_str(k: cgg::CallableKind) -> &'static str {
     }
 }
 
+/// JavaScript's `Number.MAX_SAFE_INTEGER`.
+const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
+
 /// A JavaScript number given for an integer option: `None` when absent,
 /// else the integer, refused with `InvalidArg` when it is fractional or
 /// outside `min..=max`. napi's own `u32`/`i32` conversion wraps or
@@ -453,6 +464,8 @@ fn build_options(
             Some(Either::B(many)) => many,
         },
         roots: o.roots.map(Into::into),
+        timeout_ms: int_opt("timeoutMs", o.timeout_ms, 1, MAX_SAFE_INTEGER)?
+            .map(|v| v as u64),
         since: o.since,
         no_deleted: o.no_deleted.unwrap_or(false),
         rollup: match o.rollup.as_deref() {
@@ -676,6 +689,14 @@ impl Graph {
     #[napi(getter)]
     pub fn notices(&self) -> Vec<String> {
         self.outcome.notices().map(str::to_string).collect()
+    }
+
+    /// How many qualified names `since` selected: the callables the diff
+    /// changed, and those it deleted unless `noDeleted`. `null` without
+    /// `since`.
+    #[napi(getter)]
+    pub fn since_seeds(&self) -> Option<u32> {
+        self.outcome.since_seeds.map(|n| n as u32)
     }
 
     /// Worker threads the run actually used.

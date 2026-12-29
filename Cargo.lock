@@ -201,7 +201,6 @@ dependencies = [
  "cgg",
  "cgg-core",
  "cgg-format",
- "mimalloc",
  "serde",
  "serde_json",
 ]
@@ -290,7 +289,6 @@ dependencies = [
  "cgg-core",
  "cgg-format",
  "cgg-taint-trace",
- "mimalloc",
  "napi",
  "napi-build",
  "napi-derive",
@@ -306,7 +304,6 @@ dependencies = [
  "cgg-core",
  "cgg-format",
  "cgg-taint-trace",
- "mimalloc",
  "pyo3",
  "serde_json",
 ]

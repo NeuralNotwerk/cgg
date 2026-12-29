@@ -49,7 +49,8 @@ pub struct RunOptions {
     /// Resolve one shortest call path ending at the callable matching
     /// this pattern. Requires [`Self::path_from`].
     pub path_to: Option<String>,
-    /// Git revspec whose changed callables are appended to `filter`.
+    /// Git revspec whose changed callables are appended to `filter`. When it
+    /// changed none and `filter` is empty, the graph is empty.
     pub since: Option<String>,
     /// Leave out what `since` deleted. By default the callables the diff
     /// removed join the graph, marked `deleted`, with the calls to and from
@@ -63,6 +64,8 @@ pub struct RunOptions {
     pub exclude_regex: Vec<String>,
     /// Neighborhood depth around each `filter` match. `-1` means no
     /// query at all (emit everything); `0` enumerates full call paths.
+    /// A neighborhood shows entry and exit nodes but does not walk through
+    /// them.
     pub hops: i32,
     /// Cap on per-match path count in `hops == 0` mode.
     pub max_paths: u32,
@@ -147,6 +150,10 @@ pub struct RunOptions {
     pub lang: Vec<String>,
     /// Worker threads. `0` means auto (half the physical cores).
     pub jobs: usize,
+    /// Stop after this many milliseconds with an error, using no more CPU.
+    /// `None` is no limit. Read between files and between steps, so a run
+    /// overshoots by the step it is in. Library-only: a shell has `timeout`.
+    pub timeout_ms: Option<u64>,
 
     /// Add deduplicated leaf nodes for calls into third-party code.
     pub include_external: bool,
@@ -248,6 +255,7 @@ impl Default for RunOptions {
             allow_dirs: Vec::new(),
             lang: Vec::new(),
             jobs: 0,
+            timeout_ms: None,
             include_external: false,
             include_stdlib: false,
             dynamic_dispatch: false,
@@ -455,6 +463,7 @@ impl From<&crate::cli::Cli> for RunOptions {
             allow_dirs: allow_dir.clone(),
             lang: lang.clone(),
             jobs: *jobs,
+            timeout_ms: None,
             include_external: *include_external,
             include_stdlib: *include_stdlib,
             dynamic_dispatch: *dynamic_dispatch,

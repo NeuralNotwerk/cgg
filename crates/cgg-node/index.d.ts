@@ -23,6 +23,12 @@ export declare class Graph {
   get metrics(): Metrics
   /** The diagnostics the CLI would print to stderr, in order. */
   get notices(): Array<string>
+  /**
+   * How many qualified names `since` selected: the callables the diff
+   * changed, and those it deleted unless `noDeleted`. `null` without
+   * `since`.
+   */
+  get sinceSeeds(): number | null
   /** Worker threads the run actually used. */
   get jobs(): number
   /**
@@ -141,7 +147,8 @@ export interface AnalyzeOptions {
   pathTo?: string
   /**
    * Neighbourhood depth around each `filter` match (`-n`). Default `-1`,
-   * no query; `0` enumerates full call paths.
+   * no query; `0` enumerates full call paths. Entry and exit nodes near a
+   * match are shown but not walked through.
    */
   hops?: number
   /** Path cap per match when `hops` is `0` (`--max-paths`). Default `1000`. */
@@ -181,6 +188,12 @@ export interface AnalyzeOptions {
   lang?: Array<string>
   /** Worker threads (`--jobs`). Default `0`: half the physical cores. */
   jobs?: number
+  /**
+   * Milliseconds after which the run stops, frees its threads and fails.
+   * No CLI flag. Checked between files and steps, so it can overshoot by
+   * the one it is in. Default none.
+   */
+  timeoutMs?: number
   /** An extra gitignore-syntax ignore file (`--ignore-file`). Default none. */
   ignoreFile?: string
   /**
@@ -251,7 +264,9 @@ export interface AnalyzeOptions {
   /**
    * A git revspec; the callables it changed join `filter` (`--since`).
    * Those the diff deleted are in the graph too (`Callable.deleted`),
-   * with the calls to and from them (`Edge.removed`).
+   * with the calls to and from them (`Edge.removed`). The graph is empty
+   * when it changed none and `filter` is not given; `Graph.sinceSeeds`
+   * counts them.
    * Default none.
    */
   since?: string

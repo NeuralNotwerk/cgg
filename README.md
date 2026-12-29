@@ -104,7 +104,8 @@ cgg ./src --since HEAD~5 -n 2 --no-deleted -o recent.mmd
 
 `--since` shells out to `git diff <revspec>` and turns every callable
 whose body overlaps a changed line range into a `--filter` seed. It
-*adds* to any explicit `--filter` you also pass. Files that changed
+*adds* to any explicit `--filter` you also pass. A diff that changed no
+callable (only configuration files, say) gives an empty graph. Files that changed
 but produced no seeds (comment-only edits, non-source files) are listed
 in the audit log under `since_resolved`.
 
@@ -195,7 +196,7 @@ cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
 | `--path-to` | (none) | End of the path started by `--path-from`. See it for the rest |
 | `--since` | (none) | Add functions touched by `git diff <revspec>` as filter seeds (e.g. `HEAD~5`, `main..HEAD`). Functions the diff deleted are shown too, marked `deleted`, with the calls to and from them `removed` |
 | `--no-deleted` | off | Leave out the functions a `--since` diff deleted (with `--from-graph`, drop them from the saved graph) |
-| `-n` | -1 (full) | Hop depth around filter matches; `0` = full paths |
+| `-n` | -1 (full) | Hop depth around filter matches; `0` = full paths. Entry nodes and external leaves near a match are shown but not walked through, so one test harness or library call does not pull in everything else that uses it |
 | `--max-paths` | 1000 | Cap per-match path count in `-n 0` mode. Hitting the cap prints a note on stderr and records a `paths_truncated` audit event |
 | `--rollup` | (off) | Fold the graph to a coarser granularity if rendering it would exceed this token budget (`100k`, `120000`, `1.5m`). A graph already under budget is left byte-identical. The count is an **estimate**: no tokenizer ships in the binary, so the text is split the way `o200k_base` pre-tokenizes it and charged from a fitted cost table that errs high (see [Rolling up](#rolling-up)). Every rollup is announced on stderr, in the graph, and in the audit |
 | `--rollup-by` | (off) | Granularity to fold to: `callable`, `type`, `module`, `file`, `package`, `dir:N`, `language`. Applied exactly on its own; with `--rollup` it is a floor the budget may coarsen past |
@@ -451,9 +452,11 @@ the vendored Smithy grammar, so this adds no new build requirement, and
 it pulls in nothing at runtime. Two details worth stating outright: the
 build takes **mimalloc v3.3.2** (upstream's recommended line — selected
 by leaving the `v2` feature off), and the `override` feature is **off**,
-so mimalloc serves only Rust's `Global` and the tree-sitter C parsers (44
-grammar crates and 5 vendored grammars) that handle untrusted input keep
-glibc's hardened allocator.
+so in the CLI mimalloc serves only Rust's `Global` and the tree-sitter C
+parsers (44 grammar crates and 5 vendored grammars) that handle untrusted
+input keep glibc's hardened allocator. The Python, Node and C libraries use the
+system allocator throughout: mimalloc is not safe in a library loaded by a
+thread that exits.
 
 The full dependency tree is **215 packages** (`cargo metadata` over the
 whole workspace — CLI plus the Python, C and Node bindings); the `cgg`

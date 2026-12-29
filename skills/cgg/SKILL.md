@@ -72,7 +72,8 @@ Almost every useful invocation is a combination of these two:
   whole graph. Pass `-n 1` explicitly as your starting point. `-n 0` is
   special: it enumerates entry-to-exit paths *passing through* the
   matches — use it when the question is "what are all the ways this gets
-  called?" rather than "what's near it?".
+  called?" rather than "what's near it?". Entry nodes and external
+  leaves near a match are shown but not walked through.
 
 **Read mermaid, never JSON.** Mermaid is the default and the most
 token-efficient format cgg writes; the same graph as `-t json` costs

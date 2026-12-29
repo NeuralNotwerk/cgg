@@ -158,6 +158,9 @@ pub struct Cli {
     /// "<ref> vs working tree", which includes uncommitted edits. Use
     /// `HEAD~5..HEAD` if you want committed changes only.
     ///
+    /// The graph is empty when the diff changed no callable and there is
+    /// no `--filter`.
+    ///
     /// Requires `git` on PATH and the analysis path to be inside a
     /// repository.
     ///
@@ -192,7 +195,8 @@ pub struct Cli {
     pub exclude_regex: Vec<String>,
 
     /// Neighborhood depth around each `--filter` match. `-n 0` enumerates
-    /// full entry-to-exit call paths passing through matches.
+    /// full entry-to-exit call paths passing through matches. Entry nodes
+    /// and external leaves are shown but not walked through.
     #[arg(short = 'n', long = "hops", value_name = "N", default_value_t = -1)]
     pub hops: i32,
 

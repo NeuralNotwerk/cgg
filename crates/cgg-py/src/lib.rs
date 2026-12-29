@@ -23,9 +23,11 @@ use cgg_core::graph::{
 };
 use cgg_format::{NodeIds, OutputFormat};
 
-/// Mirrors the binary's allocator; see Cargo.toml for the measurement.
-#[global_allocator]
-static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+// No `#[global_allocator]` here, unlike the CLI. mimalloc takes the thread
+// that loads this library for the process's main thread and frees that
+// thread's heap when it exits. The system may give a later thread the same
+// id, and mimalloc then allocates from the freed heap and crashes the host.
+// Any host may load a library from a thread that ends.
 
 create_exception!(
     _cgg,
@@ -525,6 +527,7 @@ pub struct Graph {
     inner: Arc<cgg_core::graph::Graph>,
     metrics: Metrics,
     notices: Vec<String>,
+    since_seeds: Option<usize>,
     jobs: usize,
     /// The `externals=` inventory, kept as the Rust value; converted on
     /// access.
@@ -582,6 +585,7 @@ impl Graph {
             inner: Arc::new(o.graph),
             metrics,
             notices,
+            since_seeds: o.since_seeds,
             jobs: o.jobs,
             callables_cache: OnceLock::new(),
             edges_cache: OnceLock::new(),
@@ -712,6 +716,14 @@ impl Graph {
     #[getter]
     fn notices(&self) -> Vec<String> {
         self.notices.clone()
+    }
+
+    /// How many qualified names `since=` selected: the callables the diff
+    /// changed, and those it deleted unless `no_deleted`. `None` without
+    /// `since=`.
+    #[getter]
+    fn since_seeds(&self) -> Option<usize> {
+        self.since_seeds
     }
 
     /// Worker threads the analysis actually ran on.
@@ -1052,7 +1064,8 @@ fn confidence_from_str(s: &str) -> PyResult<cgg_core::graph::Confidence> {
 ///   callables, its own query; refused alongside `filter`, `since`,
 ///   `hops`, `max_paths` or `report_unreferenced`.
 /// - `hops` (`-n`, `-1`): neighbourhood depth around each match; `-1`
-///   keeps the whole graph, `0` enumerates full call paths.
+///   keeps the whole graph, `0` enumerates full call paths. Entry and
+///   exit nodes near a match are shown but not walked through.
 /// - `max_paths` (`1000`): path cap per match when `hops=0`.
 /// - `fanout_cap` (`5`): most same-named candidates a duck-typed call may
 ///   fan out to before it is dropped; `0` never guesses.
@@ -1064,6 +1077,9 @@ fn confidence_from_str(s: &str) -> PyResult<cgg_core::graph::Confidence> {
 ///   callables whose qualified name matches.
 /// - `lang` (all): language ids to analyze.
 /// - `jobs` (`0`): worker threads; `0` is half the physical cores.
+/// - `timeout` (none; no CLI flag): seconds after which the run stops,
+///   frees its threads and raises `CggError`. Checked between files and
+///   steps, so it can overshoot by the one it is in.
 /// - `ignore_file` (none): an extra gitignore-syntax file.
 /// - `skip_minified` (`False`): skip minified JS/CSS.
 /// - `allow_dirs` (none): names to take off the built-in deny list
@@ -1080,6 +1096,8 @@ fn confidence_from_str(s: &str) -> PyResult<cgg_core::graph::Confidence> {
 ///   lowest band marked, and `include_tests`, `ignore_names`,
 ///   `ignore_attributes` and `roots` shape the findings.
 /// - `since` (none): a git revspec whose changed callables join `filter`.
+///   The graph is empty when it changed none and `filter` is not given;
+///   `Graph.since_seeds` counts them.
 ///   Those the diff deleted are in the graph too, `Callable.deleted`, with
 ///   the calls to and from them `Edge.removed`.
 /// - `no_deleted` (`False`): leave out what the `since` diff deleted.
@@ -1089,7 +1107,9 @@ fn confidence_from_str(s: &str) -> PyResult<cgg_core::graph::Confidence> {
 ///   take them again.
 /// - `from_graph` (none): see above.
 /// - `externals` (none): `True`, `"all"`, `"process,native"` or a list of
-///   kinds; read the inventory with `Graph.externals`.
+///   kinds; read the inventory with `Graph.externals`. It covers the
+///   whole tree whatever `filter` or `since` keep, and names each
+///   library's callers by callable id, written `"C"` and the id in base 36.
 #[pyfunction]
 #[pyo3(signature = (
     paths,
@@ -1134,6 +1154,7 @@ fn confidence_from_str(s: &str) -> PyResult<cgg_core::graph::Confidence> {
     locations = false,
     from_graph = None,
     externals = None,
+    timeout = None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn analyze(
@@ -1179,7 +1200,18 @@ fn analyze(
     locations: bool,
     from_graph: Option<PathBuf>,
     externals: Option<&Bound<'_, PyAny>>,
+    timeout: Option<f64>,
 ) -> PyResult<Graph> {
+    let timeout_ms = match timeout {
+        None => None,
+        // Rounded up, so a tiny limit is not 0; `as` caps a huge one.
+        Some(s) if s > 0.0 => Some((s * 1000.0).ceil() as u64),
+        Some(s) => {
+            return Err(PyValueError::new_err(format!(
+                "timeout must be a number of seconds above 0, got {s}"
+            )));
+        }
+    };
     // `True`, `"all"`, `"process,native"` or `["process", "native"]`;
     // `None`/`False` leaves the feature off.
     let externals = match externals {
@@ -1218,6 +1250,7 @@ fn analyze(
         allow_dirs: allow_dirs.unwrap_or_default(),
         lang: lang.unwrap_or_default(),
         jobs,
+        timeout_ms,
         include_external,
         include_stdlib,
         dynamic_dispatch,

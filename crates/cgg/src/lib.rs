@@ -182,12 +182,27 @@ pub fn analyze(opts: &RunOptions) -> Result<RunOutcome> {
             .spawn_scoped(scope, || analyze_hosted(opts))
             .expect("spawning the analysis host thread")
             .join()
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("analysis thread panicked")))
+            .unwrap_or_else(|payload| {
+                Err(match opts.timeout_ms {
+                    Some(ms) if payload.is::<cgg_core::deadline::TimedOut>() => {
+                        anyhow::anyhow!(
+                            "analysis stopped: it reached its time limit of {ms} ms"
+                        )
+                    }
+                    _ => anyhow::anyhow!("analysis thread panicked"),
+                })
+            })
     })
 }
 
 /// The body of [`analyze`], always running on the large-stack host thread.
 fn analyze_hosted(opts: &RunOptions) -> Result<RunOutcome> {
+    // One limit for the whole run, `deleted`'s analysis of the base revision
+    // included. A limit too far off for the clock is none.
+    let deadline = opts.timeout_ms.and_then(|ms| {
+        std::time::Instant::now().checked_add(std::time::Duration::from_millis(ms))
+    });
+    cgg_core::deadline::set(deadline);
     // A replay reads a finished graph instead of a source tree, so there
     // is nothing here for a worker pool to do — building one would cost
     // more than the whole run. It still runs on the host thread, because
@@ -206,6 +221,7 @@ fn analyze_hosted(opts: &RunOptions) -> Result<RunOutcome> {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(jobs)
         .stack_size(ANALYZE_STACK_SIZE)
+        .start_handler(move |_| cgg_core::deadline::set(deadline))
         .build()
         .context("building the worker thread pool")?;
     pool.install(|| analyze_in_pool(opts))
@@ -1877,6 +1893,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         all_facts
             .par_iter()
             .map(|facts| {
+                cgg_core::deadline::check();
                 let outcome =
                     link_file_in(facts, &def_ids, opts.fanout_cap as usize, Some(cpp));
                 let aliases = FileAliases::from_facts(facts);
@@ -2906,6 +2923,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // callable whose body overlaps a changed line range from the diff.
     let mut effective_filters = opts.filter.clone();
     let mut since_diff: Option<since::SinceDiff> = None;
+    let mut since_seeds_found: Option<usize> = None;
     if let Some(revspec) = opts.since.as_deref() {
         // Anchor the revspec on the tree being analyzed, not on wherever
         // the shell happens to be. Resolving against the process cwd meant
@@ -2947,6 +2965,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             // qualified name, not anything containing it.
             effective_filters.push(format!("^{}$", regex::escape(name)));
         }
+        since_seeds_found = Some(seeds.len());
         since_diff = Some(diff);
     }
 
@@ -3030,6 +3049,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             dead_code_marked: 0,
             dead_code_threshold: opts.dead_code_confidence,
             cross_file_edges: cross_file,
+            since_seeds: since_seeds_found,
             jobs,
         });
     }
@@ -3074,6 +3094,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 dead_code_marked: 0,
                 dead_code_threshold: opts.dead_code_confidence,
                 cross_file_edges: cross_file,
+                since_seeds: since_seeds_found,
                 jobs,
             });
         }
@@ -3082,7 +3103,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             &mut graph,
             &dead_file_records,
             &all_facts,
-            &effective_filters,
+            // No filter at all, and not one that `--since` left empty.
+            (opts.since.is_none() || !effective_filters.is_empty())
+                .then_some(&effective_filters[..]),
             &config,
             config_path.as_deref(),
             &framework_roots,
@@ -3116,6 +3139,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 dead_code_marked,
                 dead_code_threshold: opts.dead_code_confidence,
                 cross_file_edges: cross_file,
+                since_seeds: since_seeds_found,
                 jobs,
             });
         }
@@ -3180,6 +3204,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 names.len()
             )));
         }
+        since_seeds_found = since_seeds_found.map(|n| n + names.len());
         for name in &names {
             effective_filters.push(format!("^{}$", regex::escape(name)));
         }
@@ -3237,6 +3262,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 ps.dispatch_hops = through.found.then_some(through.hops);
             }
             (g, query::QueryStats::default(), Some(ps))
+        } else if opts.since.is_some() && effective_filters.is_empty() {
+            // The diff changed no callable. An empty filter list means "no
+            // query", which would answer with the whole graph.
+            (Graph::new(), query::QueryStats::default(), None)
         } else {
             let (g, qs) =
                 query::apply_query(&graph, &effective_filters, opts.hops, opts.max_paths)
@@ -3426,6 +3455,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         dead_code_marked,
         dead_code_threshold: opts.dead_code_confidence,
         cross_file_edges: cross_file,
+        since_seeds: since_seeds_found,
         jobs,
     })
 }
@@ -3640,7 +3670,8 @@ fn dead_code_analysis(
     graph: &mut Graph,
     file_records: &[AuditFileRecord],
     all_facts: &[FileFacts],
-    filters: &[String],
+    // `None` reports nothing; an empty list reports everything.
+    filters: Option<&[String]>,
     cfg: &deadcode::config::DeadCodeConfigFile,
     cfg_path: Option<&std::path::Path>,
     framework_roots: &[(String, CallableId)],
@@ -3723,7 +3754,8 @@ fn dead_code_analysis(
     // name-matching tools.
     let allow_pats: Vec<String> = cfg.allow.iter().map(|a| a.name.clone()).collect();
     {
-        let keep = query::compile_patterns(filters).map_err(|e| anyhow::anyhow!(e))?;
+        let keep = query::compile_patterns(filters.unwrap_or_default())
+            .map_err(|e| anyhow::anyhow!(e))?;
         let mut drop_pats = opts.ignore_names.clone();
         drop_pats.extend(allow_pats.iter().cloned());
         let drop = query::compile_patterns(&drop_pats).map_err(|e| anyhow::anyhow!(e))?;
@@ -3732,8 +3764,8 @@ fn dead_code_analysis(
 
         let mut used_allow: std::collections::HashSet<usize> = Default::default();
         report.findings.retain(|f| {
-            let included =
-                keep.is_empty() || keep.iter().any(|p| p.matches(&f.qualified_name));
+            let included = filters.is_some()
+                && (keep.is_empty() || keep.iter().any(|p| p.matches(&f.qualified_name)));
             let ignored = drop.iter().enumerate().any(|(i, p)| {
                 let hit = p.matches(&f.qualified_name);
                 if hit && i >= opts.ignore_names.len() {

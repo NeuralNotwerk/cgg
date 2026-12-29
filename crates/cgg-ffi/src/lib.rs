@@ -40,10 +40,11 @@ use std::ptr;
 
 use cgg_format::OutputFormat;
 
-/// See `crates/cgg/src/main.rs` — extraction is allocation-heavy and the
-/// system allocator serialises under it.
-#[global_allocator]
-static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+// No `#[global_allocator]` here, unlike the CLI. mimalloc takes the thread
+// that loads this library for the process's main thread and frees that
+// thread's heap when it exits. The system may give a later thread the same
+// id, and mimalloc then allocates from the freed heap and crashes the host.
+// Any host may load a library from a thread that ends.
 
 /// Success.
 pub const CGG_OK: i32 = 0;
@@ -359,6 +360,7 @@ pub unsafe extern "C" fn cgg_graph_meta(
             "edges": o.graph.edges.len(),
             "cross_file_edges": o.cross_file_edges,
             "jobs": o.jobs,
+            "since_seeds": o.since_seeds,
             "dead_code_marked": o.dead_code_marked,
             "metrics": o.metrics,
             "notices": o.notices().collect::<Vec<_>>(),

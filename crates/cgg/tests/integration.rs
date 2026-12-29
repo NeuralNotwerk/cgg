@@ -211,6 +211,7 @@ pub mod starlark_names;
 pub mod swift_names;
 pub mod swift_objc;
 pub mod swift_values;
+pub mod timeout;
 pub mod top_level_calls;
 pub mod tree_gate;
 pub mod ts_namespaces;
